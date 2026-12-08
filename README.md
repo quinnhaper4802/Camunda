@@ -1,6 +1,6 @@
 # Camunda 8 order demo (Spring Boot)
 
-A complete, runnable Camunda 8.8 sample: an order fulfillment process with job workers, DMN, a user task with a form, connectors (REST, inbound webhook, AI agent), multi-instance, a call activity, an event subprocess, compensation, escalation, an order database, real inventory with automatic restocking, back-orders that wait for the restock (process-to-process messages, a deadline), customer returns with a warehouse inspection, promotions and promo codes, gift cards that pay part of an order (a saga with compensation), product recalls with a signal broadcast, subscriptions that place an order every N days (a long-running timer loop), a secured REST API, a web dashboard, Docker Compose and automated tests.
+A complete, runnable Camunda 8.8 sample: an order fulfillment process with job workers, DMN, a user task with a form, connectors (REST, inbound webhook, AI agent), multi-instance, a call activity, an event subprocess, compensation, escalation, an order database, real inventory with automatic restocking, supplier quotes collected in parallel (a multi-instance subprocess that stops at enough answers or a deadline), back-orders that wait for the restock (process-to-process messages, a deadline), customer returns with a warehouse inspection, promotions and promo codes, gift cards that pay part of an order (a saga with compensation), product recalls with a signal broadcast, subscriptions that place an order every N days (a long-running timer loop), a secured REST API, a web dashboard, Docker Compose and automated tests.
 
 ```
 (Order received: API or webhook) → [Register order] → [Find automatic promotions] (DMN, COLLECT)
@@ -45,7 +45,11 @@ A complete, runnable Camunda 8.8 sample: an order fulfillment process with job w
 shipping-process: [Ship order] (uses up the reserved stock; retries, incident on outage) → [Wait for delivery confirmation] (message)
                      └─(10 min timer, non-interrupting)→ (throw DELIVERY_LATE escalation)
 
-restock-process:  (message "LowStock", key = SKU) → [Create purchase order] → (supplier delivery timer) → [Add delivered stock]
+restock-process:  (message "LowStock", key = SKU) → [Plan restock] → [Get a quote from each supplier] ×3 (parallel subprocess:
+                     [Request quote] → (message "QuoteReceived", key = rfqId:supplier); done at 2 quotes, or at the 15 s deadline)
+                     → [Collect quotes] → <Any quote?> ─no→ [Give up for now] → (Not reordered: no quote)
+                     → [Decide what matters] (DMN: speed or price) → [Pick the best quote] (FEEL sort)
+                     → [Create purchase order] → (delivery timer: the chosen supplier's lead time) → [Add delivered stock]
                      → [Find orders waiting for it] → [Tell waiting orders: stock arrived] ×N (send task, publishes "StockArrived")
                      └─(NOT_REORDERABLE error)→ (Not reordered: discontinued)
 
@@ -81,6 +85,8 @@ subscription-process (one long-running instance per subscription, a loop):
 |---|---|
 | Main process, all BPMN patterns | `src/main/resources/camunda/order-process.bpmn` |
 | Child process (call activity, timer, escalation) | `src/main/resources/camunda/shipping-process.bpmn` |
+| Supplier quotes: parallel multi-instance subprocess with a completion condition (`numberOfCompletedInstances >= quotesNeeded`), a boundary timer as deadline, one message per instance (correlation key `rfqId:supplier`) | `SubProcess_Quotes`, `Timer_QuoteDeadline` in `restock-process.bpmn`; `workers/QuoteWorker.java`, `suppliers/SupplierPortal.java` |
+| DMN decides the rule, FEEL applies it: `supplier-choice` says FASTEST or CHEAPEST, a script task sorts the quotes with `sort(list, function)` | `src/main/resources/camunda/supplier-choice.dmn`, `Task_PickQuote` in `restock-process.bpmn` |
 | Restock process (message start event with correlation key) | `src/main/resources/camunda/restock-process.bpmn`; `workers/RestockWorker.java`, `inventory/RestockTrigger.java` |
 | Return process (event-based gateway: message vs. timer, user task, gateway on form data) | `src/main/resources/camunda/return-process.bpmn`, `inspect-return.form`; `workers/ReturnWorker.java` |
 | Return rules (only delivered orders, return window, one open return per order) | `returns/ReturnService.java` |
@@ -187,10 +193,10 @@ Stock lives in the app's database (`products` and `stock_reservations` tables). 
 - **Reserve:** each order line reserves stock in its own parallel job. The product row is locked while it's checked and updated, so parallel orders can never oversell. A line without enough stock is marked unavailable with a reason, such as "Only 3 in stock". If the product is still reordered, the order waits for the restock (see [Back-orders](#back-orders)); otherwise it ends as out of stock.
 - **Release (compensation):** if the order doesn't go through (out of stock, rejected, card declined, or cancelled by the customer before shipping), Camunda runs the compensation handler **Release reserved stock** and the units go back on the shelf.
 - **Use up:** when the order ships, its reservations become final and can't be released any more.
-- **Restock:** when a reservation brings a product to its reorder level, the app publishes the `LowStock` message with the SKU as correlation key. That starts **restock-process**: create a purchase order, wait for the supplier (a timer, 20 seconds by default), then add the delivered units. Camunda starts at most one restock per SKU at a time, so many orders hitting the level at once still order only once. A reorder quantity of 0 means discontinued: never restocked.
+- **Restock:** when a reservation brings a product to its reorder level, the app publishes the `LowStock` message with the SKU as correlation key. That starts **restock-process**: ask the suppliers for quotes (see [Supplier quotes](#supplier-quotes)), order from the best one, wait for its delivery (a timer), then add the delivered units. Camunda starts at most one restock per SKU at a time, so many orders hitting the level at once still order only once. A reorder quantity of 0 means discontinued: never restocked.
 - **Retries are safe:** every step is idempotent. Retried jobs don't reserve, release or add stock twice.
 
-In the dashboard, the **Inventory** tab lists stock, reserved units and status (In stock, Low, Out of stock, Restocking, Discontinued, Recalled, with the quarantined units). You can start a restock, edit stock and reorder settings, add products, or recall a product. Each order's details show its stock lines (Reserved, Shipped, Released or Unavailable).
+In the dashboard, the **Inventory** tab lists stock, reserved units and status (In stock, Low, Out of stock, Restocking, Discontinued, Recalled, with the quarantined units). You can start a restock, edit stock and reorder settings, add products, or recall a product. Below the products, **Supplier quotes** shows each restock's quotes and which supplier won, and why. Each order's details show its stock lines (Reserved, Shipped, Released or Unavailable).
 
 ## Back-orders
 
@@ -205,6 +211,29 @@ An order with an item that's out of stock (or not in stock in that quantity) no 
 5. **Customers can still cancel** while waiting: the cancel event subprocess releases the held stock as usual.
 
 In the dashboard, a waiting order shows **Waiting for restock** under its status, the **Waiting for restock** filter lists them, the details show what it waits for and until when, and the Inventory tab shows how many orders wait for each product.
+
+## Supplier quotes
+
+A restock no longer orders blindly from one supplier. It asks three for a quote and takes the best answer that comes in time:
+
+| Supplier | Price | Delivery | Answers within |
+|---|---|---|---|
+| ACME Wholesale | standard | standard (`APP_SUPPLIER_LEAD_TIME`, 20 s) | 2-4 s |
+| Bolt Express | +20% | 0.4 × standard (8 s) | 1-3 s |
+| Cargo Direct | -15% | 1.5 × standard (30 s) | 6-12 s |
+
+1. **Plan restock** works out the quantity and opens a request for quotes (`rfqId`, one per restock). It also counts the orders on back-order for the product.
+2. **Get a quote from each supplier** is a **parallel multi-instance subprocess**, with one instance per supplier. Each instance runs **Request quote**, then waits for the message `QuoteReceived` with the correlation key `rfqId:supplier`. That way each answer reaches exactly that supplier's instance.
+3. Two things can end the waiting:
+   - The **completion condition** `numberOfCompletedInstances >= quotesNeeded` (2 by default): as soon as enough quotes are in, Camunda cancels the instances still waiting.
+   - The **quote deadline** (a boundary timer, 15 s): the restock goes on with whatever arrived.
+4. **Collect quotes** closes the request. A supplier that answers after this is recorded as **Too late** (kept, not used). If nobody answered, the restock ends at **Not reordered (no quote)**, and the next order that hits the reorder level tries again.
+5. **Decide what matters** is a DMN decision (`supplier-choice`). If customers are waiting for the product, it picks **fastest**; otherwise **cheapest**. A single quote is simply taken.
+6. **Pick the best quote** is a FEEL script that sorts the quotes by that rule. **Create purchase order** orders from the winner, and the delivery timer uses that supplier's delivery time.
+
+In practice: ACME and Bolt answer first. Cargo is the cheapest, but it's usually too late. With nobody waiting, ACME wins on price. With a back-order waiting, Bolt wins on speed, so the waiting customer gets the item sooner.
+
+Suppliers answer through the API, `POST /quotes/{rfqId}/{supplier}` with `{"unitPrice": 4.5, "leadTimeSeconds": 30}`. The three suppliers are simulated by the app, which calls the same code as that endpoint. To be the supplier yourself, start the app with `APP_SIMULATE_SUPPLIERS=false`, start a restock, and answer within the deadline (or don't, and watch the deadline path).
 
 ## Promotions
 
@@ -311,6 +340,9 @@ The first order is placed right away. Requests are messages correlated by `subsc
 | `POST /inventory/{sku}/restock` | Starts restock-process now (`LowStock` message) | 202, 404, 409 if discontinued or recalled |
 | `POST /inventory/{sku}/recall` | Body `{"reason": "..."}`: recalls the product and starts `recall-process` | 202 (Location header), 400, 404, 409 if already recalled, 502 |
 | `POST /gift-cards` | Body `{"amount": 50, "recipientEmail": "..."}` (1 to 10,000 EUR, email optional): issues a gift card with a new code | 201 (Location header), 400 |
+| `GET /quotes?sku=...&limit=30` | Latest requests for quotes (one per restock), newest first, with each supplier's quote, the decision and the purchase order | 200 |
+| `GET /quotes/{rfqId}` | One request for quotes | 200, 404 |
+| `POST /quotes/{rfqId}/{supplier}` | A supplier's answer: `{"unitPrice": 4.5, "leadTimeSeconds": 30}`. `onTime: false` in the reply if the quotes were already collected (kept, not used) | 200, 400, 404 (unknown request, or supplier not asked), 409 if already answered |
 | `GET /gift-cards` | All gift cards, newest first, with balance and bookings (issued, redeemed by an order, restored, return credit) | 200 |
 | `GET /gift-cards/{code}` | One gift card (the code isn't case-sensitive) | 200, 404 |
 | `GET /recalls` | All recalls, newest first, with stopped orders, quarantined units and notices | 200 |
@@ -400,6 +432,8 @@ mvn test
 - `RecallApiTest`: the recall API with validation, 404, 409, and undoing the recall when Camunda is down
 - `GiftCardServiceTest`: codes, paying what the card can, compensation and return credits that a retried job doesn't repeat (H2)
 - `GiftCardApiTest`: the gift card API with validation and 404
+- `QuoteServiceTest`: asking each supplier once, answers in time or too late, one purchase order per request, the simulated suppliers (H2)
+- `QuoteApiTest`: the supplier quotes API with validation, 404 and 409
 - `SubscriptionServiceTest`: interval rules, the schedule, counting orders once, skip/pause/resume, stopping after two failures (H2)
 - `SubscriptionApiTest`: the subscription API with validation, 404, 409, and undoing a subscription when Camunda is down
 - `OrderProcessTest`: all six processes against a real Camunda engine in Docker (Camunda Process Test), with the connectors mocked. **Skipped automatically when Docker isn't running.**
@@ -423,7 +457,10 @@ All settings are in `src/main/resources/application.yaml` and can be overridden 
 | `ORDERS_DB_URL` | H2 file in `%USERPROFILE%\.camunda8-order-demo` | Order database (any JDBC URL works with the right driver) |
 | `APP_AI_MODEL` | `claude-opus-5-5` | Claude model for the AI review |
 | `APP_OPERATE_URL`, `APP_TASKLIST_URL`, `APP_WEBHOOK_URL` | Camunda 8 Run addresses | Links shown in the dashboard |
-| `APP_SUPPLIER_LEAD_TIME` | `20s` | How long the simulated supplier takes to deliver a restock |
+| `APP_SUPPLIER_LEAD_TIME` | `20s` | Standard delivery time of a restock (ACME; Bolt takes 0.4×, Cargo 1.5×) |
+| `APP_QUOTE_DEADLINE` | `15s` | How long a restock waits for supplier quotes |
+| `APP_QUOTES_ENOUGH` | `2` | How many quotes are enough to stop waiting (1-3) |
+| `APP_SIMULATE_SUPPLIERS` | `true` | The three suppliers answer by themselves; `false` to answer with `POST /quotes/{rfqId}/{supplier}` |
 | `APP_RETURN_WINDOW` | `14d` | How long after delivery a return can be requested |
 | `APP_RETURN_SHIPPING_DEADLINE` | `14d` | How long the customer then has to send the item back before the return expires |
 | `APP_BACKORDER_MAX_WAIT` | `7d` | How long an order waits for out-of-stock items to be restocked before it is cancelled |

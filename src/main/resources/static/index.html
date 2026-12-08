@@ -149,6 +149,18 @@
           <tbody id="productRows"></tbody>
         </table>
       </div>
+      <div class="deals recalls quotes">
+        <h3>Supplier quotes <span class="muted">(each restock asks all suppliers at once and takes the best answer that comes in time)</span></h3>
+        <p class="muted small" id="quotesEmpty">No restock yet. A restock asks ACME, Bolt and Cargo for a quote, stops waiting after 2 answers or the deadline, then picks the cheapest, or the fastest when customers are waiting.</p>
+        <div class="table-wrap" id="quotesTable" hidden>
+          <table>
+            <thead>
+              <tr><th>Request</th><th>Product</th><th>Quotes</th><th>Decision (DMN)</th><th>Purchase order</th><th>Status</th></tr>
+            </thead>
+            <tbody id="quoteRows"></tbody>
+          </table>
+        </div>
+      </div>
       <div class="deals recalls">
         <h3>Recalls <span class="muted">(recall-process broadcasts the signal ProductRecalled to every running order)</span></h3>
         <p class="muted small" id="recallsEmpty">No product has been recalled. "Recall" on a product stops every running order that contains it and gives customers who already have it a free return.</p>

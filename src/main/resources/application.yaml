@@ -53,6 +53,13 @@ app:
   backorders:
     # An order with out-of-stock items waits this long for the restock, then it is cancelled
     max-wait: ${APP_BACKORDER_MAX_WAIT:7d}
+  quotes:
+    # Restock asks every supplier for a quote: stop waiting after this long...
+    deadline: ${APP_QUOTE_DEADLINE:15s}
+    # ...or as soon as this many have answered (1 to 3)
+    enough: ${APP_QUOTES_ENOUGH:2}
+    # The three suppliers are simulated; false = answer yourself with POST /quotes/{rfqId}/{supplier}
+    simulate-suppliers: ${APP_SIMULATE_SUPPLIERS:true}
   ui:
     # Links shown in the web dashboard (http://localhost:8081/)
     operate-url: ${APP_OPERATE_URL:http://localhost:8080/operate}

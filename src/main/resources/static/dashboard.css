@@ -283,3 +283,4 @@ dialog form { padding: 20px 22px; }
   .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .grid { grid-template-columns: 1fr; }
 }
+.quotes .supplier { display: inline-block; min-width: 104px; }

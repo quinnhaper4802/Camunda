@@ -13,31 +13,39 @@
 
   <!--
     Restocks one product. Started by the message "LowStock" with correlation key = SKU, published
-    by the app when stock falls to the reorder level (or from the dashboard's "Restock" button).
+    by the app when stock falls to the reorder level (or from the dashboard's "Restock" button,
+    or by a back-order).
 
-    Pattern shown: a message start event with a correlation key. While an instance for a SKU is
-    active, Camunda doesn't start a second one for the same SKU, so concurrent orders that all
-    see low stock still trigger only one purchase order.
-
-    After the delivery, the orders on back-order for this SKU are woken up: a multi-instance
-    send task publishes "StockArrived" to each of them (process-to-process messaging).
+    Patterns shown:
+    - A message start event with a correlation key. While an instance for a SKU is active,
+      Camunda doesn't start a second one for the same SKU, so concurrent orders that all see low
+      stock still trigger only one purchase order.
+    - Supplier quotes: a parallel multi-instance subprocess asks every supplier at once. Each
+      instance waits for that supplier's answer (message "QuoteReceived", correlation key
+      "rfqId:supplier"). A completion condition ends the subprocess as soon as enough quotes are
+      in (the other instances are cancelled), and a boundary timer ends it at the deadline.
+    - A DMN decision ("supplier-choice") says what matters most (speed or price), and a FEEL
+      script picks the quote.
+    - After the delivery, the orders on back-order for this SKU are woken up: a multi-instance
+      send task publishes "StockArrived" to each of them (process-to-process messaging).
   -->
   <bpmn:process id="restock-process" name="Restock product" isExecutable="true">
 
     <bpmn:startEvent id="StartEvent_LowStock" name="Stock is low">
-      <bpmn:outgoing>Flow_Start_CreatePo</bpmn:outgoing>
+      <bpmn:outgoing>Flow_Start_Plan</bpmn:outgoing>
       <bpmn:messageEventDefinition id="MessageEventDefinition_LowStock" messageRef="Message_LowStock" />
     </bpmn:startEvent>
 
-    <bpmn:serviceTask id="Task_CreatePurchaseOrder" name="Create purchase order">
+    <!-- How much to order, which suppliers to ask, how many quotes are enough, the deadline -->
+    <bpmn:serviceTask id="Task_PlanRestock" name="Plan restock (ask for quotes)">
       <bpmn:extensionElements>
-        <zeebe:taskDefinition type="create-purchase-order" retries="3" />
+        <zeebe:taskDefinition type="plan-restock" retries="3" />
       </bpmn:extensionElements>
-      <bpmn:incoming>Flow_Start_CreatePo</bpmn:incoming>
-      <bpmn:outgoing>Flow_CreatePo_Wait</bpmn:outgoing>
+      <bpmn:incoming>Flow_Start_Plan</bpmn:incoming>
+      <bpmn:outgoing>Flow_Plan_Quotes</bpmn:outgoing>
     </bpmn:serviceTask>
 
-    <bpmn:boundaryEvent id="Boundary_NotReorderable" name="Not reorderable" attachedToRef="Task_CreatePurchaseOrder">
+    <bpmn:boundaryEvent id="Boundary_NotReorderable" name="Not reorderable" attachedToRef="Task_PlanRestock">
       <bpmn:outgoing>Flow_NotReorderable</bpmn:outgoing>
       <bpmn:errorEventDefinition id="ErrorEventDefinition_NotReorderable" errorRef="Error_NotReorderable" />
     </bpmn:boundaryEvent>
@@ -46,11 +54,106 @@
       <bpmn:incoming>Flow_NotReorderable</bpmn:incoming>
     </bpmn:endEvent>
 
+    <!-- ===== Parallel multi-instance subprocess: one instance per supplier ===== -->
+    <bpmn:subProcess id="SubProcess_Quotes" name="Get a quote from each supplier">
+      <bpmn:incoming>Flow_Plan_Quotes</bpmn:incoming>
+      <bpmn:outgoing>Flow_Quotes_Join</bpmn:outgoing>
+      <bpmn:multiInstanceLoopCharacteristics>
+        <bpmn:extensionElements>
+          <zeebe:loopCharacteristics inputCollection="=suppliers" inputElement="supplier" />
+        </bpmn:extensionElements>
+        <!-- Enough quotes: stop waiting for the others (their instances are cancelled) -->
+        <bpmn:completionCondition xsi:type="bpmn:tFormalExpression">=numberOfCompletedInstances &gt;= quotesNeeded</bpmn:completionCondition>
+      </bpmn:multiInstanceLoopCharacteristics>
+
+      <bpmn:startEvent id="StartEvent_Quote">
+        <bpmn:outgoing>Flow_QuoteStart_Request</bpmn:outgoing>
+      </bpmn:startEvent>
+
+      <bpmn:serviceTask id="Task_RequestQuote" name="Request quote">
+        <bpmn:extensionElements>
+          <zeebe:taskDefinition type="request-quote" retries="3" />
+        </bpmn:extensionElements>
+        <bpmn:incoming>Flow_QuoteStart_Request</bpmn:incoming>
+        <bpmn:outgoing>Flow_Request_Received</bpmn:outgoing>
+      </bpmn:serviceTask>
+
+      <!-- The supplier answers through POST /quotes/{rfqId}/{supplier}, which publishes this message -->
+      <bpmn:intermediateCatchEvent id="Event_QuoteReceived" name="Quote received">
+        <bpmn:incoming>Flow_Request_Received</bpmn:incoming>
+        <bpmn:outgoing>Flow_Received_End</bpmn:outgoing>
+        <bpmn:messageEventDefinition id="MessageEventDefinition_QuoteReceived" messageRef="Message_QuoteReceived" />
+      </bpmn:intermediateCatchEvent>
+
+      <bpmn:endEvent id="End_Quote">
+        <bpmn:incoming>Flow_Received_End</bpmn:incoming>
+      </bpmn:endEvent>
+
+      <bpmn:sequenceFlow id="Flow_QuoteStart_Request" sourceRef="StartEvent_Quote" targetRef="Task_RequestQuote" />
+      <bpmn:sequenceFlow id="Flow_Request_Received" sourceRef="Task_RequestQuote" targetRef="Event_QuoteReceived" />
+      <bpmn:sequenceFlow id="Flow_Received_End" sourceRef="Event_QuoteReceived" targetRef="End_Quote" />
+    </bpmn:subProcess>
+
+    <!-- Deadline: go on with the quotes that arrived so far -->
+    <bpmn:boundaryEvent id="Timer_QuoteDeadline" name="Quote deadline" attachedToRef="SubProcess_Quotes">
+      <bpmn:outgoing>Flow_Deadline_Join</bpmn:outgoing>
+      <bpmn:timerEventDefinition id="TimerEventDefinition_QuoteDeadline">
+        <!-- set by "Plan restock" (app.quotes.deadline, default 15 seconds) -->
+        <bpmn:timeDuration xsi:type="bpmn:tFormalExpression">=quoteDeadline</bpmn:timeDuration>
+      </bpmn:timerEventDefinition>
+    </bpmn:boundaryEvent>
+
+    <bpmn:exclusiveGateway id="Gateway_JoinQuotes">
+      <bpmn:incoming>Flow_Quotes_Join</bpmn:incoming>
+      <bpmn:incoming>Flow_Deadline_Join</bpmn:incoming>
+      <bpmn:outgoing>Flow_Join_Collect</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+
+    <!-- Closes the request for quotes: answers that come later are kept but not used -->
+    <bpmn:serviceTask id="Task_CollectQuotes" name="Collect quotes">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="collect-quotes" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_Join_Collect</bpmn:incoming>
+      <bpmn:outgoing>Flow_Collect_AnyQuote</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:exclusiveGateway id="Gateway_AnyQuote" name="Any quote?" default="Flow_AnyQuote_No">
+      <bpmn:incoming>Flow_Collect_AnyQuote</bpmn:incoming>
+      <bpmn:outgoing>Flow_AnyQuote_Yes</bpmn:outgoing>
+      <bpmn:outgoing>Flow_AnyQuote_No</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+
+    <bpmn:businessRuleTask id="Task_ChooseStrategy" name="Decide what matters (speed or price)">
+      <bpmn:extensionElements>
+        <zeebe:calledDecision decisionId="supplier-choice" resultVariable="choice" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_AnyQuote_Yes</bpmn:incoming>
+      <bpmn:outgoing>Flow_Strategy_Pick</bpmn:outgoing>
+    </bpmn:businessRuleTask>
+
+    <!-- FEEL: sort the quotes by what matters and take the first -->
+    <bpmn:scriptTask id="Task_PickQuote" name="Pick the best quote">
+      <bpmn:extensionElements>
+        <zeebe:script expression="=if choice.strategy = &#34;FASTEST&#34;&#10;then sort(quotes, function(a, b) a.leadTimeSeconds &lt; b.leadTimeSeconds or (a.leadTimeSeconds = b.leadTimeSeconds and a.total &lt; b.total))[1]&#10;else sort(quotes, function(a, b) a.total &lt; b.total or (a.total = b.total and a.leadTimeSeconds &lt; b.leadTimeSeconds))[1]" resultVariable="bestQuote" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_Strategy_Pick</bpmn:incoming>
+      <bpmn:outgoing>Flow_Pick_CreatePo</bpmn:outgoing>
+    </bpmn:scriptTask>
+
+    <bpmn:serviceTask id="Task_CreatePurchaseOrder" name="Create purchase order">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="create-purchase-order" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_Pick_CreatePo</bpmn:incoming>
+      <bpmn:outgoing>Flow_CreatePo_Wait</bpmn:outgoing>
+    </bpmn:serviceTask>
+
     <bpmn:intermediateCatchEvent id="Timer_SupplierDelivery" name="Wait for supplier delivery">
       <bpmn:incoming>Flow_CreatePo_Wait</bpmn:incoming>
       <bpmn:outgoing>Flow_Wait_AddStock</bpmn:outgoing>
       <bpmn:timerEventDefinition id="TimerEventDefinition_SupplierDelivery">
-        <!-- set by "Create purchase order" (app.inventory.supplier-lead-time, default 20 seconds) -->
+        <!-- the chosen supplier's delivery time, set by "Create purchase order" -->
         <bpmn:timeDuration xsi:type="bpmn:tFormalExpression">=supplierLeadTime</bpmn:timeDuration>
       </bpmn:timerEventDefinition>
     </bpmn:intermediateCatchEvent>
@@ -89,72 +192,190 @@
       <bpmn:incoming>Flow_Wake_End</bpmn:incoming>
     </bpmn:endEvent>
 
-    <bpmn:sequenceFlow id="Flow_Start_CreatePo" sourceRef="StartEvent_LowStock" targetRef="Task_CreatePurchaseOrder" />
+    <!-- No supplier answered in time: allow the next low-stock order (or a manual restock) to try again -->
+    <bpmn:serviceTask id="Task_NoQuote" name="Give up for now (no quote)">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="no-quote" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_AnyQuote_No</bpmn:incoming>
+      <bpmn:outgoing>Flow_NoQuote_End</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:endEvent id="End_NoQuote" name="Not reordered (no quote)">
+      <bpmn:incoming>Flow_NoQuote_End</bpmn:incoming>
+    </bpmn:endEvent>
+
+    <bpmn:sequenceFlow id="Flow_Start_Plan" sourceRef="StartEvent_LowStock" targetRef="Task_PlanRestock" />
+    <bpmn:sequenceFlow id="Flow_NotReorderable" sourceRef="Boundary_NotReorderable" targetRef="End_NotReordered" />
+    <bpmn:sequenceFlow id="Flow_Plan_Quotes" sourceRef="Task_PlanRestock" targetRef="SubProcess_Quotes" />
+    <bpmn:sequenceFlow id="Flow_Quotes_Join" sourceRef="SubProcess_Quotes" targetRef="Gateway_JoinQuotes" />
+    <bpmn:sequenceFlow id="Flow_Deadline_Join" sourceRef="Timer_QuoteDeadline" targetRef="Gateway_JoinQuotes" />
+    <bpmn:sequenceFlow id="Flow_Join_Collect" sourceRef="Gateway_JoinQuotes" targetRef="Task_CollectQuotes" />
+    <bpmn:sequenceFlow id="Flow_Collect_AnyQuote" sourceRef="Task_CollectQuotes" targetRef="Gateway_AnyQuote" />
+    <bpmn:sequenceFlow id="Flow_AnyQuote_Yes" name="yes" sourceRef="Gateway_AnyQuote" targetRef="Task_ChooseStrategy">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=count(quotes) &gt; 0</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_AnyQuote_No" name="no" sourceRef="Gateway_AnyQuote" targetRef="Task_NoQuote" />
+    <bpmn:sequenceFlow id="Flow_Strategy_Pick" sourceRef="Task_ChooseStrategy" targetRef="Task_PickQuote" />
+    <bpmn:sequenceFlow id="Flow_Pick_CreatePo" sourceRef="Task_PickQuote" targetRef="Task_CreatePurchaseOrder" />
     <bpmn:sequenceFlow id="Flow_CreatePo_Wait" sourceRef="Task_CreatePurchaseOrder" targetRef="Timer_SupplierDelivery" />
     <bpmn:sequenceFlow id="Flow_Wait_AddStock" sourceRef="Timer_SupplierDelivery" targetRef="Task_AddStock" />
     <bpmn:sequenceFlow id="Flow_AddStock_Find" sourceRef="Task_AddStock" targetRef="Task_FindBackorders" />
     <bpmn:sequenceFlow id="Flow_Find_Wake" sourceRef="Task_FindBackorders" targetRef="Task_WakeBackorders" />
     <bpmn:sequenceFlow id="Flow_Wake_End" sourceRef="Task_WakeBackorders" targetRef="End_Restocked" />
-    <bpmn:sequenceFlow id="Flow_NotReorderable" sourceRef="Boundary_NotReorderable" targetRef="End_NotReordered" />
+    <bpmn:sequenceFlow id="Flow_NoQuote_End" sourceRef="Task_NoQuote" targetRef="End_NoQuote" />
   </bpmn:process>
 
   <bpmn:message id="Message_LowStock" name="LowStock" />
+  <bpmn:message id="Message_QuoteReceived" name="QuoteReceived">
+    <bpmn:extensionElements>
+      <zeebe:subscription correlationKey="=rfqId + &#34;:&#34; + supplier" />
+    </bpmn:extensionElements>
+  </bpmn:message>
   <bpmn:error id="Error_NotReorderable" name="Not reorderable" errorCode="NOT_REORDERABLE" />
 
   <bpmndi:BPMNDiagram id="BPMNDiagram_Restock">
     <bpmndi:BPMNPlane id="BPMNPlane_Restock" bpmnElement="restock-process">
       <bpmndi:BPMNShape id="StartEvent_LowStock_di" bpmnElement="StartEvent_LowStock">
-        <dc:Bounds x="152" y="142" width="36" height="36" />
-        <bpmndi:BPMNLabel><dc:Bounds x="141" y="185" width="58" height="14" /></bpmndi:BPMNLabel>
+        <dc:Bounds x="152" y="182" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="141" y="225" width="58" height="14" /></bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="Task_CreatePurchaseOrder_di" bpmnElement="Task_CreatePurchaseOrder">
-        <dc:Bounds x="240" y="120" width="100" height="80" />
-      </bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="Timer_SupplierDelivery_di" bpmnElement="Timer_SupplierDelivery">
-        <dc:Bounds x="402" y="142" width="36" height="36" />
-        <bpmndi:BPMNLabel><dc:Bounds x="378" y="185" width="85" height="27" /></bpmndi:BPMNLabel>
-      </bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="Task_AddStock_di" bpmnElement="Task_AddStock">
-        <dc:Bounds x="500" y="120" width="100" height="80" />
-      </bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="Task_FindBackorders_di" bpmnElement="Task_FindBackorders">
-        <dc:Bounds x="660" y="120" width="100" height="80" />
-      </bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="Task_WakeBackorders_di" bpmnElement="Task_WakeBackorders">
-        <dc:Bounds x="820" y="120" width="100" height="80" />
-      </bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="End_Restocked_di" bpmnElement="End_Restocked">
-        <dc:Bounds x="982" y="142" width="36" height="36" />
-        <bpmndi:BPMNLabel><dc:Bounds x="956" y="185" width="89" height="14" /></bpmndi:BPMNLabel>
+      <bpmndi:BPMNShape id="Task_PlanRestock_di" bpmnElement="Task_PlanRestock">
+        <dc:Bounds x="240" y="160" width="100" height="80" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Boundary_NotReorderable_di" bpmnElement="Boundary_NotReorderable">
-        <dc:Bounds x="272" y="182" width="36" height="36" />
-        <bpmndi:BPMNLabel><dc:Bounds x="310" y="215" width="78" height="14" /></bpmndi:BPMNLabel>
+        <dc:Bounds x="272" y="222" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="310" y="255" width="78" height="14" /></bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="End_NotReordered_di" bpmnElement="End_NotReordered">
-        <dc:Bounds x="272" y="272" width="36" height="36" />
-        <bpmndi:BPMNLabel><dc:Bounds x="250" y="315" width="80" height="27" /></bpmndi:BPMNLabel>
+        <dc:Bounds x="272" y="312" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="250" y="355" width="80" height="27" /></bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
-      <bpmndi:BPMNEdge id="Flow_Start_CreatePo_di" bpmnElement="Flow_Start_CreatePo">
-        <di:waypoint x="188" y="160" /><di:waypoint x="240" y="160" />
-      </bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="Flow_CreatePo_Wait_di" bpmnElement="Flow_CreatePo_Wait">
-        <di:waypoint x="340" y="160" /><di:waypoint x="402" y="160" />
-      </bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="Flow_Wait_AddStock_di" bpmnElement="Flow_Wait_AddStock">
-        <di:waypoint x="438" y="160" /><di:waypoint x="500" y="160" />
-      </bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="Flow_AddStock_Find_di" bpmnElement="Flow_AddStock_Find">
-        <di:waypoint x="600" y="160" /><di:waypoint x="660" y="160" />
-      </bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="Flow_Find_Wake_di" bpmnElement="Flow_Find_Wake">
-        <di:waypoint x="760" y="160" /><di:waypoint x="820" y="160" />
-      </bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="Flow_Wake_End_di" bpmnElement="Flow_Wake_End">
-        <di:waypoint x="920" y="160" /><di:waypoint x="982" y="160" />
+      <bpmndi:BPMNShape id="SubProcess_Quotes_di" bpmnElement="SubProcess_Quotes" isExpanded="true">
+        <dc:Bounds x="400" y="100" width="400" height="200" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="StartEvent_Quote_di" bpmnElement="StartEvent_Quote">
+        <dc:Bounds x="432" y="182" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_RequestQuote_di" bpmnElement="Task_RequestQuote">
+        <dc:Bounds x="510" y="160" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Event_QuoteReceived_di" bpmnElement="Event_QuoteReceived">
+        <dc:Bounds x="662" y="182" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="644" y="225" width="73" height="14" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="End_Quote_di" bpmnElement="End_Quote">
+        <dc:Bounds x="742" y="182" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Timer_QuoteDeadline_di" bpmnElement="Timer_QuoteDeadline">
+        <dc:Bounds x="582" y="282" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="620" y="315" width="74" height="14" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Gateway_JoinQuotes_di" bpmnElement="Gateway_JoinQuotes" isMarkerVisible="true">
+        <dc:Bounds x="840" y="175" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_CollectQuotes_di" bpmnElement="Task_CollectQuotes">
+        <dc:Bounds x="930" y="160" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Gateway_AnyQuote_di" bpmnElement="Gateway_AnyQuote" isMarkerVisible="true">
+        <dc:Bounds x="1085" y="175" width="50" height="50" />
+        <bpmndi:BPMNLabel><dc:Bounds x="1083" y="152" width="55" height="14" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_ChooseStrategy_di" bpmnElement="Task_ChooseStrategy">
+        <dc:Bounds x="1180" y="160" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_PickQuote_di" bpmnElement="Task_PickQuote">
+        <dc:Bounds x="1330" y="160" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_CreatePurchaseOrder_di" bpmnElement="Task_CreatePurchaseOrder">
+        <dc:Bounds x="1480" y="160" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Timer_SupplierDelivery_di" bpmnElement="Timer_SupplierDelivery">
+        <dc:Bounds x="1632" y="182" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="1608" y="225" width="85" height="27" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_AddStock_di" bpmnElement="Task_AddStock">
+        <dc:Bounds x="1720" y="160" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_FindBackorders_di" bpmnElement="Task_FindBackorders">
+        <dc:Bounds x="1870" y="160" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_WakeBackorders_di" bpmnElement="Task_WakeBackorders">
+        <dc:Bounds x="2020" y="160" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="End_Restocked_di" bpmnElement="End_Restocked">
+        <dc:Bounds x="2172" y="182" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="2146" y="225" width="89" height="14" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_NoQuote_di" bpmnElement="Task_NoQuote">
+        <dc:Bounds x="1180" y="290" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="End_NoQuote_di" bpmnElement="End_NoQuote">
+        <dc:Bounds x="1332" y="312" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="1310" y="355" width="80" height="27" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+
+      <bpmndi:BPMNEdge id="Flow_Start_Plan_di" bpmnElement="Flow_Start_Plan">
+        <di:waypoint x="188" y="200" /><di:waypoint x="240" y="200" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_NotReorderable_di" bpmnElement="Flow_NotReorderable">
-        <di:waypoint x="290" y="218" /><di:waypoint x="290" y="272" />
+        <di:waypoint x="290" y="258" /><di:waypoint x="290" y="312" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Plan_Quotes_di" bpmnElement="Flow_Plan_Quotes">
+        <di:waypoint x="340" y="200" /><di:waypoint x="400" y="200" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_QuoteStart_Request_di" bpmnElement="Flow_QuoteStart_Request">
+        <di:waypoint x="468" y="200" /><di:waypoint x="510" y="200" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Request_Received_di" bpmnElement="Flow_Request_Received">
+        <di:waypoint x="610" y="200" /><di:waypoint x="662" y="200" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Received_End_di" bpmnElement="Flow_Received_End">
+        <di:waypoint x="698" y="200" /><di:waypoint x="742" y="200" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Quotes_Join_di" bpmnElement="Flow_Quotes_Join">
+        <di:waypoint x="800" y="200" /><di:waypoint x="840" y="200" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Deadline_Join_di" bpmnElement="Flow_Deadline_Join">
+        <di:waypoint x="600" y="318" /><di:waypoint x="600" y="370" /><di:waypoint x="865" y="370" /><di:waypoint x="865" y="225" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Join_Collect_di" bpmnElement="Flow_Join_Collect">
+        <di:waypoint x="890" y="200" /><di:waypoint x="930" y="200" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Collect_AnyQuote_di" bpmnElement="Flow_Collect_AnyQuote">
+        <di:waypoint x="1030" y="200" /><di:waypoint x="1085" y="200" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_AnyQuote_Yes_di" bpmnElement="Flow_AnyQuote_Yes">
+        <di:waypoint x="1135" y="200" /><di:waypoint x="1180" y="200" />
+        <bpmndi:BPMNLabel><dc:Bounds x="1146" y="182" width="19" height="14" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_AnyQuote_No_di" bpmnElement="Flow_AnyQuote_No">
+        <di:waypoint x="1110" y="225" /><di:waypoint x="1110" y="330" /><di:waypoint x="1180" y="330" />
+        <bpmndi:BPMNLabel><dc:Bounds x="1118" y="270" width="15" height="14" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Strategy_Pick_di" bpmnElement="Flow_Strategy_Pick">
+        <di:waypoint x="1280" y="200" /><di:waypoint x="1330" y="200" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Pick_CreatePo_di" bpmnElement="Flow_Pick_CreatePo">
+        <di:waypoint x="1430" y="200" /><di:waypoint x="1480" y="200" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_CreatePo_Wait_di" bpmnElement="Flow_CreatePo_Wait">
+        <di:waypoint x="1580" y="200" /><di:waypoint x="1632" y="200" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Wait_AddStock_di" bpmnElement="Flow_Wait_AddStock">
+        <di:waypoint x="1668" y="200" /><di:waypoint x="1720" y="200" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_AddStock_Find_di" bpmnElement="Flow_AddStock_Find">
+        <di:waypoint x="1820" y="200" /><di:waypoint x="1870" y="200" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Find_Wake_di" bpmnElement="Flow_Find_Wake">
+        <di:waypoint x="1970" y="200" /><di:waypoint x="2020" y="200" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Wake_End_di" bpmnElement="Flow_Wake_End">
+        <di:waypoint x="2120" y="200" /><di:waypoint x="2172" y="200" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_NoQuote_End_di" bpmnElement="Flow_NoQuote_End">
+        <di:waypoint x="1280" y="330" /><di:waypoint x="1332" y="330" />
       </bpmndi:BPMNEdge>
     </bpmndi:BPMNPlane>
   </bpmndi:BPMNDiagram>

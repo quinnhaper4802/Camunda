@@ -9,7 +9,7 @@
     .\scripts\verify-e2e.ps1 -ReturnExpirySeconds 45   # app started with APP_RETURN_SHIPPING_DEADLINE=45s
     .\scripts\verify-e2e.ps1 -BackorderGiveUpSeconds 45   # app started with APP_BACKORDER_MAX_WAIT=45s
 
-  Takes about 5 minutes (the AI review and shipping outage retries use backoffs; a subscription waits for its 30 s timer).
+  Takes about 6 minutes (the AI review and shipping outage retries use backoffs; a subscription waits for its 30 s timer).
 #>
 param(
   [string]$BaseUrl = "http://localhost:8081",
@@ -529,7 +529,37 @@ if ($BackorderGiveUpSeconds -gt 0) {
   Check "deadline passed: CANCELLED_NO_STOCK, held stock back" ($o.order.status -eq "CANCELLED_NO_STOCK" -and (Get-Product $skuH).stock -eq $before + 1)
 }
 
-Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3"
+Write-Host "`n18. Supplier quotes (parallel multi-instance with a completion condition, quote deadline, DMN: speed or price)"
+function Get-Rfqs($sku) { @(Invoke-RestMethod -Uri "$BaseUrl/quotes?sku=$sku" -Headers $auth) }
+function Wait-Rfq($sku, [scriptblock]$condition, [int]$seconds = $TimeoutSeconds) {
+  $deadline = (Get-Date).AddSeconds($seconds)
+  do { $r = Get-Rfqs $sku | Select-Object -First 1; if ($r -and (& $condition $r)) { return $r }; Start-Sleep -Milliseconds 1000 } while ((Get-Date) -lt $deadline)
+  return $r
+}
+function Quote-Of($r, $supplier) { $r.quotes | Where-Object { $_.supplier -eq $supplier } }
+$skuQ = "E2E-Q-$suffix"; $skuQW = "E2E-QW-$suffix"
+Save-Product $skuQ "E2E quotes product" 5 2 10 | Out-Null
+Save-Product $skuQW "E2E quotes back-order product" 0 0 5 | Out-Null
+
+Check "restock started" ((Get-StatusCode POST "$BaseUrl/inventory/$skuQ/restock") -eq 202)
+$r = Wait-Rfq $skuQ { param($r) $r.status -eq "ORDERED" }
+Check "all three suppliers asked, 2 quotes were enough (Cargo not waited for)" (@($r.quotes).Count -eq 3 -and @($r.quotes | Where-Object { $_.status -in @("ACCEPTED", "NOT_CHOSEN") }).Count -eq 2 -and (Quote-Of $r "CARGO").status -eq "NO_ANSWER")
+Check "nobody waits: the DMN says cheapest, ACME got $($r.purchaseOrderId)" ($r.strategy -eq "CHEAPEST" -and $r.chosenSupplier -eq "ACME" -and $r.purchaseOrderId)
+$r = Wait-Rfq $skuQ { param($r) (Quote-Of $r "CARGO").status -eq "LATE" } 20
+Check "Cargo answered after the quotes were collected: kept as LATE, not used" ((Quote-Of $r "CARGO").status -eq "LATE" -and $r.chosenSupplier -eq "ACME")
+Check "409 when a supplier answers twice" ((Get-StatusCode POST "$BaseUrl/quotes/$($r.rfqId)/ACME" '{"unitPrice":1,"leadTimeSeconds":5}') -eq 409)
+Check "404 for an unknown request for quotes" ((Get-StatusCode POST "$BaseUrl/quotes/RFQ-NOPE-$suffix/ACME" '{"unitPrice":1,"leadTimeSeconds":5}') -eq 404)
+Check "400 for a quote without a price" ((Get-StatusCode POST "$BaseUrl/quotes/$($r.rfqId)/ACME" '{"unitPrice":0,"leadTimeSeconds":5}') -eq 400)
+
+$qOrder = New-Order @{ customerEmail = $email; amount = 40; items = @(@{ sku = $skuQW; quantity = 1 }) }
+$r = Wait-Rfq $skuQW { param($r) $r.status -eq "ORDERED" }
+Check "a customer waits: the DMN says fastest, Bolt got the order" ($r.strategy -eq "FASTEST" -and $r.chosenSupplier -eq "BOLT")
+$o = Wait-Order $qOrder { param($o) Has-Step $o "ReceiveTask_AwaitDelivery" }
+Check "Bolt's fast delivery woke the back-order and it shipped" (Has-Step $o "ReceiveTask_AwaitDelivery")
+$p = Wait-Product $skuQ { param($p) $p.stock -ge 15 }
+Check "ACME delivered: stock 5 -> 15" ($p.stock -eq 15)
+
+Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."
 if ($script:failures -gt 0) { Write-Host "`n$($script:failures) check(s) FAILED" -ForegroundColor Red; exit 1 }
 Write-Host "`nAll checks passed" -ForegroundColor Green

@@ -1,5 +1,7 @@
 package com.example.orders.config;
 
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import java.time.Duration;
@@ -10,7 +12,7 @@ import org.springframework.validation.annotation.Validated;
 @Validated
 @ConfigurationProperties(prefix = "app")
 public record AppProperties(Security security, Ai ai, Ui ui, Inventory inventory, Returns returns,
-    Backorders backorders) {
+    Backorders backorders, Quotes quotes) {
 
   /** Credentials for this app's own REST API. */
   public record Security(@NotBlank String username, @NotBlank String password) {}
@@ -32,6 +34,12 @@ public record AppProperties(Security security, Ai ai, Ui ui, Inventory inventory
    * cancelled (counted from the first time it had to wait).
    */
   public record Backorders(@NotNull Duration maxWait) {}
+
+  /**
+   * Supplier quotes in restock-process: how long to wait for quotes, how many are enough to stop
+   * waiting (1 to 3), and whether the simulated suppliers answer by themselves.
+   */
+  public record Quotes(@NotNull Duration deadline, @Min(1) @Max(3) int enough, boolean simulateSuppliers) {}
 
   /** Links shown in the web dashboard (they differ between Camunda 8 Run and Docker Compose). */
   public record Ui(@NotBlank String operateUrl, @NotBlank String tasklistUrl, @NotBlank String webhookUrl) {}

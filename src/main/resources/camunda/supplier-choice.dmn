@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="https://www.omg.org/spec/DMN/20191111/MODEL/"
+             xmlns:dmndi="https://www.omg.org/spec/DMN/20191111/DMNDI/"
+             xmlns:dc="http://www.omg.org/spec/DMN/20180521/DC/"
+             xmlns:modeler="http://camunda.org/schema/modeler/1.0"
+             id="Definitions_SupplierChoice"
+             name="Supplier choice"
+             namespace="http://camunda.org/schema/1.0/dmn"
+             exporter="Camunda Modeler"
+             exporterVersion="5.40.0"
+             modeler:executionPlatform="Camunda Cloud"
+             modeler:executionPlatformVersion="8.8.0">
+
+  <decision id="supplier-choice" name="What matters most for this restock?">
+    <!--
+      Called by restock-process ("Decide what matters") once the supplier quotes are in.
+      The result {strategy, reason} tells the next step how to pick a quote:
+      FASTEST = shortest delivery time, CHEAPEST = lowest total price.
+      FIRST: the first matching rule wins, so the order of the rules matters.
+    -->
+    <decisionTable id="DecisionTable_SupplierChoice" hitPolicy="FIRST">
+      <input id="Input_OrdersWaiting" label="Orders waiting for this product (back-orders)">
+        <inputExpression id="InputExpression_OrdersWaiting" typeRef="number">
+          <text>ordersWaiting</text>
+        </inputExpression>
+      </input>
+      <input id="Input_QuoteCount" label="Quotes received">
+        <inputExpression id="InputExpression_QuoteCount" typeRef="number">
+          <text>count(quotes)</text>
+        </inputExpression>
+      </input>
+      <output id="Output_Strategy" label="Strategy" name="strategy" typeRef="string" />
+      <output id="Output_Reason" label="Why" name="reason" typeRef="string" />
+
+      <rule id="Rule_OnlyOne">
+        <description>A single quote: nothing to compare</description>
+        <inputEntry id="UnaryTests_OnlyOne_Waiting"><text>-</text></inputEntry>
+        <inputEntry id="UnaryTests_OnlyOne_Count"><text>1</text></inputEntry>
+        <outputEntry id="LiteralExpression_OnlyOne_Strategy"><text>"CHEAPEST"</text></outputEntry>
+        <outputEntry id="LiteralExpression_OnlyOne_Reason"><text>"Only one supplier answered in time"</text></outputEntry>
+      </rule>
+      <rule id="Rule_Waiting">
+        <description>Customers are waiting: speed beats price</description>
+        <inputEntry id="UnaryTests_Waiting_Waiting"><text>&gt; 0</text></inputEntry>
+        <inputEntry id="UnaryTests_Waiting_Count"><text>-</text></inputEntry>
+        <outputEntry id="LiteralExpression_Waiting_Strategy"><text>"FASTEST"</text></outputEntry>
+        <outputEntry id="LiteralExpression_Waiting_Reason"><text>"Customers are waiting: fastest delivery"</text></outputEntry>
+      </rule>
+      <rule id="Rule_Default">
+        <description>Nobody waits: lowest price</description>
+        <inputEntry id="UnaryTests_Default_Waiting"><text>-</text></inputEntry>
+        <inputEntry id="UnaryTests_Default_Count"><text>-</text></inputEntry>
+        <outputEntry id="LiteralExpression_Default_Strategy"><text>"CHEAPEST"</text></outputEntry>
+        <outputEntry id="LiteralExpression_Default_Reason"><text>"Nobody is waiting: lowest price"</text></outputEntry>
+      </rule>
+    </decisionTable>
+  </decision>
+
+  <dmndi:DMNDI>
+    <dmndi:DMNDiagram id="DMNDiagram_SupplierChoice">
+      <dmndi:DMNShape id="DMNShape_SupplierChoice" dmnElementRef="supplier-choice">
+        <dc:Bounds height="80" width="180" x="160" y="100" />
+      </dmndi:DMNShape>
+    </dmndi:DMNDiagram>
+  </dmndi:DMNDI>
+</definitions>

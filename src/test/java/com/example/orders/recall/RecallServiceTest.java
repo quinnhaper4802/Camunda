@@ -32,7 +32,7 @@ class RecallServiceTest {
     AppProperties appProperties() {
       // Return window 0: a normal return is always too late, a recall return still opens
       return new AppProperties(null, null, null, null,
-          new AppProperties.Returns(Duration.ZERO, Duration.ofDays(14)), null);
+          new AppProperties.Returns(Duration.ZERO, Duration.ofDays(14)), null, null);
     }
   }
 

@@ -31,6 +31,20 @@ const RECALL_STATUS = {
   IN_PROGRESS: { label: "In progress", tone: "info" },
   COMPLETED: { label: "Completed", tone: "ok" },
 };
+const RFQ_STATUS = {
+  OPEN: { label: "Asking suppliers", tone: "info" },
+  CLOSED: { label: "Choosing", tone: "info" },
+  ORDERED: { label: "Ordered", tone: "ok" },
+  NO_QUOTE: { label: "No quote", tone: "bad" },
+};
+const QUOTE_STATUS = {
+  REQUESTED: { label: "Waiting", tone: "" },
+  ANSWERED: { label: "Answered", tone: "info" },
+  ACCEPTED: { label: "Chosen", tone: "ok" },
+  NOT_CHOSEN: { label: "Not chosen", tone: "" },
+  NO_ANSWER: { label: "No answer", tone: "warn" },
+  LATE: { label: "Too late", tone: "warn" },
+};
 const RESERVATION_STATUS = {
   RESERVED: { label: "Reserved", tone: "info" },
   COMMITTED: { label: "Shipped", tone: "ok" },
@@ -158,12 +172,13 @@ async function refresh() {
   state.busy = true;
   try {
     [state.orders, state.stats, state.products, state.returns, state.codes, state.recalls, state.subscriptions,
-      state.giftCards] = await Promise.all(
+      state.giftCards, state.quotes] = await Promise.all(
       [api(`/orders?limit=${ORDER_LIMIT}`), api("/orders/stats"), api("/inventory"), api("/returns?limit=200"),
-        api("/promo-codes"), api("/recalls"), api("/subscriptions"), api("/gift-cards")]);
+        api("/promo-codes"), api("/recalls"), api("/subscriptions"), api("/gift-cards"), api("/quotes?limit=20")]);
     renderTiles();
     renderTable();
     renderInventory();
+    renderQuotes();
     renderRecalls();
     renderReturns();
     renderCodes();
@@ -268,6 +283,27 @@ function renderInventory() {
     .filter((p) => p.status !== "DISCONTINUED" && p.status !== "RECALLED")
     .map((p) => `<option value="${escapeHtml(p.sku)}" label="${escapeHtml(`${p.name} (${p.stock} in stock)`)}"></option>`)
     .join("");
+}
+
+function renderQuotes() {
+  const rfqs = state.quotes || [];
+  $("quotesEmpty").hidden = rfqs.length > 0;
+  $("quotesTable").hidden = rfqs.length === 0;
+  $("quoteRows").innerHTML = rfqs.map((r) => {
+    const quotes = r.quotes.map((q) => `<div><span class="supplier">${escapeHtml(q.supplierName)}</span> ${badge(q.status, QUOTE_STATUS)}${q.total != null
+      ? ` <span class="muted">${eur.format(q.total)} · ${escapeHtml(formatInterval(`PT${q.leadTimeSeconds}S`))}</span>` : ""}</div>`).join("");
+    const decision = r.strategy
+      ? `${r.strategy === "FASTEST" ? "Fastest" : "Cheapest"}<span class="sub">${escapeHtml(r.reason)}</span>` : `<span class="muted">–</span>`;
+    return `
+    <tr>
+      <td><span class="order-id">${escapeHtml(r.rfqId)}</span><span class="sub" title="${escapeHtml(r.createdAt)}">${escapeHtml(ago(r.createdAt))}</span></td>
+      <td><span class="order-id">${escapeHtml(r.sku)}</span><span class="sub">× ${escapeHtml(r.quantity)}, ${escapeHtml(r.quotesNeeded)} quotes enough</span></td>
+      <td>${quotes}</td>
+      <td>${decision}</td>
+      <td>${r.purchaseOrderId ? `<span class="order-id">${escapeHtml(r.purchaseOrderId)}</span><span class="sub">${escapeHtml(r.chosenSupplier)}</span>` : `<span class="muted">–</span>`}</td>
+      <td>${badge(r.status, RFQ_STATUS)}</td>
+    </tr>`;
+  }).join("");
 }
 
 function renderRecalls() {

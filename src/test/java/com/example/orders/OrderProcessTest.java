@@ -73,6 +73,9 @@ class OrderProcessTest {
   @Autowired private SubscriptionService subscriptions;
   @Autowired private SubscriptionProcessService subscriptionProcess;
   @Autowired private com.example.orders.giftcards.GiftCardService giftCards;
+  @Autowired private com.example.orders.suppliers.QuoteService quotes;
+  @Autowired private com.example.orders.suppliers.SupplierPortal supplierPortal;
+  @Autowired private com.example.orders.suppliers.SupplierSimulator supplierSimulator;
 
   static boolean dockerAvailable() {
     try {
@@ -317,6 +320,68 @@ class OrderProcessTest {
     assertThat(ProcessInstanceSelectors.byProcessId("restock-process"))
         .isCompleted()
         .hasCompletedElements("Boundary_NotReorderable", "End_NotReordered");
+  }
+
+  // ---------- Supplier quotes ----------
+
+  @Test
+  void restockAsksEverySupplierAndOrdersTheCheapestWhenNobodyWaits() {
+    inventory.save("T-RFQ1", "Test product", 5, 2, 10);
+    restockTrigger.requestRestock("T-RFQ1", "manual");
+
+    // ACME and Bolt answer within 4 s: 2 quotes are enough, Cargo's instance is cancelled
+    assertThat(ProcessInstanceSelectors.byProcessId("restock-process"))
+        .hasActiveElements("Timer_SupplierDelivery")
+        .hasCompletedElements("Task_CollectQuotes", "Task_ChooseStrategy", "Task_PickQuote", "Task_CreatePurchaseOrder")
+        .hasNotActivatedElements("Timer_QuoteDeadline")
+        .hasVariable("choice", Map.of("strategy", "CHEAPEST", "reason", "Nobody is waiting: lowest price"));
+    var rfq = quotes.latest("T-RFQ1", 1).get(0);
+    Assertions.assertThat(rfq.chosenSupplier()).isEqualTo("ACME");
+    Assertions.assertThat(rfq.quotes()).extracting(com.example.orders.suppliers.QuoteService.QuoteView::status)
+        .containsExactly("ACCEPTED", "NOT_CHOSEN", "NO_ANSWER"); // ACME, BOLT, CARGO
+  }
+
+  @Test
+  void atTheQuoteDeadlineTheRestockGoesOnWithTheQuotesThatArrived() {
+    supplierSimulator.setEnabled(false); // we answer as the supplier
+    try {
+      inventory.save("T-RFQ2", "Test product", 5, 2, 10);
+      restockTrigger.requestRestock("T-RFQ2", "manual");
+      assertThat(ProcessInstanceSelectors.byProcessId("restock-process")).hasActiveElements("Event_QuoteReceived");
+      String rfqId = quotes.latest("T-RFQ2", 1).get(0).rfqId();
+
+      supplierPortal.answer(rfqId, "CARGO", new java.math.BigDecimal("3.50"), Duration.ofSeconds(30));
+      processTestContext.increaseTime(Duration.ofSeconds(20)); // past the 15 s quote deadline
+
+      assertThat(ProcessInstanceSelectors.byProcessId("restock-process"))
+          .hasCompletedElements("Timer_QuoteDeadline", "Task_CreatePurchaseOrder")
+          .hasActiveElements("Timer_SupplierDelivery")
+          .hasVariable("choice", Map.of("strategy", "CHEAPEST", "reason", "Only one supplier answered in time"));
+      Assertions.assertThat(quotes.rfq(rfqId).chosenSupplier()).isEqualTo("CARGO");
+    } finally {
+      supplierSimulator.setEnabled(true);
+    }
+  }
+
+  @Test
+  void noQuoteInTimeEndsTheRestockSoTheNextOrderCanTryAgain() {
+    supplierSimulator.setEnabled(false);
+    try {
+      inventory.save("T-RFQ3", "Test product", 5, 2, 10);
+      inventory.requestRestock("T-RFQ3");
+      restockTrigger.requestRestock("T-RFQ3", "manual");
+      assertThat(ProcessInstanceSelectors.byProcessId("restock-process")).hasActiveElements("Event_QuoteReceived");
+
+      processTestContext.increaseTime(Duration.ofSeconds(20));
+
+      assertThat(ProcessInstanceSelectors.byProcessId("restock-process"))
+          .isCompleted()
+          .hasCompletedElements("Task_NoQuote", "End_NoQuote")
+          .hasNotActivatedElements("Task_CreatePurchaseOrder");
+      Assertions.assertThat(inventory.product("T-RFQ3").restockRequested()).isFalse();
+    } finally {
+      supplierSimulator.setEnabled(true);
+    }
   }
 
   // ---------- Back-orders ----------

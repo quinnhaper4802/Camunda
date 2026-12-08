@@ -90,6 +90,16 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
     return body;
   }
 
+  @ExceptionHandler(com.example.orders.suppliers.RfqNotFoundException.class)
+  ProblemDetail rfqNotFound(com.example.orders.suppliers.RfqNotFoundException e) {
+    return problem(HttpStatus.NOT_FOUND, "Request for quotes not found", e.getMessage());
+  }
+
+  @ExceptionHandler(com.example.orders.suppliers.QuoteConflictException.class)
+  ProblemDetail quoteConflict(com.example.orders.suppliers.QuoteConflictException e) {
+    return problem(HttpStatus.CONFLICT, "Quote already given", e.getMessage());
+  }
+
   @ExceptionHandler(RecallNotFoundException.class)
   ProblemDetail recallNotFound(RecallNotFoundException e) {
     return problem(HttpStatus.NOT_FOUND, "Recall not found", e.getMessage());
