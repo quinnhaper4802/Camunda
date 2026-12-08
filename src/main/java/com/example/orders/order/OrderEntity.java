@@ -66,6 +66,10 @@ public class OrderEntity {
   private String trackingNumber;
   private String lastNotification;
 
+  /** Set when a product recall stopped this order: the recalled SKU. */
+  @Column(length = 64)
+  private String recalledSku;
+
   /** When the order was delivered (status COMPLETED); starts the return window. */
   private Instant completedAt;
 
@@ -121,6 +125,7 @@ public class OrderEntity {
   public String getRefundId() { return refundId; }
   public String getTrackingNumber() { return trackingNumber; }
   public String getLastNotification() { return lastNotification; }
+  public String getRecalledSku() { return recalledSku; }
   public Instant getCreatedAt() { return createdAt; }
   public Instant getUpdatedAt() { return updatedAt; }
   public Instant getCompletedAt() { return completedAt; }
@@ -132,6 +137,7 @@ public class OrderEntity {
   void setRefundId(String refundId) { this.refundId = refundId; }
   void setTrackingNumber(String trackingNumber) { this.trackingNumber = trackingNumber; }
   void setLastNotification(String lastNotification) { this.lastNotification = lastNotification; }
+  void setRecalledSku(String recalledSku) { this.recalledSku = recalledSku; }
   void setCompletedAt(Instant completedAt) { this.completedAt = completedAt; }
 
   void setPricing(BigDecimal discount, BigDecimal total, String promoCode, String promoCodeStatus,

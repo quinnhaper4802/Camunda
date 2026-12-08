@@ -115,20 +115,37 @@ public class OrderProcessService {
   /**
    * Completes the open user task with this element id in the process instance, as a person
    * would in Tasklist. Returns false if no such task is open.
+   *
+   * <p>The task is found through Camunda's search API, which lags a little behind the engine: a
+   * task that was just created may not be searchable yet. So an empty result is retried for up
+   * to about 3 seconds before giving up.
    */
   public boolean completeOpenUserTask(long processInstanceKey, String elementId, Map<String, Object> variables) {
-    var task = camunda.newUserTaskSearchRequest()
-        .filter(f -> f.processInstanceKey(processInstanceKey)
-            .elementId(elementId)
-            .state(UserTaskState.CREATED))
-        .send().join().items().stream()
-        .findFirst();
-    if (task.isEmpty()) {
-      return false;
+    for (int attempt = 1; ; attempt++) {
+      var task = camunda.newUserTaskSearchRequest()
+          .filter(f -> f.processInstanceKey(processInstanceKey)
+              .elementId(elementId)
+              .state(UserTaskState.CREATED))
+          .send().join().items().stream()
+          .findFirst();
+      if (task.isPresent()) {
+        camunda.newCompleteUserTaskCommand(task.get().getUserTaskKey()).variables(variables).send().join();
+        return true;
+      }
+      if (attempt == SEARCH_ATTEMPTS) {
+        return false;
+      }
+      try {
+        Thread.sleep(SEARCH_RETRY_DELAY_MS);
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        return false;
+      }
     }
-    camunda.newCompleteUserTaskCommand(task.get().getUserTaskKey()).variables(variables).send().join();
-    return true;
   }
+
+  private static final int SEARCH_ATTEMPTS = 7;
+  private static final long SEARCH_RETRY_DELAY_MS = 500;
 
   /** Current state, active steps and open incidents of the order and its child processes. */
   public ProcessStatus status(Long processInstanceKey) {

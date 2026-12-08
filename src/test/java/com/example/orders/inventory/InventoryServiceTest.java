@@ -106,4 +106,26 @@ class InventoryServiceTest {
     assertThatThrownBy(() -> inventory.product("NOPE")).isInstanceOf(ProductNotFoundException.class);
     assertThatThrownBy(() -> inventory.requestRestock("NOPE")).isInstanceOf(ProductNotFoundException.class);
   }
+
+  @Test
+  void recalledProductCantBeReservedOrRestocked() {
+    inventory.reserve("ORD-9", 1, "MOUSE", 2);
+    inventory.commit("ORD-9"); // delivered before the recall
+    assertThat(inventory.markRecalled("MOUSE")).isTrue();
+    assertThat(inventory.markRecalled("MOUSE")).isFalse();
+
+    ReservationResult after = inventory.reserve("ORD-10", 1, "MOUSE", 1);
+    assertThat(after.reserved()).isFalse();
+    assertThat(after.reason()).isEqualTo("Recalled");
+    assertThat(inventory.recalledAmong(java.util.List.of("MOUSE", "RETRO", "NOPE"))).containsExactly("MOUSE");
+    assertThatThrownBy(() -> inventory.requestRestock("MOUSE")).isInstanceOf(NotReorderableException.class);
+    assertThatThrownBy(() -> inventory.purchaseOrderFor("MOUSE")).isInstanceOf(NotReorderableException.class);
+
+    // A returned unit and a late supplier delivery go to quarantine, not on the shelf
+    assertThat(inventory.returnToStock("ORD-9")).isEmpty();
+    inventory.addStock("MOUSE", 20, "PO-LATE");
+    assertThat(inventory.product("MOUSE").stock()).isEqualTo(8);
+    assertThat(inventory.product("MOUSE").quarantined()).isEqualTo(22);
+    assertThat(inventory.product("MOUSE").status()).isEqualTo("RECALLED");
+  }
 }

@@ -11,8 +11,11 @@ import io.camunda.process.test.api.assertions.ProcessInstanceSelectors;
 import com.example.orders.order.OrderService;
 import com.example.orders.order.OrderStatus;
 import com.example.orders.process.OrderProcessService;
+import com.example.orders.process.RecallProcessService;
 import com.example.orders.process.ReturnProcessService;
 import com.example.orders.promotions.PromotionService;
+import com.example.orders.recall.RecallEntity;
+import com.example.orders.recall.RecallService;
 import com.example.orders.returns.ReturnEntity;
 import com.example.orders.returns.ReturnService;
 import com.example.orders.returns.ReturnStatus;
@@ -34,8 +37,8 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.testcontainers.DockerClientFactory;
 
 /**
- * End-to-end tests of order-process (with its shipping-process child), restock-process and
- * return-process against a real Camunda
+ * End-to-end tests of order-process (with its shipping-process child), restock-process,
+ * return-process and recall-process against a real Camunda
  * engine that Camunda Process Test starts in Docker (Testcontainers).
  *
  * <p>Skipped automatically when Docker isn't running. The app's own @JobWorker beans do the
@@ -60,6 +63,8 @@ class OrderProcessTest {
   @Autowired private ReturnService returns;
   @Autowired private ReturnProcessService returnProcess;
   @Autowired private PromotionService promotions;
+  @Autowired private RecallService recalls;
+  @Autowired private RecallProcessService recallProcess;
 
   static boolean dockerAvailable() {
     try {
@@ -415,6 +420,52 @@ class OrderProcessTest {
         .hasCompletedElements("Timer_ReturnDeadline", "Task_NotifyExpired", "End_Expired")
         .hasNotActivatedElements("UserTask_InspectReturn");
     Assertions.assertThat(returns.get(returnId).getStatus()).isEqualTo(ReturnStatus.EXPIRED);
+  }
+
+  // ---------- Product recall ----------
+
+  @Test
+  void recallStopsRunningOrdersWithTheSkuAndOffersDeliveredOnesAFreeReturn() {
+    inventory.save("T-RC", "Recalled product", 10, 0, 0);
+    inventory.save("T-KEEP", "Other product", 10, 0, 0);
+    ProcessInstanceEvent delivered = startOrder("ORD-50", 50.0, "VIP", "VISA", "T-RC");
+    assertThat(delivered).hasActiveElements("CallActivity_ShipAndDeliver");
+    confirmDelivery("ORD-50");
+    assertThat(delivered).isCompleted().hasCompletedElements("End_Completed");
+    ProcessInstanceEvent onItsWay = startOrder("ORD-51", 50.0, "STANDARD", "VISA", "T-RC", "T-KEEP");
+    assertThat(onItsWay).hasActiveElements("CallActivity_ShipAndDeliver");
+    ProcessInstanceEvent other = startOrder("ORD-52", 5000.0, "STANDARD", "VISA", "T-KEEP");
+    assertThat(other).hasActiveElements("UserTask_ApproveOrder");
+
+    RecallEntity recall = recalls.create("T-RC", "Overheats");
+    recalls.attachProcess(recall.getRecallId(), recallProcess.start(recall));
+
+    assertThat(ProcessInstanceSelectors.byProcessId("recall-process"))
+        .isCompleted()
+        .hasCompletedElements("Task_QuarantineStock", "Event_BroadcastRecall", "Task_FindDeliveredOrders",
+            "Task_NotifyDeliveredCustomer", "Task_CloseRecall", "End_RecallDone");
+    // The signal reached both running orders; only the one with the SKU stopped
+    assertThat(onItsWay)
+        .isCompleted()
+        .hasCompletedElements("StartEvent_ProductRecalled", "Event_KeepRecallDetails", "End_StopOrder",
+            "StartEvent_OrderRecalled", "Task_RefundPayment", "Task_NotifyRecalled", "End_StoppedByRecall")
+        .hasTerminatedElements("CallActivity_ShipAndDeliver");
+    assertThat(other)
+        .isActive()
+        .hasCompletedElements("StartEvent_ProductRecalled", "End_NotAffected")
+        .hasActiveElements("UserTask_ApproveOrder");
+
+    Assertions.assertThat(orders.get("ORD-51").getStatus()).isEqualTo(OrderStatus.CANCELLED);
+    Assertions.assertThat(orders.get("ORD-51").getRecalledSku()).isEqualTo("T-RC");
+    Assertions.assertThat(orders.get("ORD-51").getRefundId()).isNotNull();
+    Assertions.assertThat(orders.get("ORD-52").getRecalledSku()).isNull();
+    Assertions.assertThat(inventory.product("T-RC").stock()).isZero();
+    Assertions.assertThat(inventory.product("T-RC").quarantined()).isEqualTo(8); // 10 - 2 shipped
+    List<ReturnEntity> freeReturns = returns.forOrder("ORD-50");
+    Assertions.assertThat(freeReturns).hasSize(1);
+    Assertions.assertThat(freeReturns.get(0).getReason()).isEqualTo(ReturnService.RECALL_REASON);
+    Assertions.assertThat(freeReturns.get(0).getProcessInstanceKey()).isNotNull();
+    Assertions.assertThat(recalls.recall(recall.getRecallId()).stoppedOrders()).containsExactly("ORD-51");
   }
 
   /** Delivers an order of one unit of a new SKU, then opens a return and waits for its label. */

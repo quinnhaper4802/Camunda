@@ -401,6 +401,72 @@
       <bpmn:sequenceFlow id="Flow_NotifyCancelled_End" sourceRef="Task_NotifyCancelled" targetRef="End_CancelledByCustomer" />
     </bpmn:subProcess>
 
+    <!-- ===== Product recall: a signal reaches EVERY running order (one-to-many) ===== -->
+    <bpmn:subProcess id="EventSubProcess_ProductRecalled" name="Product recalled?" triggeredByEvent="true">
+      <!-- Non-interrupting: orders that don't contain the SKU just carry on -->
+      <bpmn:startEvent id="StartEvent_ProductRecalled" name="Product recalled" isInterrupting="false">
+        <bpmn:outgoing>Flow_Recalled_Contains</bpmn:outgoing>
+        <bpmn:signalEventDefinition id="SignalEventDefinition_ProductRecalled" signalRef="Signal_ProductRecalled" />
+      </bpmn:startEvent>
+      <bpmn:exclusiveGateway id="Gateway_ContainsRecalledSku" name="Order contains the recalled SKU?" default="Flow_Contains_No">
+        <bpmn:incoming>Flow_Recalled_Contains</bpmn:incoming>
+        <bpmn:outgoing>Flow_Contains_Yes</bpmn:outgoing>
+        <bpmn:outgoing>Flow_Contains_No</bpmn:outgoing>
+      </bpmn:exclusiveGateway>
+      <bpmn:intermediateThrowEvent id="Event_KeepRecallDetails" name="Keep recall details">
+        <bpmn:extensionElements>
+          <!-- The signal's variables live only in this subprocess; copy them to the order -->
+          <zeebe:ioMapping>
+            <zeebe:output source="=recalledSku" target="recalledSku" />
+            <zeebe:output source="=recallReason" target="recallReason" />
+          </zeebe:ioMapping>
+        </bpmn:extensionElements>
+        <bpmn:incoming>Flow_Contains_Yes</bpmn:incoming>
+        <bpmn:outgoing>Flow_Keep_Stop</bpmn:outgoing>
+      </bpmn:intermediateThrowEvent>
+      <bpmn:endEvent id="End_StopOrder" name="Stop the order">
+        <bpmn:incoming>Flow_Keep_Stop</bpmn:incoming>
+        <bpmn:errorEventDefinition id="ErrorEventDefinition_StopOrder" errorRef="Error_OrderRecalled" />
+      </bpmn:endEvent>
+      <bpmn:endEvent id="End_NotAffected" name="Not affected">
+        <bpmn:incoming>Flow_Contains_No</bpmn:incoming>
+      </bpmn:endEvent>
+      <bpmn:sequenceFlow id="Flow_Recalled_Contains" sourceRef="StartEvent_ProductRecalled" targetRef="Gateway_ContainsRecalledSku" />
+      <bpmn:sequenceFlow id="Flow_Contains_Yes" name="yes" sourceRef="Gateway_ContainsRecalledSku" targetRef="Event_KeepRecallDetails">
+        <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=if items = null then false else some item in items satisfies item.sku = recalledSku</bpmn:conditionExpression>
+      </bpmn:sequenceFlow>
+      <bpmn:sequenceFlow id="Flow_Contains_No" name="no" sourceRef="Gateway_ContainsRecalledSku" targetRef="End_NotAffected" />
+      <bpmn:sequenceFlow id="Flow_Keep_Stop" sourceRef="Event_KeepRecallDetails" targetRef="End_StopOrder" />
+    </bpmn:subProcess>
+
+    <bpmn:subProcess id="EventSubProcess_StopRecalledOrder" name="Stop recalled order" triggeredByEvent="true">
+      <bpmn:startEvent id="StartEvent_OrderRecalled" name="Order recalled" isInterrupting="true">
+        <bpmn:outgoing>Flow_OrderRecalled_Undo</bpmn:outgoing>
+        <bpmn:errorEventDefinition id="ErrorEventDefinition_OrderRecalled" errorRef="Error_OrderRecalled" />
+      </bpmn:startEvent>
+      <bpmn:intermediateThrowEvent id="Event_UndoForRecall" name="Undo completed work (refund, stock, promo code)">
+        <bpmn:incoming>Flow_OrderRecalled_Undo</bpmn:incoming>
+        <bpmn:outgoing>Flow_UndoRecall_Notify</bpmn:outgoing>
+        <bpmn:compensateEventDefinition id="CompensateEventDefinition_UndoForRecall" />
+      </bpmn:intermediateThrowEvent>
+      <bpmn:serviceTask id="Task_NotifyRecalled" name="Notify customer: order stopped (recall)">
+        <bpmn:extensionElements>
+          <zeebe:taskDefinition type="notify-customer" retries="3" />
+          <zeebe:taskHeaders>
+            <zeebe:header key="template" value="ORDER_RECALLED" />
+          </zeebe:taskHeaders>
+        </bpmn:extensionElements>
+        <bpmn:incoming>Flow_UndoRecall_Notify</bpmn:incoming>
+        <bpmn:outgoing>Flow_NotifyRecalled_End</bpmn:outgoing>
+      </bpmn:serviceTask>
+      <bpmn:endEvent id="End_StoppedByRecall" name="Order stopped by recall">
+        <bpmn:incoming>Flow_NotifyRecalled_End</bpmn:incoming>
+      </bpmn:endEvent>
+      <bpmn:sequenceFlow id="Flow_OrderRecalled_Undo" sourceRef="StartEvent_OrderRecalled" targetRef="Event_UndoForRecall" />
+      <bpmn:sequenceFlow id="Flow_UndoRecall_Notify" sourceRef="Event_UndoForRecall" targetRef="Task_NotifyRecalled" />
+      <bpmn:sequenceFlow id="Flow_NotifyRecalled_End" sourceRef="Task_NotifyRecalled" targetRef="End_StoppedByRecall" />
+    </bpmn:subProcess>
+
     <!-- ===== Sequence flows ===== -->
     <bpmn:sequenceFlow id="Flow_Start_Register" sourceRef="StartEvent_OrderReceived" targetRef="Task_RegisterOrder" />
     <bpmn:sequenceFlow id="Flow_Register_Promotions" sourceRef="Task_RegisterOrder" targetRef="Task_FindPromotions" />
@@ -455,6 +521,9 @@
     </bpmn:extensionElements>
   </bpmn:message>
 
+  <bpmn:signal id="Signal_ProductRecalled" name="ProductRecalled" />
+
+  <bpmn:error id="Error_OrderRecalled" name="Order recalled" errorCode="ORDER_RECALLED" />
   <bpmn:error id="Error_CardDeclined" name="Card declined" errorCode="CARD_DECLINED" />
   <bpmn:error id="Error_AiUnavailable" name="AI unavailable" errorCode="AI_UNAVAILABLE" />
   <bpmn:error id="Error_RateUnavailable" name="Rate unavailable" errorCode="RATE_UNAVAILABLE" />
@@ -549,6 +618,68 @@
         <dc:Bounds x="2542" y="242" width="36" height="36" />
       </bpmndi:BPMNShape>
 
+      <bpmndi:BPMNShape id="EventSubProcess_ProductRecalled_di" bpmnElement="EventSubProcess_ProductRecalled" isExpanded="true">
+        <dc:Bounds x="230" y="680" width="500" height="200" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="StartEvent_ProductRecalled_di" bpmnElement="StartEvent_ProductRecalled">
+        <dc:Bounds x="270" y="762" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Gateway_ContainsRecalledSku_di" bpmnElement="Gateway_ContainsRecalledSku">
+        <dc:Bounds x="355" y="755" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Event_KeepRecallDetails_di" bpmnElement="Event_KeepRecallDetails">
+        <dc:Bounds x="482" y="762" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="End_StopOrder_di" bpmnElement="End_StopOrder">
+        <dc:Bounds x="622" y="762" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="End_NotAffected_di" bpmnElement="End_NotAffected">
+        <dc:Bounds x="482" y="822" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Flow_Recalled_Contains_di" bpmnElement="Flow_Recalled_Contains">
+        <di:waypoint x="306" y="780" />
+        <di:waypoint x="355" y="780" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Contains_Yes_di" bpmnElement="Flow_Contains_Yes">
+        <di:waypoint x="405" y="780" />
+        <di:waypoint x="482" y="780" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Contains_No_di" bpmnElement="Flow_Contains_No">
+        <di:waypoint x="380" y="805" />
+        <di:waypoint x="380" y="840" />
+        <di:waypoint x="482" y="840" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Keep_Stop_di" bpmnElement="Flow_Keep_Stop">
+        <di:waypoint x="518" y="780" />
+        <di:waypoint x="622" y="780" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNShape id="EventSubProcess_StopRecalledOrder_di" bpmnElement="EventSubProcess_StopRecalledOrder" isExpanded="true">
+        <dc:Bounds x="800" y="680" width="480" height="200" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="StartEvent_OrderRecalled_di" bpmnElement="StartEvent_OrderRecalled">
+        <dc:Bounds x="840" y="762" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Event_UndoForRecall_di" bpmnElement="Event_UndoForRecall">
+        <dc:Bounds x="932" y="762" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_NotifyRecalled_di" bpmnElement="Task_NotifyRecalled">
+        <dc:Bounds x="1030" y="740" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="End_StoppedByRecall_di" bpmnElement="End_StoppedByRecall">
+        <dc:Bounds x="1202" y="762" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Flow_OrderRecalled_Undo_di" bpmnElement="Flow_OrderRecalled_Undo">
+        <di:waypoint x="876" y="780" />
+        <di:waypoint x="932" y="780" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_UndoRecall_Notify_di" bpmnElement="Flow_UndoRecall_Notify">
+        <di:waypoint x="968" y="780" />
+        <di:waypoint x="1030" y="780" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_NotifyRecalled_End_di" bpmnElement="Flow_NotifyRecalled_End">
+        <di:waypoint x="1130" y="780" />
+        <di:waypoint x="1202" y="780" />
+      </bpmndi:BPMNEdge>
       <bpmndi:BPMNShape id="EventSubProcess_CancelOrder_di" bpmnElement="EventSubProcess_CancelOrder" isExpanded="true">
         <dc:Bounds x="1470" y="680" width="560" height="200" />
       </bpmndi:BPMNShape>

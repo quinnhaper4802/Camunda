@@ -31,7 +31,7 @@ public enum OrderStatus {
       case "PAYMENT_FAILED" -> PAYMENT_FAILED;
       case "DELIVERY_DELAYED" -> DELAYED;
       case "ORDER_COMPLETED" -> COMPLETED;
-      case "ORDER_CANCELLED" -> CANCELLED;
+      case "ORDER_CANCELLED", "ORDER_RECALLED" -> CANCELLED;
       default -> null;
     };
   }

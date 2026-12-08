@@ -6,6 +6,9 @@ import com.example.orders.order.OrderConflictException;
 import com.example.orders.order.OrderNotFoundException;
 import com.example.orders.promotions.InvalidPromoCodeException;
 import com.example.orders.promotions.PromoCodeNotFoundException;
+import com.example.orders.recall.RecallConflictException;
+import com.example.orders.recall.RecallNotFoundException;
+import com.example.orders.recall.RecalledProductException;
 import com.example.orders.returns.ReturnConflictException;
 import com.example.orders.returns.ReturnNotFoundException;
 import io.camunda.client.api.command.ClientException;
@@ -62,6 +65,24 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
   ProblemDetail invalidPromoCode(InvalidPromoCodeException e) {
     ProblemDetail body = problem(HttpStatus.BAD_REQUEST, "Invalid request", "Some fields are invalid.");
     body.setProperty("errors", Map.of("promoCode", e.getMessage()));
+    return body;
+  }
+
+  @ExceptionHandler(RecallNotFoundException.class)
+  ProblemDetail recallNotFound(RecallNotFoundException e) {
+    return problem(HttpStatus.NOT_FOUND, "Recall not found", e.getMessage());
+  }
+
+  @ExceptionHandler(RecallConflictException.class)
+  ProblemDetail recallConflict(RecallConflictException e) {
+    return problem(HttpStatus.CONFLICT, "Recall not possible", e.getMessage());
+  }
+
+  /** Same shape as a field validation error, so the order form can show it next to the items. */
+  @ExceptionHandler(RecalledProductException.class)
+  ProblemDetail recalledProduct(RecalledProductException e) {
+    ProblemDetail body = problem(HttpStatus.BAD_REQUEST, "Invalid request", "Some fields are invalid.");
+    body.setProperty("errors", Map.of("items", e.getMessage()));
     return body;
   }
 

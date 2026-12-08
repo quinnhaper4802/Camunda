@@ -4,6 +4,7 @@ import com.example.orders.model.OrderVariables;
 import com.example.orders.order.OrderService;
 import io.camunda.client.annotation.CustomHeaders;
 import io.camunda.client.annotation.JobWorker;
+import io.camunda.client.annotation.Variable;
 import io.camunda.client.annotation.VariablesAsType;
 import java.util.Map;
 import org.slf4j.Logger;
@@ -31,7 +32,9 @@ public class NotificationWorker {
   @JobWorker(type = "notify-customer")
   public Map<String, Object> notifyCustomer(
       @VariablesAsType OrderVariables order,
-      @CustomHeaders Map<String, String> headers) {
+      @CustomHeaders Map<String, String> headers,
+      @Variable(name = "recalledSku", optional = true) String recalledSku,
+      @Variable(name = "recallReason", optional = true) String recallReason) {
 
     String template = headers.getOrDefault("template", "GENERIC");
     Object missing = order.stockCheck() == null ? null : order.stockCheck().get("missingSkus");
@@ -47,10 +50,16 @@ public class NotificationWorker {
       case "ORDER_COMPLETED" -> "Order %s was delivered. Thank you!".formatted(order.orderId());
       case "ORDER_CANCELLED" -> "Order %s was cancelled as requested%s.".formatted(order.orderId(),
           order.transactionId() == null ? "" : "; your payment will be refunded");
+      case "ORDER_RECALLED" -> "Order %s was stopped because product %s was recalled (%s)%s."
+          .formatted(order.orderId(), recalledSku, recallReason,
+              order.transactionId() == null ? "" : "; your payment will be refunded");
       default -> "Update on order %s.".formatted(order.orderId());
     };
 
     // In a real app: send an email/SMS here (with the job key as deduplication id)
+    if ("ORDER_RECALLED".equals(template) && recalledSku != null) {
+      orders.recordRecall(order.orderId(), recalledSku);
+    }
     orders.recordNotification(order.orderId(), template, order.amountUsd());
     LOG.info("[notify-customer] to={} template={} text=\"{}\"",
         order.customerEmail(), template, text);

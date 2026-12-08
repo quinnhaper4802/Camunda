@@ -1,4 +1,4 @@
-// Order desk: a small dashboard on top of this app's REST API (/orders, /inventory, /returns, /promo-codes).
+// Order desk: a small dashboard on top of this app's REST API (/orders, /inventory, /recalls, /returns, /promo-codes).
 // No framework and no build step. The browser handles the login (HTTP Basic) and sends it
 // with every request to this origin, so fetch() needs no credentials here.
 "use strict";
@@ -24,6 +24,11 @@ const PRODUCT_STATUS = {
   OUT_OF_STOCK: { label: "Out of stock", tone: "bad" },
   RESTOCKING: { label: "Restocking", tone: "info" },
   DISCONTINUED: { label: "Discontinued", tone: "" },
+  RECALLED: { label: "Recalled", tone: "bad" },
+};
+const RECALL_STATUS = {
+  IN_PROGRESS: { label: "In progress", tone: "info" },
+  COMPLETED: { label: "Completed", tone: "ok" },
 };
 const RESERVATION_STATUS = {
   RESERVED: { label: "Reserved", tone: "info" },
@@ -46,6 +51,7 @@ const REASONS = {
   WRONG_ITEM: "Wrong item",
   NOT_AS_DESCRIBED: "Not as described",
   OTHER: "Other",
+  PRODUCT_RECALL: "Product recall (free)",
 };
 const CONDITIONS = { AS_NEW: "As new", USED: "Used", DAMAGED: "Damaged" };
 const INSPECT_STEP = "UserTask_InspectReturn";
@@ -71,7 +77,7 @@ const PRESETS = {
 };
 
 const state = {
-  orders: [], products: [], returns: [], codes: [], editingCode: null, view: "orders", filter: "all", search: "",
+  orders: [], products: [], returns: [], codes: [], recalls: [], recallSku: null, editingCode: null, view: "orders", filter: "all", search: "",
   selectedId: null, detail: null, returnId: null, returnDetail: null,
   config: null, busy: false, editingSku: null,
 };
@@ -141,11 +147,12 @@ async function refresh() {
   if (state.busy) return;
   state.busy = true;
   try {
-    [state.orders, state.products, state.returns, state.codes] = await Promise.all(
-      [api("/orders?limit=200"), api("/inventory"), api("/returns?limit=200"), api("/promo-codes")]);
+    [state.orders, state.products, state.returns, state.codes, state.recalls] = await Promise.all(
+      [api("/orders?limit=200"), api("/inventory"), api("/returns?limit=200"), api("/promo-codes"), api("/recalls")]);
     renderTiles();
     renderTable();
     renderInventory();
+    renderRecalls();
     renderReturns();
     renderCodes();
     const [detail, returnDetail] = await Promise.all([
@@ -206,29 +213,90 @@ function toPay(order) {
 
 function renderInventory() {
   $("productRows").innerHTML = state.products.map((p) => {
-    const canRestock = p.reorderQuantity > 0 && !p.restockRequested;
+    const recalled = p.status === "RECALLED";
+    const canRestock = p.reorderQuantity > 0 && !p.restockRequested && !recalled;
     return `
     <tr>
       <td><span class="order-id">${escapeHtml(p.sku)}</span></td>
       <td>${escapeHtml(p.name)}</td>
-      <td class="num">${escapeHtml(p.stock)}</td>
+      <td class="num">${escapeHtml(p.stock)}${p.quarantined > 0 ? `<span class="sub">${escapeHtml(p.quarantined)} quarantined</span>` : ""}</td>
       <td class="num">${escapeHtml(p.reserved)}</td>
       <td class="num">${escapeHtml(p.reorderLevel)}</td>
       <td class="num">${p.reorderQuantity > 0 ? escapeHtml(p.reorderQuantity) : "–"}</td>
       <td>${badge(p.status, PRODUCT_STATUS)}</td>
       <td><div class="row-actions">
         <button type="button" data-restock="${escapeHtml(p.sku)}" ${canRestock ? "" : "disabled"}
-          title="${canRestock ? "Start the restock process now" : p.restockRequested ? "A restock is already running" : "Discontinued"}">Restock</button>
+          title="${canRestock ? "Start the restock process now" : recalled ? "Recalled" : p.restockRequested ? "A restock is already running" : "Discontinued"}">Restock</button>
         <button type="button" data-edit="${escapeHtml(p.sku)}">Edit</button>
+        <button type="button" class="danger-outline" data-recall="${escapeHtml(p.sku)}" ${recalled ? "disabled" : ""}
+          title="${recalled ? "Already recalled" : "Recall this product: stop its running orders, free returns for delivered ones"}">Recall</button>
       </div></td>
     </tr>`;
   }).join("");
 
   // SKU suggestions in the new-order form
   $("skuList").innerHTML = state.products
-    .filter((p) => p.status !== "DISCONTINUED")
+    .filter((p) => p.status !== "DISCONTINUED" && p.status !== "RECALLED")
     .map((p) => `<option value="${escapeHtml(p.sku)}" label="${escapeHtml(`${p.name} (${p.stock} in stock)`)}"></option>`)
     .join("");
+}
+
+function renderRecalls() {
+  const recalls = state.recalls || [];
+  $("recallsEmpty").hidden = recalls.length > 0;
+  $("recallsTable").hidden = recalls.length === 0;
+  const orderLink = (id) => `<button type="button" class="link" data-order="${escapeHtml(id)}">${escapeHtml(id)}</button>`;
+  $("recallRows").innerHTML = recalls.map((r) => {
+    const stopped = r.stoppedOrders.length ? r.stoppedOrders.map(orderLink).join(" ") : `<span class="muted">none</span>`;
+    const notices = r.notices.length
+      ? r.notices.map((n) => `<div>${orderLink(n.orderId)} → ${n.returnId
+        ? `<button type="button" class="link" data-return="${escapeHtml(n.returnId)}">${escapeHtml(n.returnId)}</button> ${badge(n.returnStatus, RETURN_STATUS)}`
+        : `<span class="muted">notice only (order already has a return)</span>`}</div>`).join("")
+      : `<span class="muted">${r.deliveredOrders == null ? "looking…" : "none delivered"}</span>`;
+    return `
+    <tr>
+      <td><span class="order-id">${escapeHtml(r.recallId)}</span><span class="sub" title="${escapeHtml(r.createdAt)}">${escapeHtml(ago(r.createdAt))}</span></td>
+      <td><span class="order-id">${escapeHtml(r.sku)}</span><span class="sub">${escapeHtml(r.productName)}</span></td>
+      <td>${escapeHtml(r.reason)}</td>
+      <td class="num">${r.quarantinedUnits == null ? "…" : escapeHtml(r.quarantinedUnits)}</td>
+      <td>${stopped}</td>
+      <td>${notices}</td>
+      <td>${badge(r.status, RECALL_STATUS)}</td>
+    </tr>`;
+  }).join("");
+}
+
+function openRecallDialog(sku) {
+  const product = state.products.find((p) => p.sku === sku);
+  if (!product) return;
+  state.recallSku = sku;
+  const form = $("recallForm");
+  form.reason.value = "";
+  const running = state.orders.filter((o) => !FINAL.has(o.status)).length;
+  $("recallDialogTitle").textContent = `Recall ${product.sku}`;
+  $("recallDialogInfo").textContent = `${product.name} · ${product.stock} on the shelf, ${product.reserved} reserved by running orders · ${running} orders running in total`;
+  $("recallErrors").hidden = true;
+  $("recallDialog").showModal();
+  form.reason.focus();
+}
+
+async function submitRecall(event) {
+  event.preventDefault();
+  const sku = state.recallSku;
+  const reason = $("recallForm").reason.value.trim();
+  if (!reason) { showErrors("recallErrors", ["Reason: required (customers see it)"]); return; }
+  $("submitRecall").disabled = true;
+  try {
+    const recall = await api(`/inventory/${encodeURIComponent(sku)}/recall`, { method: "POST", body: { reason } });
+    $("recallDialog").close();
+    toast(`${sku} recalled (${recall.recallId}): stopping running orders and notifying customers`);
+    refresh();
+  } catch (e) {
+    showErrors("recallErrors", e.data && e.data.errors
+      ? Object.entries(e.data.errors).map(([f, m]) => `${f}: ${m}`) : [e.message]);
+  } finally {
+    $("submitRecall").disabled = false;
+  }
 }
 
 function openProductDialog(sku) {
@@ -372,6 +440,7 @@ function renderDetail() {
     [order.total != null ? "Total paid" : "Amount", eur.format(toPay(order)) + (order.amountUsd != null ? ` (${usd.format(order.amountUsd)})` : "")],
     ["Payment", order.transactionId],
     ["Refund", order.refundId],
+    ["Recalled product", order.recalledSku ? `${order.recalledSku}: order stopped by the recall` : null],
     ["Tracking", order.trackingNumber],
     ["Last message", order.lastNotification],
     ["Updated", ago(order.updatedAt)],
@@ -836,6 +905,17 @@ function init() {
     if (restockBtn) restockProduct(restockBtn, restockBtn.dataset.restock);
     const editBtn = e.target.closest("button[data-edit]");
     if (editBtn) openProductDialog(editBtn.dataset.edit);
+    const recallBtn = e.target.closest("button[data-recall]");
+    if (recallBtn) openRecallDialog(recallBtn.dataset.recall);
+  });
+  $("closeRecall").addEventListener("click", () => $("recallDialog").close());
+  $("cancelRecall").addEventListener("click", () => $("recallDialog").close());
+  $("recallForm").addEventListener("submit", submitRecall);
+  $("recallRows").addEventListener("click", (e) => {
+    const orderBtn = e.target.closest("button[data-order]");
+    if (orderBtn) { showView("orders"); select(orderBtn.dataset.order); }
+    const returnBtn = e.target.closest("button[data-return]");
+    if (returnBtn) selectReturn(returnBtn.dataset.return);
   });
 
   $("tileReturns").addEventListener("click", () => showView("returns"));

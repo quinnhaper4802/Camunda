@@ -10,6 +10,7 @@ import com.example.orders.process.OrderProcessService;
 import com.example.orders.process.ProcessStatus;
 import com.example.orders.promotions.InvalidPromoCodeException;
 import com.example.orders.promotions.PromotionService;
+import com.example.orders.recall.RecalledProductException;
 import com.example.orders.returns.ReturnService;
 import com.example.orders.returns.ReturnView;
 import jakarta.validation.Valid;
@@ -39,7 +40,8 @@ import org.springframework.web.bind.annotation.RestController;
  *   <li>GET /orders/{id}: order record, stock reservations, returns and live process status from Camunda</li>
  *   <li>POST /orders/{id}/delivery-confirmed: the warehouse confirms delivery (message)</li>
  *   <li>POST /orders/{id}/cancel: the customer cancels (message → event subprocess + refund)</li>
- *   <li>POST /orders/{id}/approval: the approver decides (completes the user task)</li>
+   *   <li>POST /orders/{id}/approval: the approver decides (completes the user task)</li>
+ *   <li>(orders containing a recalled product are refused with 400)</li>
  * </ul>
  */
 @Validated
@@ -66,6 +68,13 @@ public class OrderController {
   public ResponseEntity<OrderView> placeOrder(@Valid @RequestBody OrderRequest request) {
     String orderId = "ORD-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase();
     String tier = request.customerTier() == null ? "STANDARD" : request.customerTier();
+
+    // Recalled products can't be ordered (the process would also refuse to reserve them)
+    List<String> recalled = inventory.recalledAmong(
+        request.items().stream().map(com.example.orders.model.OrderItem::sku).toList());
+    if (recalled != null && !recalled.isEmpty()) {
+      throw new RecalledProductException(recalled);
+    }
 
     // Tell the customer now if the code can't be used (the process checks it again when pricing)
     var code = promotions.check(request.promoCode(), java.math.BigDecimal.valueOf(request.amount()));

@@ -122,6 +122,20 @@ class OrderApiTest {
   }
 
   @Test
+  void recalledProductReturns400AndStartsNothing() throws Exception {
+    when(inventory.recalledAmong(any())).thenReturn(java.util.List.of("SKU-1"));
+    String order = """
+        {"customerEmail": "ana@example.com", "amount": 250.0,
+         "items": [{"sku": "SKU-1", "quantity": 2}]}
+        """;
+
+    mvc.perform(post("/orders").with(auth()).contentType(MediaType.APPLICATION_JSON).content(order))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.errors.items").value("Product SKU-1 was recalled and can't be ordered."));
+    verify(process, never()).start(any(), any());
+  }
+
+  @Test
   void limitOutOfRangeReturns400() throws Exception {
     mvc.perform(get("/orders").param("limit", "500").with(auth())).andExpect(status().isBadRequest());
   }

@@ -27,6 +27,7 @@ public record OrderView(
     String refundId,
     String trackingNumber,
     String lastNotification,
+    String recalledSku,
     Long processInstanceKey,
     Instant createdAt,
     Instant updatedAt,
@@ -39,7 +40,7 @@ public record OrderView(
         order.getPromotions() == null || order.getPromotions().isBlank() ? List.of()
             : List.of(order.getPromotions().split("\n")),
         order.getTransactionId(), order.getRefundId(), order.getTrackingNumber(),
-        order.getLastNotification(), order.getProcessInstanceKey(), order.getCreatedAt(),
+        order.getLastNotification(), order.getRecalledSku(), order.getProcessInstanceKey(), order.getCreatedAt(),
         order.getUpdatedAt(), order.getCompletedAt());
   }
 }

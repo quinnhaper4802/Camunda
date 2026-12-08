@@ -13,6 +13,10 @@ public interface StockReservationRepository extends JpaRepository<StockReservati
 
   List<StockReservationEntity> findByOrderIdAndStatus(String orderId, StockReservationEntity.Status status);
 
+  @Query("select distinct r.orderId from StockReservationEntity r where r.sku = :sku and r.status = :status")
+  List<String> findOrderIdsBySkuAndStatus(@org.springframework.data.repository.query.Param("sku") String sku,
+      @org.springframework.data.repository.query.Param("status") StockReservationEntity.Status status);
+
   /** Units currently held for running orders, per SKU: rows of [sku, sum(quantity)]. */
   @Query("select r.sku, sum(r.quantity) from StockReservationEntity r "
       + "where r.status = com.example.orders.inventory.StockReservationEntity.Status.RESERVED group by r.sku")

@@ -13,6 +13,9 @@ public interface OrderRepository extends JpaRepository<OrderEntity, String> {
 
   List<OrderEntity> findAllByOrderByCreatedAtDesc(Pageable pageable);
 
+  @Query("select o.orderId from OrderEntity o where o.recalledSku = :sku order by o.createdAt")
+  List<String> findOrderIdsStoppedByRecall(@Param("sku") String sku);
+
   /** Reads an order and locks its row until the transaction ends (SELECT ... FOR UPDATE). */
   @Lock(LockModeType.PESSIMISTIC_WRITE)
   @Query("select o from OrderEntity o where o.orderId = :orderId")

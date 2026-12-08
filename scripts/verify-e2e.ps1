@@ -309,7 +309,68 @@ $o = Wait-Order $failed { param($o) $o.order.status -eq "CANCELLED_NO_STOCK" }
 $c = Get-Code $codeOnce
 Check "out-of-stock order gave its code back (compensation)" ($o.order.status -eq "CANCELLED_NO_STOCK" -and $c.redemptions -eq 0 -and $c.status -eq "ACTIVE")
 
-Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo"
+Write-Host "`n13. Product recall (signal broadcast to every running order; delivered customers get a free return)"
+function Get-Recall($recallId) { Invoke-RestMethod -Uri "$BaseUrl/recalls/$recallId" -Headers $auth }
+function Wait-Recall($recallId, [scriptblock]$condition) {
+  $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+  do {
+    try { $r = Get-Recall $recallId; if (& $condition $r) { return $r } } catch { }
+    Start-Sleep -Milliseconds 1000
+  } while ((Get-Date) -lt $deadline)
+  return $r
+}
+
+$skuX = "E2E-X-$suffix"; $skuY = "E2E-Y-$suffix"; $codeRecall = "E2E-RC-$suffix"
+Save-Product $skuX "E2E product (recalled)" 10 0 0 | Out-Null
+Save-Product $skuY "E2E product (not recalled)" 10 0 0 | Out-Null
+Save-Code $codeRecall "FIXED" 5 1 | Out-Null
+
+$recDelivered = New-Order @{ customerEmail = $email; amount = 40; items = @(@{ sku = $skuX; quantity = 2 }) }
+$recTransit   = New-Order @{ customerEmail = $email; amount = 40; items = @(@{ sku = $skuX; quantity = 1 }); promoCode = $codeRecall }
+$recHeld      = New-Order @{ customerEmail = $email; amount = 5000; items = @(@{ sku = $skuX; quantity = 3 }) }
+$recOther     = New-Order @{ customerEmail = $email; amount = 5000; items = @(@{ sku = $skuY; quantity = 1 }) }
+Wait-Order $recDelivered { param($o) Has-Step $o "ReceiveTask_AwaitDelivery" } | Out-Null
+Post-Action $recDelivered "delivery-confirmed"
+$o = Wait-Order $recDelivered { param($o) $o.order.status -eq "COMPLETED" }
+Check "recall setup: one order delivered" ($o.order.status -eq "COMPLETED")
+$o = Wait-Order $recTransit { param($o) (Has-Step $o "ReceiveTask_AwaitDelivery") -and $o.order.transactionId }
+Check "recall setup: one order paid and on its way (code used)" ((Has-Step $o "ReceiveTask_AwaitDelivery") -and (Get-Code $codeRecall).redemptions -eq 1)
+$o = Wait-Order $recHeld { param($o) Has-Step $o "UserTask_ApproveOrder" }
+Wait-Order $recOther { param($o) Has-Step $o "UserTask_ApproveOrder" } | Out-Null
+Check "recall setup: one order waiting for approval holds 3 units (shelf 10 -> 4)" ((Has-Step $o "UserTask_ApproveOrder") -and (Get-Product $skuX).stock -eq 4)
+
+Check "400 for a recall without a reason" ((Get-StatusCode POST "$BaseUrl/inventory/$skuX/recall" '{"reason":" "}') -eq 400)
+Check "404 when recalling an unknown product" ((Get-StatusCode POST "$BaseUrl/inventory/NOPE-$suffix/recall" '{"reason":"e2e"}') -eq 404)
+$recall = Post-Json "/inventory/$skuX/recall" @{ reason = "E2E: battery may overheat" }
+Check "recall accepted ($($recall.recallId))" ($recall.recallId -and $recall.status -eq "IN_PROGRESS")
+Check "409 when recalling the same product again" ((Get-StatusCode POST "$BaseUrl/inventory/$skuX/recall" '{"reason":"again"}') -eq 409)
+Check "400 for a new order with the recalled product" ((Get-StatusCode POST "$BaseUrl/orders" (@{ customerEmail = $email; amount = 40; items = @(@{ sku = $skuX; quantity = 1 }) } | ConvertTo-Json -Depth 5)) -eq 400)
+
+$r = Wait-Recall $recall.recallId { param($r) $r.status -eq "COMPLETED" -and @($r.stoppedOrders).Count -ge 2 -and @($r.notices).Count -ge 1 }
+Check "recall-process completed" ($r.status -eq "COMPLETED")
+Check "signal stopped both running orders with the SKU" ((@($r.stoppedOrders) -contains $recTransit) -and (@($r.stoppedOrders) -contains $recHeld))
+$o = Wait-Order $recTransit { param($o) $o.order.status -eq "CANCELLED" -and $o.order.refundId }
+Check "order on its way: CANCELLED, refunded, recalledSku set" ($o.order.status -eq "CANCELLED" -and $o.order.refundId -and $o.order.recalledSku -eq $skuX -and $o.order.lastNotification -eq "ORDER_RECALLED")
+Check "its promo code was given back" ((Get-Code $codeRecall).redemptions -eq 0)
+$o = Wait-Order $recHeld { param($o) $o.order.status -eq "CANCELLED" -and $o.reservations[0].status -eq "RELEASED" }
+Check "order waiting for approval: CANCELLED, stock released" ($o.order.status -eq "CANCELLED" -and $o.reservations[0].status -eq "RELEASED")
+$p = Get-Product $skuX
+Check "recalled units go to quarantine, not the shelf (4 shelf + 3 released = 7)" ($p.status -eq "RECALLED" -and $p.stock -eq 0 -and $p.quarantined -eq 7 -and $r.quarantinedUnits -eq 4)
+$o = Get-Order $recOther
+Check "order without the SKU kept running (non-interrupting check)" ((Has-Step $o "UserTask_ApproveOrder") -and -not $o.order.recalledSku)
+
+$notice = @($r.notices | Where-Object { $_.orderId -eq $recDelivered })[0]
+Check "delivered customer got a recall notice with a free return" ($notice -and $notice.returnId -and $r.deliveredOrders -eq 1)
+$ret = Wait-Return $notice.returnId { param($x) $x.return.status -eq "AWAITING_ITEM" }
+Check "free return is waiting for the parcel (reason PRODUCT_RECALL)" ($ret.return.status -eq "AWAITING_ITEM" -and $ret.return.reason -eq "PRODUCT_RECALL")
+Receive-AndInspect $notice.returnId $true "AS_NEW" "e2e recall"
+$ret = Wait-Return $notice.returnId { param($x) $x.return.status -eq "REFUNDED" }
+$p = Get-Product $skuX
+Check "recall return refunded in full; units quarantined, not resold (7 -> 9)" ($ret.return.status -eq "REFUNDED" -and [double]$ret.return.refundAmount -eq 40 -and $p.stock -eq 0 -and $p.quarantined -eq 9)
+Check "409 when restocking a recalled product" ((Get-StatusCode POST "$BaseUrl/inventory/$skuX/restock") -eq 409)
+Post-Action $recOther "cancel" # tidy up: not part of the recall
+
+Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId)"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."
 if ($script:failures -gt 0) { Write-Host "`n$($script:failures) check(s) FAILED" -ForegroundColor Red; exit 1 }
 Write-Host "`nAll checks passed" -ForegroundColor Green

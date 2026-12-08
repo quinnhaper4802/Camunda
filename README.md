@@ -1,6 +1,6 @@
 # Camunda 8 order demo (Spring Boot)
 
-A complete, runnable Camunda 8.8 sample: an order fulfillment process with job workers, DMN, a user task with a form, connectors (REST, inbound webhook, AI agent), multi-instance, a call activity, an event subprocess, compensation, escalation, an order database, real inventory with automatic restocking, customer returns with a warehouse inspection, promotions and promo codes, a secured REST API, a web dashboard, Docker Compose and automated tests.
+A complete, runnable Camunda 8.8 sample: an order fulfillment process with job workers, DMN, a user task with a form, connectors (REST, inbound webhook, AI agent), multi-instance, a call activity, an event subprocess, compensation, escalation, an order database, real inventory with automatic restocking, customer returns with a warehouse inspection, promotions and promo codes, product recalls with a signal broadcast, a secured REST API, a web dashboard, Docker Compose and automated tests.
 
 ```
 (Order received: API or webhook) → [Register order] → [Find automatic promotions] (DMN, COLLECT)
@@ -26,6 +26,13 @@ A complete, runnable Camunda 8.8 sample: an order fulfillment process with job w
   Event subprocess "Customer cancels order" (message CancelOrder, interrupting):
     → [Undo completed work] (compensation throw: refunds the card if charged, releases stock and the promo code) → [Notify: cancelled]
 
+  Event subprocess "Product recalled?" (signal ProductRecalled, NON-interrupting: every running order gets it):
+    → <Order contains the recalled SKU?> ─no→ (Not affected: the order carries on)
+                   │yes
+       (Keep recall details) → (throw error ORDER_RECALLED)
+  Event subprocess "Stop recalled order" (error ORDER_RECALLED, interrupting):
+    → [Undo completed work] (compensation throw) → [Notify: order stopped (recall)]
+
 shipping-process: [Ship order] (uses up the reserved stock; retries, incident on outage) → [Wait for delivery confirmation] (message)
                      └─(10 min timer, non-interrupting)→ (throw DELIVERY_LATE escalation)
 
@@ -39,6 +46,10 @@ return-process:   (return requested) → [Create return label] → [Notify: labe
                      │      │                                             [Notify: refunded] ←───────┘
                      │      └─ rejected → [Notify: rejected]
                      └─(shipping deadline timer, 14 days)→ [Notify: expired]
+
+recall-process:   (recall requested) → [Quarantine shelf stock] → (throw signal "ProductRecalled": stops running orders)
+                     → [Find delivered orders] → [Send recall notice, open free return] ×N (parallel multi-instance)
+                     → [Close recall]
 ```
 
 ## What each feature looks like in code
@@ -50,6 +61,10 @@ return-process:   (return requested) → [Create return label] → [Notify: labe
 | Restock process (message start event with correlation key) | `src/main/resources/camunda/restock-process.bpmn`; `workers/RestockWorker.java`, `inventory/RestockTrigger.java` |
 | Return process (event-based gateway: message vs. timer, user task, gateway on form data) | `src/main/resources/camunda/return-process.bpmn`, `inspect-return.form`; `workers/ReturnWorker.java` |
 | Return rules (only delivered orders, return window, one open return per order) | `returns/ReturnService.java` |
+| Signal throw event: one recall reaches every running order (one-to-many, unlike a message) | `Event_BroadcastRecall` in `src/main/resources/camunda/recall-process.bpmn`; `workers/RecallWorker.java` |
+| Signal catch in a non-interrupting event subprocess, filtering with a FEEL `some ... satisfies`, then an error end event that triggers an interrupting error event subprocess | `EventSubProcess_ProductRecalled`, `EventSubProcess_StopRecalledOrder` in `order-process.bpmn` |
+| Multi-instance over a list a worker returned (one notice per delivered order) | `Task_NotifyDeliveredCustomer` in `recall-process.bpmn` |
+| Recall rules (recall once, quarantine, no sales or restocks, free returns outside the window) | `recall/RecallService.java`, `inventory/InventoryService.java` |
 | Promotions: DMN with the COLLECT hit policy (all matching rules), FEEL in an input expression | `src/main/resources/camunda/order-promotions.dmn`, `Task_FindPromotions` in the BPMN |
 | Pricing and promo codes (best percentage wins, codes used once, compensation gives them back) | `promotions/PromotionService.java`, `workers/PricingWorker.java` |
 | Evaluate a DMN decision from your own app (price preview) | `process/PromotionDecision.java` |
@@ -129,6 +144,7 @@ Open **http://localhost:8081/** and log in when the browser asks (`api` / `api-s
 - see a **live price preview** while filling in the order form (automatic deals plus the promo code), and the discounts on every order
 - manage **promo codes** in the **Promotions** tab (discount, minimum order, expiry, maximum uses)
 - **request a return** for a delivered order, then follow it in the **Returns** tab: record that the parcel arrived, and inspect it (condition, accept and refund, or reject)
+- **recall a product** from the **Inventory** tab and watch the recall: which running orders it stopped and which delivered customers got a free return
 
 The dashboard uses the same REST API as everyone else. Because the browser remembers your login, the app rejects requests that change data when they come from another website (CSRF protection); scripts and API clients aren't affected. To log out, close the browser.
 
@@ -142,7 +158,7 @@ Stock lives in the app's database (`products` and `stock_reservations` tables). 
 - **Restock:** when a reservation brings a product to its reorder level, the app publishes the `LowStock` message with the SKU as correlation key. That starts **restock-process**: create a purchase order, wait for the supplier (a timer, 20 seconds by default), then add the delivered units. Camunda starts at most one restock per SKU at a time, so many orders hitting the level at once still order only once. A reorder quantity of 0 means discontinued: never restocked.
 - **Retries are safe:** every step is idempotent. Retried jobs don't reserve, release or add stock twice.
 
-In the dashboard, the **Inventory** tab lists stock, reserved units and status (In stock, Low, Out of stock, Restocking, Discontinued). You can start a restock, edit stock and reorder settings, or add products. Each order's details show its stock lines (Reserved, Shipped, Released or Unavailable).
+In the dashboard, the **Inventory** tab lists stock, reserved units and status (In stock, Low, Out of stock, Restocking, Discontinued, Recalled, with the quarantined units). You can start a restock, edit stock and reorder settings, add products, or recall a product. Each order's details show its stock lines (Reserved, Shipped, Released or Unavailable).
 
 ## Promotions
 
@@ -162,6 +178,20 @@ Promo codes live in the database and are managed in the dashboard's **Promotions
 - If the order fails (out of stock, rejected, card declined) or is cancelled, the compensation handler **Release promo code** gives the use back. It runs from the same compensation throw events that release the stock, without any extra wiring.
 - The order form's price preview calls `POST /promotions/quote`, which evaluates the same DMN table in Camunda without starting a process, so the preview and the real price always agree.
 
+## Product recall
+
+A recall shows a **signal**. A message goes to one waiting process instance, matched by its correlation key. A signal goes to **every** instance that waits for it, and the sender doesn't need to know who they are.
+
+Recalling a product (`POST /inventory/{sku}/recall` with a reason, or **Recall** in the dashboard's Inventory tab) marks it as recalled at once: it can't be ordered (400) or restocked (409) any more. Then **recall-process** runs:
+
+1. **Quarantine shelf stock:** the units on the shelf are taken out of sale. From now on, units that come back (released by a stopped order, returned by a customer, or a supplier delivery that was already on its way) also go to quarantine, never back on the shelf.
+2. **Stop running orders:** a signal throw event broadcasts `ProductRecalled` with the SKU and the reason. Every running order-process instance receives it in a **non-interrupting** event subprocess, so orders without the SKU just carry on. An order that contains the SKU copies the recall details to its own variables (the signal's variables only exist inside the event subprocess) and throws the BPMN error `ORDER_RECALLED`. That starts an **interrupting** error event subprocess, which ends the order wherever it was (waiting for approval, being shipped, and so on). It runs the same compensation as a cancel (refund if charged, release stock, give the promo code back) and tells the customer. The order ends as Cancelled, with `recalledSku` set.
+3. **Find delivered orders:** delivered orders have no running instance, so a signal can't reach them. The process looks them up in the database instead.
+4. **Send recall notice, open free return:** a parallel multi-instance task, one job per delivered order. Each one opens a free return (reason `PRODUCT_RECALL`, the return window doesn't apply) and starts its return-process. Accepted recall returns are refunded in full, and the units go to quarantine. If the order already has another return, the customer gets the notice only.
+5. **Close recall.**
+
+Every step is idempotent. A retried job doesn't quarantine twice, send a second notice or open a second return. The signal is fire-and-forget: recall-process doesn't wait for the orders it stopped. `GET /recalls/{id}` shows which orders it stopped and which notices it sent, with each free return's current status.
+
 ## Returns
 
 A delivered (completed) order can be returned within the **return window** (14 days after delivery by default). The whole order is returned. Requesting a return starts **return-process**:
@@ -177,7 +207,7 @@ An order has at most one return (unless the earlier one expired). Refund and res
 
 | Method and path | What it does | Responses |
 |---|---|---|
-| `POST /orders` | Validates the order, saves it, starts `order-process` | 201 (Location header), 400 with field errors |
+| `POST /orders` | Validates the order, saves it, starts `order-process` | 201 (Location header), 400 with field errors (also for a recalled product, on `items`) |
 | `GET /orders?limit=20` | Latest orders from the database (limit 1-200) | 200, 400 |
 | `GET /orders/{id}` | The order record plus live process status (active steps, incidents) from Camunda | 200, 404 |
 | `POST /orders/{id}/delivery-confirmed` | Publishes the `DeliveryConfirmed` message | 202, 404, 409 if the order already ended |
@@ -198,7 +228,10 @@ An order has at most one return (unless the earlier one expired). Refund and res
 | `GET /inventory` | All products with stock, reserved units, reorder settings and status | 200 |
 | `GET /inventory/{sku}` | One product | 200, 404 |
 | `PUT /inventory/{sku}` | Body `{"name", "stock", "reorderLevel", "reorderQuantity"}`: create a product or correct it | 200, 400 |
-| `POST /inventory/{sku}/restock` | Starts restock-process now (`LowStock` message) | 202, 404, 409 if discontinued |
+| `POST /inventory/{sku}/restock` | Starts restock-process now (`LowStock` message) | 202, 404, 409 if discontinued or recalled |
+| `POST /inventory/{sku}/recall` | Body `{"reason": "..."}`: recalls the product and starts `recall-process` | 202 (Location header), 400, 404, 409 if already recalled, 502 |
+| `GET /recalls` | All recalls, newest first, with stopped orders, quarantined units and notices | 200 |
+| `GET /recalls/{id}` | One recall | 200, 404 |
 | `GET /actuator/health` | Health check (no login needed) | 200 |
 
 Errors use the standard `application/problem+json` format. If Camunda can't be reached, the API answers 502.
@@ -252,7 +285,7 @@ Send one order per scenario (add `-ConfirmDelivery` to also finish the happy pat
 
 ## Check everything end to end
 
-With Camunda 8 Run and the app running, this script runs every scenario (API errors, dashboard login, cross-site protection, multi-instance, REST connector, approval through the API, cancellation with and without refund, card declined, incident, webhook, stock reserve/release/use-up, no overselling, automatic restock, returns with refund, restock, damage and rejection, promotions and promo codes) and checks the results:
+With Camunda 8 Run and the app running, this script runs every scenario (API errors, dashboard login, cross-site protection, multi-instance, REST connector, approval through the API, cancellation with and without refund, card declined, incident, webhook, stock reserve/release/use-up, no overselling, automatic restock, returns with refund, restock, damage and rejection, promotions and promo codes, product recall) and checks the results:
 
 ```powershell
 .\scripts\verify-e2e.ps1
@@ -275,7 +308,9 @@ mvn test
 - `ReturnApiTest`: the returns API with validation, 404, 409 and the calls into Camunda
 - `PromotionServiceTest`: pricing rules, promo code checks, using a code once and giving it back (H2)
 - `PromotionApiTest`: the promotions API with quote, validation, 404 and 502
-- `OrderProcessTest`: all four processes against a real Camunda engine in Docker (Camunda Process Test), with the connectors mocked. **Skipped automatically when Docker isn't running.**
+- `RecallServiceTest`: recall once, quarantine, notices and free returns that a retried job doesn't repeat (H2)
+- `RecallApiTest`: the recall API with validation, 404, 409, and undoing the recall when Camunda is down
+- `OrderProcessTest`: all five processes against a real Camunda engine in Docker (Camunda Process Test), with the connectors mocked. **Skipped automatically when Docker isn't running.**
 
 ## Run everything with Docker Compose
 
@@ -305,9 +340,11 @@ For Camunda SaaS, set `camunda.client.mode: saas` and the client credentials fro
 ## Good practices this sample follows
 
 - **Business errors are BPMN errors** (modeled and visible in the diagram); **technical errors are retried** and become incidents.
-- **Workers are idempotent**: a job can run more than once, so payment and refund reuse an earlier result for the same `orderId`, and the database uses optimistic locking.
+- **Workers are idempotent**: a job can run more than once, so payment and refund reuse an earlier result for the same `orderId`, and the database uses optimistic locking. Rows that the API and a worker can update at the same time (orders, returns, products, promo codes) are locked first, so neither side fails.
+- **Search data lags behind the engine**: completing a user task from the app retries the search for a few seconds, because a task that was just created may not be searchable yet.
 - **External calls degrade gracefully**: the REST and AI connectors retry, then raise a BPMN error that the process handles instead of getting stuck.
-- **Compensation instead of manual cleanup**: cancelling after payment refunds automatically, and failed orders put back their stock and promo code.
+- **Compensation instead of manual cleanup**: cancelling after payment refunds automatically, and failed orders put back their stock and promo code. A recall reuses the same compensation handlers.
+- **Signals for one-to-many, messages for one-to-one**: the recall doesn't need to know which orders are running; each order decides for itself whether it's affected.
 - **Business rules in DMN, not in code**: approvals and promotions are decision tables you can change and redeploy.
 - **Correlation by business key** (`orderId`), and message TTLs cover messages that arrive early.
 - **Secrets stay out of the process**: the AI key is a connector secret, not a process variable.

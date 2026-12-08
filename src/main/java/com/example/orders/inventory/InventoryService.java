@@ -31,7 +31,7 @@ public class InventoryService {
 
   /** A product as shown in the API and dashboard. */
   public record ProductView(String sku, String name, int stock, int reserved, int reorderLevel,
-      int reorderQuantity, boolean restockRequested, String status) {}
+      int reorderQuantity, boolean restockRequested, String status, int quarantined) {}
 
   /** One order line's reservation as shown in the API and dashboard. */
   public record ReservationView(int lineNo, String sku, int quantity, Status status, String reason) {}
@@ -50,8 +50,9 @@ public class InventoryService {
     }
 
     ProductEntity product = products.findForUpdate(sku).orElse(null);
-    if (product == null || product.getStock() < quantity) {
+    if (product == null || product.isRecalled() || product.getStock() < quantity) {
       String reason = product == null ? "Unknown product"
+          : product.isRecalled() ? "Recalled"
           : product.getStock() == 0 ? "Out of stock" : "Only " + product.getStock() + " in stock";
       reservations.save(new StockReservationEntity(orderId, lineNo, sku, quantity, Status.UNAVAILABLE, reason));
       return new ReservationResult(sku, quantity, false, reason, false);
@@ -69,15 +70,27 @@ public class InventoryService {
     return new ReservationResult(sku, quantity, true, null, restockNeeded);
   }
 
-  /** Puts all still-reserved stock of an order back on the shelf. Returns how many lines were released. */
+  /**
+   * Puts all still-reserved stock of an order back on the shelf (units of a recalled product go to
+   * quarantine instead). Returns how many lines were released.
+   */
   @Transactional
   public int release(String orderId) {
     List<StockReservationEntity> held = reservations.findByOrderIdAndStatus(orderId, Status.RESERVED);
     for (StockReservationEntity r : held) {
-      products.findForUpdate(r.getSku()).ifPresent(p -> p.setStock(p.getStock() + r.getQuantity()));
+      products.findForUpdate(r.getSku()).ifPresent(p -> putBack(p, r.getQuantity()));
       r.setStatus(Status.RELEASED);
     }
     return held.size();
+  }
+
+  /** Units coming back to the warehouse: sellable stock, or quarantine if the product was recalled. */
+  private static void putBack(ProductEntity product, int units) {
+    if (product.isRecalled()) {
+      product.addQuarantined(units);
+    } else {
+      product.setStock(product.getStock() + units);
+    }
   }
 
   /** The order shipped: its reserved stock has left the warehouse for good. */
@@ -91,27 +104,80 @@ public class InventoryService {
   /**
    * A returned order passed inspection: its shipped (committed) items go back on the shelf.
    * Not idempotent on its own; the caller (ReturnService) guards it with the return's
-   * "restocked" flag in the same transaction. Returns the quantity added per SKU.
+   * "restocked" flag in the same transaction. Returns the quantity added per SKU; units of a
+   * recalled product go to quarantine and are not in the result.
    */
   @Transactional
   public Map<String, Integer> returnToStock(String orderId) {
     Map<String, Integer> added = new java.util.LinkedHashMap<>();
     for (StockReservationEntity r : reservations.findByOrderIdAndStatus(orderId, Status.COMMITTED)) {
       products.findForUpdate(r.getSku()).ifPresent(p -> {
-        p.setStock(p.getStock() + r.getQuantity());
-        added.merge(r.getSku(), r.getQuantity(), Integer::sum);
+        putBack(p, r.getQuantity());
+        if (!p.isRecalled()) {
+          added.merge(r.getSku(), r.getQuantity(), Integer::sum);
+        }
       });
     }
     return added;
+  }
+
+  /**
+   * Marks a product as recalled: from now on no order can reserve it and it is never restocked.
+   *
+   * @throws ProductNotFoundException if the SKU is unknown
+   * @return false if it was already recalled
+   */
+  @Transactional
+  public boolean markRecalled(String sku) {
+    ProductEntity product = products.findForUpdate(sku).orElseThrow(() -> new ProductNotFoundException(sku));
+    if (product.isRecalled()) {
+      return false;
+    }
+    product.setRecalled(true);
+    LOG.info("[inventory] {} recalled", sku);
+    return true;
+  }
+
+  /** Undoes {@link #markRecalled} when the recall couldn't be started. */
+  @Transactional
+  public void unmarkRecalled(String sku) {
+    products.findForUpdate(sku).ifPresent(p -> p.setRecalled(false));
+  }
+
+  /** Moves all units on the shelf of a recalled product to quarantine. Returns how many moved. */
+  @Transactional
+  public int quarantineShelfStock(String sku) {
+    ProductEntity product = products.findForUpdate(sku).orElseThrow(() -> new ProductNotFoundException(sku));
+    int units = product.getStock();
+    product.addQuarantined(units);
+    product.setStock(0);
+    LOG.info("[inventory] {} quarantined {} units", sku, units);
+    return units;
+  }
+
+  /** The SKUs from the given list that were recalled. */
+  @Transactional(readOnly = true)
+  public List<String> recalledAmong(java.util.Collection<String> skus) {
+    return products.findAllById(new java.util.LinkedHashSet<>(skus)).stream()
+        .filter(ProductEntity::isRecalled)
+        .map(ProductEntity::getSku)
+        .sorted()
+        .toList();
+  }
+
+  /** Orders whose items with this SKU have left the warehouse (shipped or delivered). */
+  @Transactional(readOnly = true)
+  public List<String> ordersThatShipped(String sku) {
+    return reservations.findOrderIdsBySkuAndStatus(sku, Status.COMMITTED);
   }
 
   /** Called by the restock process: what to order. Throws if the product can't be reordered. */
   @Transactional
   public PurchaseOrder purchaseOrderFor(String sku) {
     ProductEntity product = products.findForUpdate(sku).orElseThrow(() -> new ProductNotFoundException(sku));
-    if (product.isDiscontinued()) {
+    if (product.isDiscontinued() || product.isRecalled()) {
       product.setRestockRequested(false);
-      throw new NotReorderableException(sku);
+      throw product.isRecalled() ? NotReorderableException.recalled(sku) : new NotReorderableException(sku);
     }
     product.setRestockRequested(true);
     return new PurchaseOrder(sku, product.getName(), product.getReorderQuantity());
@@ -124,7 +190,7 @@ public class InventoryService {
     if (purchaseOrderId != null && purchaseOrderId.equals(product.getLastPurchaseOrderId())) {
       return product.getStock();
     }
-    product.setStock(product.getStock() + quantity);
+    putBack(product, quantity); // a delivery that arrives after a recall goes straight to quarantine
     product.setLastPurchaseOrderId(purchaseOrderId);
     product.setRestockRequested(false);
     return product.getStock();
@@ -134,6 +200,9 @@ public class InventoryService {
   @Transactional
   public void requestRestock(String sku) {
     ProductEntity product = products.findForUpdate(sku).orElseThrow(() -> new ProductNotFoundException(sku));
+    if (product.isRecalled()) {
+      throw NotReorderableException.recalled(sku);
+    }
     if (product.isDiscontinued()) {
       throw new NotReorderableException(sku);
     }
@@ -193,11 +262,12 @@ public class InventoryService {
 
   private static ProductView view(ProductEntity p, int reserved) {
     String status;
-    if (p.isRestockRequested()) status = "RESTOCKING";
+    if (p.isRecalled()) status = "RECALLED";
+    else if (p.isRestockRequested()) status = "RESTOCKING";
     else if (p.getStock() == 0) status = p.isDiscontinued() ? "DISCONTINUED" : "OUT_OF_STOCK";
     else if (p.getStock() <= p.getReorderLevel()) status = "LOW";
     else status = "OK";
     return new ProductView(p.getSku(), p.getName(), p.getStock(), reserved, p.getReorderLevel(),
-        p.getReorderQuantity(), p.isRestockRequested(), status);
+        p.getReorderQuantity(), p.isRestockRequested(), status, p.getQuarantined());
   }
 }

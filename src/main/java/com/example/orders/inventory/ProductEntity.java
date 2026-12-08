@@ -41,6 +41,12 @@ public class ProductEntity {
   @Column(length = 64)
   private String lastPurchaseOrderId;
 
+  /** True once the product was recalled: it can't be sold or restocked any more (null = false). */
+  private Boolean recalled;
+
+  /** Recalled units taken off the shelf or sent back; never sold again (null = 0). */
+  private Integer quarantined;
+
   @Column(nullable = false)
   private Instant updatedAt;
 
@@ -73,6 +79,8 @@ public class ProductEntity {
   public Instant getUpdatedAt() { return updatedAt; }
 
   public boolean isDiscontinued() { return reorderQuantity == 0; }
+  public boolean isRecalled() { return Boolean.TRUE.equals(recalled); }
+  public int getQuarantined() { return quarantined == null ? 0 : quarantined; }
 
   void setName(String name) { this.name = name; }
   void setStock(int stock) { this.stock = stock; }
@@ -80,4 +88,6 @@ public class ProductEntity {
   void setReorderQuantity(int reorderQuantity) { this.reorderQuantity = reorderQuantity; }
   void setRestockRequested(boolean restockRequested) { this.restockRequested = restockRequested; }
   void setLastPurchaseOrderId(String lastPurchaseOrderId) { this.lastPurchaseOrderId = lastPurchaseOrderId; }
+  void setRecalled(boolean recalled) { this.recalled = recalled; }
+  void addQuarantined(int units) { this.quarantined = getQuarantined() + units; }
 }

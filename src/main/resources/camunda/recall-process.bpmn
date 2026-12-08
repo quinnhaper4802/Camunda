@@ -1,0 +1,147 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+                  xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+                  xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
+                  xmlns:zeebe="http://camunda.org/schema/zeebe/1.0"
+                  xmlns:modeler="http://camunda.org/schema/modeler/1.0"
+                  id="Definitions_Recall"
+                  targetNamespace="http://example.com/orders"
+                  exporter="Camunda Modeler" exporterVersion="5.40.0"
+                  modeler:executionPlatform="Camunda Cloud" modeler:executionPlatformVersion="8.8.0">
+
+  <!--
+    Recalls one product (SKU). Started by POST /inventory/{sku}/recall.
+
+    Pattern shown: a SIGNAL throw event. A message goes to exactly one waiting instance (matched by
+    correlation key); a signal is broadcast to EVERY instance that waits for it. Each running
+    order-process instance receives "ProductRecalled" in its non-interrupting event subprocess,
+    checks whether it contains the SKU, and stops itself if it does (refund, stock, promo code).
+    This process doesn't know which orders are running, and it doesn't wait for them.
+
+    Delivered orders have no running instance any more, so they can't receive the signal: the
+    process looks them up in the database and notifies each customer in a parallel
+    multi-instance task, which also opens a free return.
+  -->
+  <bpmn:process id="recall-process" name="Recall product" isExecutable="true">
+
+    <bpmn:startEvent id="StartEvent_RecallRequested" name="Recall requested">
+      <bpmn:outgoing>Flow_Start_Quarantine</bpmn:outgoing>
+    </bpmn:startEvent>
+
+    <bpmn:serviceTask id="Task_QuarantineStock" name="Quarantine shelf stock">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="recall-quarantine-stock" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_Start_Quarantine</bpmn:incoming>
+      <bpmn:outgoing>Flow_Quarantine_Broadcast</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:intermediateThrowEvent id="Event_BroadcastRecall" name="Stop running orders (broadcast)">
+      <bpmn:extensionElements>
+        <!-- The input mappings are the signal's variables -->
+        <zeebe:ioMapping>
+          <zeebe:input source="=sku" target="recalledSku" />
+          <zeebe:input source="=reason" target="recallReason" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_Quarantine_Broadcast</bpmn:incoming>
+      <bpmn:outgoing>Flow_Broadcast_Find</bpmn:outgoing>
+      <bpmn:signalEventDefinition id="SignalEventDefinition_BroadcastRecall" signalRef="Signal_ProductRecalled" />
+    </bpmn:intermediateThrowEvent>
+
+    <bpmn:serviceTask id="Task_FindDeliveredOrders" name="Find delivered orders">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="recall-find-delivered-orders" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_Broadcast_Find</bpmn:incoming>
+      <bpmn:outgoing>Flow_Find_Notify</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:serviceTask id="Task_NotifyDeliveredCustomer" name="Send recall notice, open free return">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="recall-notify-customer" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_Find_Notify</bpmn:incoming>
+      <bpmn:outgoing>Flow_Notify_Close</bpmn:outgoing>
+      <!-- One job per delivered order, all at the same time; an empty list skips the task -->
+      <bpmn:multiInstanceLoopCharacteristics>
+        <bpmn:extensionElements>
+          <zeebe:loopCharacteristics inputCollection="=deliveredOrders" inputElement="orderId" />
+        </bpmn:extensionElements>
+      </bpmn:multiInstanceLoopCharacteristics>
+    </bpmn:serviceTask>
+
+    <bpmn:serviceTask id="Task_CloseRecall" name="Close recall">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="recall-close" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_Notify_Close</bpmn:incoming>
+      <bpmn:outgoing>Flow_Close_End</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:endEvent id="End_RecallDone" name="Recall done">
+      <bpmn:incoming>Flow_Close_End</bpmn:incoming>
+    </bpmn:endEvent>
+
+    <bpmn:sequenceFlow id="Flow_Start_Quarantine" sourceRef="StartEvent_RecallRequested" targetRef="Task_QuarantineStock" />
+    <bpmn:sequenceFlow id="Flow_Quarantine_Broadcast" sourceRef="Task_QuarantineStock" targetRef="Event_BroadcastRecall" />
+    <bpmn:sequenceFlow id="Flow_Broadcast_Find" sourceRef="Event_BroadcastRecall" targetRef="Task_FindDeliveredOrders" />
+    <bpmn:sequenceFlow id="Flow_Find_Notify" sourceRef="Task_FindDeliveredOrders" targetRef="Task_NotifyDeliveredCustomer" />
+    <bpmn:sequenceFlow id="Flow_Notify_Close" sourceRef="Task_NotifyDeliveredCustomer" targetRef="Task_CloseRecall" />
+    <bpmn:sequenceFlow id="Flow_Close_End" sourceRef="Task_CloseRecall" targetRef="End_RecallDone" />
+  </bpmn:process>
+
+  <!-- Same name as the signal in order-process.bpmn: signals are matched by name -->
+  <bpmn:signal id="Signal_ProductRecalled" name="ProductRecalled" />
+
+  <bpmndi:BPMNDiagram id="BPMNDiagram_Recall">
+    <bpmndi:BPMNPlane id="BPMNPlane_Recall" bpmnElement="recall-process">
+      <bpmndi:BPMNShape id="StartEvent_RecallRequested_di" bpmnElement="StartEvent_RecallRequested">
+        <dc:Bounds x="152" y="102" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_QuarantineStock_di" bpmnElement="Task_QuarantineStock">
+        <dc:Bounds x="240" y="80" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Event_BroadcastRecall_di" bpmnElement="Event_BroadcastRecall">
+        <dc:Bounds x="402" y="102" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_FindDeliveredOrders_di" bpmnElement="Task_FindDeliveredOrders">
+        <dc:Bounds x="500" y="80" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_NotifyDeliveredCustomer_di" bpmnElement="Task_NotifyDeliveredCustomer">
+        <dc:Bounds x="660" y="80" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_CloseRecall_di" bpmnElement="Task_CloseRecall">
+        <dc:Bounds x="820" y="80" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="End_RecallDone_di" bpmnElement="End_RecallDone">
+        <dc:Bounds x="982" y="102" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Flow_Start_Quarantine_di" bpmnElement="Flow_Start_Quarantine">
+        <di:waypoint x="188" y="120" />
+        <di:waypoint x="240" y="120" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Quarantine_Broadcast_di" bpmnElement="Flow_Quarantine_Broadcast">
+        <di:waypoint x="340" y="120" />
+        <di:waypoint x="402" y="120" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Broadcast_Find_di" bpmnElement="Flow_Broadcast_Find">
+        <di:waypoint x="438" y="120" />
+        <di:waypoint x="500" y="120" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Find_Notify_di" bpmnElement="Flow_Find_Notify">
+        <di:waypoint x="600" y="120" />
+        <di:waypoint x="660" y="120" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Notify_Close_di" bpmnElement="Flow_Notify_Close">
+        <di:waypoint x="760" y="120" />
+        <di:waypoint x="820" y="120" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Close_End_di" bpmnElement="Flow_Close_End">
+        <di:waypoint x="920" y="120" />
+        <di:waypoint x="982" y="120" />
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

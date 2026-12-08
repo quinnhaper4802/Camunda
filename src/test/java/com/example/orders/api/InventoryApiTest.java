@@ -38,7 +38,7 @@ import org.springframework.test.web.servlet.request.RequestPostProcessor;
 @EnableConfigurationProperties(AppProperties.class)
 class InventoryApiTest {
 
-  private static final ProductView MOUSE = new ProductView("SKU-1", "Mouse", 8, 2, 10, 50, false, "LOW");
+  private static final ProductView MOUSE = new ProductView("SKU-1", "Mouse", 8, 2, 10, 50, false, "LOW", 0);
 
   @Autowired private MockMvc mvc;
   @MockitoBean private InventoryService inventory;

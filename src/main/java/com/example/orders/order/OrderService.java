@@ -111,6 +111,22 @@ public class OrderService {
     });
   }
 
+  /** A product recall stopped this order (keeps the first SKU if two recalls hit it). */
+  @Transactional
+  public void recordRecall(String orderId, String sku) {
+    update(orderId, order -> {
+      if (order.getRecalledSku() == null) {
+        order.setRecalledSku(sku);
+      }
+    });
+  }
+
+  /** Orders a recall of this SKU stopped while they were running. */
+  @Transactional(readOnly = true)
+  public List<String> stoppedByRecall(String sku) {
+    return repository.findOrderIdsStoppedByRecall(sku);
+  }
+
   @Transactional
   public void recordNotification(String orderId, String template, Double amountUsd) {
     update(orderId, order -> {

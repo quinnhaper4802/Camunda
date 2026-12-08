@@ -186,6 +186,9 @@ td .sub { display: block; color: var(--muted); font-size: 12px; }
 .deals { padding: 4px 14px 16px; border-top: 1px solid var(--border); }
 .deals .stock-lines { max-width: 560px; }
 .deals h3 .muted { text-transform: none; letter-spacing: 0; font-weight: 400; }
+.recalls .table-wrap { margin-top: 6px; }
+.recalls td button.link { font-family: inherit; font-size: inherit; }
+.recalls td > div + div { margin-top: 4px; }
 .promotions tbody tr { cursor: default; }
 .price-preview { margin-top: 14px; border: 1px solid var(--border); border-radius: 8px; padding: 10px 14px; font-size: 13px; display: grid; grid-template-columns: 1fr auto; gap: 4px 16px; }
 .price-preview .total { font-weight: 650; border-top: 1px solid var(--border); padding-top: 6px; }

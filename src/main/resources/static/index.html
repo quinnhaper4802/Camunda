@@ -146,6 +146,18 @@
           <tbody id="productRows"></tbody>
         </table>
       </div>
+      <div class="deals recalls">
+        <h3>Recalls <span class="muted">(recall-process broadcasts the signal ProductRecalled to every running order)</span></h3>
+        <p class="muted small" id="recallsEmpty">No product has been recalled. "Recall" on a product stops every running order that contains it and gives customers who already have it a free return.</p>
+        <div class="table-wrap" id="recallsTable" hidden>
+          <table>
+            <thead>
+              <tr><th>Recall</th><th>Product</th><th>Reason</th><th class="num">Quarantined</th><th>Running orders stopped</th><th>Delivered: notice and free return</th><th>Status</th></tr>
+            </thead>
+            <tbody id="recallRows"></tbody>
+          </table>
+        </div>
+      </div>
     </section>
 
     <div class="layout" id="viewReturns" hidden>
@@ -347,6 +359,27 @@
       <div class="dialog-actions">
         <button type="button" id="cancelProduct">Cancel</button>
         <button type="submit" class="primary" id="saveProduct">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="recallDialog" aria-labelledby="recallDialogTitle">
+    <form id="recallForm" novalidate>
+      <div class="dialog-head">
+        <h2 id="recallDialogTitle">Recall product</h2>
+        <button type="button" class="icon" id="closeRecall" aria-label="Close">×</button>
+      </div>
+      <p class="muted" id="recallDialogInfo"></p>
+      <div class="grid one">
+        <label>Reason (sent to customers)
+          <textarea name="reason" rows="3" maxlength="300" required placeholder="e.g. Battery may overheat"></textarea>
+        </label>
+      </div>
+      <p class="note">This can't be undone. The product can't be ordered or restocked any more, and the units on the shelf go to quarantine. A signal stops every running order that contains it: payment refunded, stock released, promo code given back. Customers who already received it get a notice and a free return.</p>
+      <ul class="form-errors" id="recallErrors" hidden></ul>
+      <div class="dialog-actions">
+        <button type="button" id="cancelRecall">Cancel</button>
+        <button type="submit" class="danger" id="submitRecall">Recall product</button>
       </div>
     </form>
   </dialog>

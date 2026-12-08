@@ -72,6 +72,32 @@ public class ReturnService {
     return created;
   }
 
+  /** Reason of the free returns a product recall opens. */
+  public static final String RECALL_REASON = "PRODUCT_RECALL";
+
+  /**
+   * Opens a free return for a delivered order that contains a recalled product. The return
+   * window doesn't apply. Idempotent: returns the recall return opened earlier, or null if the
+   * order isn't delivered or already has another return (open, refunded or rejected).
+   */
+  @Transactional
+  public ReturnEntity openForRecall(String orderId, String recallId) {
+    OrderEntity order = orders.getForUpdate(orderId);
+    if (order.getStatus() != OrderStatus.COMPLETED) {
+      return null;
+    }
+    for (ReturnEntity earlier : repository.findByOrderIdOrderByCreatedAtDesc(orderId)) {
+      if (earlier.getStatus() != ReturnStatus.EXPIRED) {
+        return RECALL_REASON.equals(earlier.getReason()) ? earlier : null;
+      }
+    }
+    String returnId = "RET-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase();
+    ReturnEntity created = repository.save(new ReturnEntity(returnId, orderId, RECALL_REASON,
+        "Free return because of recall " + recallId));
+    LOG.info("[returns] {} opened for order {} (recall {})", returnId, orderId, recallId);
+    return created;
+  }
+
   /** When the return window of a delivered order ends (null if the order isn't delivered). */
   public Instant windowEnd(OrderEntity order) {
     if (order.getStatus() != OrderStatus.COMPLETED) {
@@ -84,7 +110,7 @@ public class ReturnService {
 
   @Transactional
   public void attachProcess(String returnId, long processInstanceKey) {
-    ReturnEntity r = get(returnId);
+    ReturnEntity r = getForUpdate(returnId); // the first job of the process may write at the same time
     if (r.getProcessInstanceKey() == null) {
       r.setProcessInstanceKey(processInstanceKey);
     }
@@ -93,6 +119,15 @@ public class ReturnService {
   @Transactional(readOnly = true)
   public ReturnEntity get(String returnId) {
     return repository.findById(returnId).orElseThrow(() -> new ReturnNotFoundException(returnId));
+  }
+
+  /**
+   * Reads a return and locks its row until the transaction ends. Writers lock first, so the API
+   * and a job worker updating the same return wait for each other instead of failing with an
+   * optimistic locking error.
+   */
+  private ReturnEntity getForUpdate(String returnId) {
+    return repository.findForUpdate(returnId).orElseThrow(() -> new ReturnNotFoundException(returnId));
   }
 
   @Transactional(readOnly = true)
@@ -108,7 +143,7 @@ public class ReturnService {
   /** Stores the return label; a retried job gets the label of the first attempt. */
   @Transactional
   public String recordLabel(String returnId, String label) {
-    ReturnEntity r = get(returnId);
+    ReturnEntity r = getForUpdate(returnId);
     if (r.getReturnLabel() == null) {
       r.setReturnLabel(label);
     }
@@ -133,7 +168,7 @@ public class ReturnService {
   /** The parcel arrived at the warehouse: AWAITING_ITEM → INSPECTING (no change otherwise). */
   @Transactional
   public void markItemReceived(String returnId) {
-    ReturnEntity r = get(returnId);
+    ReturnEntity r = getForUpdate(returnId);
     if (r.getStatus() == ReturnStatus.AWAITING_ITEM) {
       r.setStatus(ReturnStatus.INSPECTING);
     }
@@ -173,7 +208,7 @@ public class ReturnService {
    */
   @Transactional
   public void recordNotification(String returnId, String template, String condition, String note) {
-    ReturnEntity r = get(returnId);
+    ReturnEntity r = getForUpdate(returnId);
     r.setLastNotification(template);
     if (condition != null) r.setCondition(condition);
     if (note != null && !note.isBlank()) r.setInspectionNote(note);
