@@ -1,0 +1,69 @@
+package com.example.orders.api;
+
+import com.example.orders.order.OrderConflictException;
+import com.example.orders.order.OrderNotFoundException;
+import io.camunda.client.api.command.ClientException;
+import jakarta.validation.ConstraintViolationException;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.HttpStatusCode;
+import org.springframework.http.ProblemDetail;
+import org.springframework.http.ResponseEntity;
+import org.springframework.lang.NonNull;
+import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.context.request.WebRequest;
+import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
+
+/** Turns exceptions into RFC 9457 "problem+json" responses with the right HTTP status. */
+@RestControllerAdvice
+public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
+
+  private static final Logger LOG = LoggerFactory.getLogger(ApiExceptionHandler.class);
+
+  @ExceptionHandler(OrderNotFoundException.class)
+  ProblemDetail notFound(OrderNotFoundException e) {
+    return problem(HttpStatus.NOT_FOUND, "Order not found", e.getMessage());
+  }
+
+  @ExceptionHandler(OrderConflictException.class)
+  ProblemDetail conflict(OrderConflictException e) {
+    return problem(HttpStatus.CONFLICT, "Order state conflict", e.getMessage());
+  }
+
+  @ExceptionHandler(ConstraintViolationException.class)
+  ProblemDetail invalidParameter(ConstraintViolationException e) {
+    return problem(HttpStatus.BAD_REQUEST, "Invalid request", e.getMessage());
+  }
+
+  /** Camunda is down, unreachable or rejected the command. */
+  @ExceptionHandler(ClientException.class)
+  ProblemDetail camundaFailed(ClientException e) {
+    LOG.error("Camunda request failed", e);
+    return problem(HttpStatus.BAD_GATEWAY, "Camunda request failed", e.getMessage());
+  }
+
+  /** Bean validation errors on the request body, with one message per invalid field. */
+  @Override
+  protected ResponseEntity<Object> handleMethodArgumentNotValid(
+      @NonNull MethodArgumentNotValidException e, @NonNull HttpHeaders headers,
+      @NonNull HttpStatusCode status, @NonNull WebRequest request) {
+    Map<String, String> errors = new LinkedHashMap<>();
+    e.getBindingResult().getFieldErrors()
+        .forEach(fe -> errors.putIfAbsent(fe.getField(), fe.getDefaultMessage()));
+    ProblemDetail body = problem(HttpStatus.BAD_REQUEST, "Invalid order", "Some fields are invalid.");
+    body.setProperty("errors", errors);
+    return ResponseEntity.badRequest().body(body);
+  }
+
+  private static ProblemDetail problem(HttpStatus status, String title, String detail) {
+    ProblemDetail problem = ProblemDetail.forStatusAndDetail(status, detail);
+    problem.setTitle(title);
+    return problem;
+  }
+}

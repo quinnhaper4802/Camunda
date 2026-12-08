@@ -1,0 +1,108 @@
+package com.example.orders.order;
+
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.util.List;
+import java.util.Optional;
+import java.util.function.Consumer;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+/**
+ * All reads and writes of the order database. Every write is idempotent, because Camunda
+ * delivers each job at least once: a retried job must not create duplicates or charge twice.
+ */
+@Service
+public class OrderService {
+
+  private static final Logger LOG = LoggerFactory.getLogger(OrderService.class);
+
+  private final OrderRepository repository;
+
+  public OrderService(OrderRepository repository) {
+    this.repository = repository;
+  }
+
+  /** Creates the order if it doesn't exist yet, otherwise only fills in the process instance key. */
+  @Transactional
+  public OrderEntity register(String orderId, Long processInstanceKey, String source,
+      String customerEmail, String customerTier, Double amount) {
+    OrderEntity order = repository.findById(orderId).orElseGet(() -> repository.save(
+        new OrderEntity(orderId, source, customerEmail, customerTier, money(amount))));
+    if (processInstanceKey != null && order.getProcessInstanceKey() == null) {
+      order.setProcessInstanceKey(processInstanceKey);
+    }
+    return order;
+  }
+
+  @Transactional(readOnly = true)
+  public OrderEntity get(String orderId) {
+    return repository.findById(orderId).orElseThrow(() -> new OrderNotFoundException(orderId));
+  }
+
+  @Transactional(readOnly = true)
+  public List<OrderEntity> latest(int limit) {
+    return repository.findAllByOrderByCreatedAtDesc(PageRequest.of(0, limit));
+  }
+
+  /** The payment of an earlier attempt, if any (idempotency key = orderId). */
+  @Transactional(readOnly = true)
+  public Optional<String> existingTransaction(String orderId) {
+    return repository.findById(orderId).map(OrderEntity::getTransactionId);
+  }
+
+  /** The refund of an earlier attempt, if any. */
+  @Transactional(readOnly = true)
+  public Optional<String> existingRefund(String orderId) {
+    return repository.findById(orderId).map(OrderEntity::getRefundId);
+  }
+
+  @Transactional
+  public void recordPayment(String orderId, String transactionId) {
+    update(orderId, order -> {
+      order.setTransactionId(transactionId);
+      order.setStatus(OrderStatus.PAID);
+    });
+  }
+
+  @Transactional
+  public void recordRefund(String orderId, String refundId) {
+    update(orderId, order -> order.setRefundId(refundId));
+  }
+
+  @Transactional
+  public void recordShipment(String orderId, String trackingNumber) {
+    update(orderId, order -> {
+      order.setTrackingNumber(trackingNumber);
+      if (!order.getStatus().isFinal()) {
+        order.setStatus(OrderStatus.SHIPPED);
+      }
+    });
+  }
+
+  @Transactional
+  public void recordNotification(String orderId, String template, Double amountUsd) {
+    update(orderId, order -> {
+      order.setLastNotification(template);
+      if (amountUsd != null) {
+        order.setAmountUsd(money(amountUsd));
+      }
+      OrderStatus newStatus = OrderStatus.fromNotificationTemplate(template);
+      if (newStatus != null) {
+        order.setStatus(newStatus);
+      }
+    });
+  }
+
+  private void update(String orderId, Consumer<OrderEntity> change) {
+    repository.findById(orderId).ifPresentOrElse(change,
+        () -> LOG.warn("Order {} is not in the database (started before it existed?); skipping update", orderId));
+  }
+
+  private static BigDecimal money(Double value) {
+    return value == null ? BigDecimal.ZERO : BigDecimal.valueOf(value).setScale(2, RoundingMode.HALF_UP);
+  }
+}

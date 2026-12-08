@@ -1,0 +1,118 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+                  xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+                  xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
+                  xmlns:zeebe="http://camunda.org/schema/zeebe/1.0"
+                  xmlns:modeler="http://camunda.org/schema/modeler/1.0"
+                  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                  id="Definitions_ShippingProcess"
+                  targetNamespace="http://bpmn.io/schema/bpmn"
+                  exporter="Camunda Modeler"
+                  exporterVersion="5.40.0"
+                  modeler:executionPlatform="Camunda Cloud"
+                  modeler:executionPlatformVersion="8.8.0">
+
+  <!--
+    Child process, started by the "Ship and deliver" call activity of order-process.
+    Patterns: call activity target, message correlation, NON-interrupting timer,
+    escalation thrown to the parent process (the parent informs the customer while
+    this process keeps waiting for the delivery).
+  -->
+  <bpmn:process id="shipping-process" name="Shipping process" isExecutable="true">
+
+    <bpmn:startEvent id="StartEvent_ShippingRequested" name="Shipping requested">
+      <bpmn:outgoing>Flow_Start_Ship</bpmn:outgoing>
+    </bpmn:startEvent>
+
+    <bpmn:serviceTask id="Task_ShipOrder" name="Ship order">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="ship-order" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_Start_Ship</bpmn:incoming>
+      <bpmn:outgoing>Flow_Ship_Await</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:receiveTask id="ReceiveTask_AwaitDelivery" name="Wait for delivery confirmation" messageRef="Message_DeliveryConfirmed">
+      <bpmn:incoming>Flow_Ship_Await</bpmn:incoming>
+      <bpmn:outgoing>Flow_Await_End</bpmn:outgoing>
+    </bpmn:receiveTask>
+
+    <bpmn:boundaryEvent id="Boundary_DeliveryOverdue" name="10 minutes" cancelActivity="false" attachedToRef="ReceiveTask_AwaitDelivery">
+      <bpmn:outgoing>Flow_Overdue_Escalate</bpmn:outgoing>
+      <bpmn:timerEventDefinition id="TimerEventDefinition_DeliveryOverdue">
+        <bpmn:timeDuration xsi:type="bpmn:tFormalExpression">PT10M</bpmn:timeDuration>
+      </bpmn:timerEventDefinition>
+    </bpmn:boundaryEvent>
+
+    <bpmn:intermediateThrowEvent id="Event_RaiseDeliveryLate" name="Raise &#34;delivery late&#34;">
+      <bpmn:incoming>Flow_Overdue_Escalate</bpmn:incoming>
+      <bpmn:outgoing>Flow_Escalate_End</bpmn:outgoing>
+      <bpmn:escalationEventDefinition id="EscalationEventDefinition_RaiseDeliveryLate" escalationRef="Escalation_DeliveryLate" />
+    </bpmn:intermediateThrowEvent>
+
+    <bpmn:endEvent id="End_EscalationRaised" name="Escalation raised">
+      <bpmn:incoming>Flow_Escalate_End</bpmn:incoming>
+    </bpmn:endEvent>
+
+    <bpmn:endEvent id="End_Delivered" name="Delivered">
+      <bpmn:incoming>Flow_Await_End</bpmn:incoming>
+    </bpmn:endEvent>
+
+    <bpmn:sequenceFlow id="Flow_Start_Ship" sourceRef="StartEvent_ShippingRequested" targetRef="Task_ShipOrder" />
+    <bpmn:sequenceFlow id="Flow_Ship_Await" sourceRef="Task_ShipOrder" targetRef="ReceiveTask_AwaitDelivery" />
+    <bpmn:sequenceFlow id="Flow_Await_End" sourceRef="ReceiveTask_AwaitDelivery" targetRef="End_Delivered" />
+    <bpmn:sequenceFlow id="Flow_Overdue_Escalate" sourceRef="Boundary_DeliveryOverdue" targetRef="Event_RaiseDeliveryLate" />
+    <bpmn:sequenceFlow id="Flow_Escalate_End" sourceRef="Event_RaiseDeliveryLate" targetRef="End_EscalationRaised" />
+  </bpmn:process>
+
+  <bpmn:message id="Message_DeliveryConfirmed" name="DeliveryConfirmed">
+    <bpmn:extensionElements>
+      <zeebe:subscription correlationKey="=orderId" />
+    </bpmn:extensionElements>
+  </bpmn:message>
+
+  <bpmn:escalation id="Escalation_DeliveryLate" name="Delivery late" escalationCode="DELIVERY_LATE" />
+
+  <bpmndi:BPMNDiagram id="BPMNDiagram_ShippingProcess">
+    <bpmndi:BPMNPlane id="BPMNPlane_ShippingProcess" bpmnElement="shipping-process">
+      <bpmndi:BPMNShape id="StartEvent_ShippingRequested_di" bpmnElement="StartEvent_ShippingRequested">
+        <dc:Bounds x="152" y="182" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_ShipOrder_di" bpmnElement="Task_ShipOrder">
+        <dc:Bounds x="240" y="160" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="ReceiveTask_AwaitDelivery_di" bpmnElement="ReceiveTask_AwaitDelivery">
+        <dc:Bounds x="400" y="160" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="End_Delivered_di" bpmnElement="End_Delivered">
+        <dc:Bounds x="562" y="182" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Event_RaiseDeliveryLate_di" bpmnElement="Event_RaiseDeliveryLate">
+        <dc:Bounds x="432" y="302" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="End_EscalationRaised_di" bpmnElement="End_EscalationRaised">
+        <dc:Bounds x="532" y="302" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Boundary_DeliveryOverdue_di" bpmnElement="Boundary_DeliveryOverdue">
+        <dc:Bounds x="432" y="222" width="36" height="36" />
+      </bpmndi:BPMNShape>
+
+      <bpmndi:BPMNEdge id="Flow_Start_Ship_di" bpmnElement="Flow_Start_Ship">
+        <di:waypoint x="188" y="200" /><di:waypoint x="240" y="200" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Ship_Await_di" bpmnElement="Flow_Ship_Await">
+        <di:waypoint x="340" y="200" /><di:waypoint x="400" y="200" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Await_End_di" bpmnElement="Flow_Await_End">
+        <di:waypoint x="500" y="200" /><di:waypoint x="562" y="200" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Overdue_Escalate_di" bpmnElement="Flow_Overdue_Escalate">
+        <di:waypoint x="450" y="258" /><di:waypoint x="450" y="302" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Escalate_End_di" bpmnElement="Flow_Escalate_End">
+        <di:waypoint x="468" y="320" /><di:waypoint x="532" y="320" />
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

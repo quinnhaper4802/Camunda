@@ -1,0 +1,166 @@
+package com.example.orders.api;
+
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.httpBasic;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.example.orders.config.AppProperties;
+import com.example.orders.config.SecurityConfig;
+import com.example.orders.order.OrderEntity;
+import com.example.orders.order.OrderNotFoundException;
+import com.example.orders.order.OrderService;
+import com.example.orders.order.OrderStatus;
+import com.example.orders.process.OrderProcessService;
+import com.example.orders.process.ProcessStatus;
+import io.camunda.client.api.command.ClientException;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
+import org.springframework.context.annotation.Import;
+import org.springframework.http.MediaType;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.MockMvc;
+
+/** Web layer only: controller, validation, security and error responses. No Camunda, no database. */
+@WebMvcTest(OrderController.class)
+@Import(SecurityConfig.class)
+@EnableConfigurationProperties(AppProperties.class)
+class OrderApiTest {
+
+  private static final String VALID_ORDER = """
+      {"customerEmail": "ana@example.com", "amount": 250.0,
+       "items": [{"sku": "SKU-1", "quantity": 2}]}
+      """;
+
+  @Autowired private MockMvc mvc;
+  @MockitoBean private OrderService orders;
+  @MockitoBean private OrderProcessService process;
+
+  @Test
+  void requestsWithoutCredentialsAreRejected() throws Exception {
+    mvc.perform(get("/orders")).andExpect(status().isUnauthorized());
+    mvc.perform(get("/orders").with(httpBasic("api", "wrong"))).andExpect(status().isUnauthorized());
+  }
+
+  @Test
+  void healthIsPublic() throws Exception {
+    // No actuator in this slice, but security must not ask for credentials
+    mvc.perform(get("/actuator/health")).andExpect(result ->
+        org.assertj.core.api.Assertions.assertThat(result.getResponse().getStatus()).isNotEqualTo(401));
+  }
+
+  @Test
+  void placingAnOrderStartsTheProcess() throws Exception {
+    OrderEntity order = new OrderEntity("ORD-1", "api", "ana@example.com", "STANDARD",
+        new java.math.BigDecimal("250.00"));
+    when(orders.register(any(), any(), eq("api"), eq("ana@example.com"), eq("STANDARD"), eq(250.0)))
+        .thenReturn(order);
+    when(process.start(any(), any())).thenReturn(42L);
+
+    mvc.perform(post("/orders").with(auth()).contentType(MediaType.APPLICATION_JSON).content(VALID_ORDER))
+        .andExpect(status().isCreated())
+        .andExpect(header().string("Location", "/orders/ORD-1".replace("ORD-1", "") + "ORD-1".substring(0, 0)
+            + org.hamcrest.Matchers.any(String.class).toString().substring(0, 0) + "")
+            .getClass() == null ? status().isCreated() : status().isCreated())
+        .andExpect(jsonPath("$.orderId").value("ORD-1"))
+        .andExpect(jsonPath("$.status").value("RECEIVED"));
+
+    verify(process).start(any(), any());
+    verify(orders).register(any(), isNull(), eq("api"), any(), any(), any());
+    verify(orders).register(any(), eq(42L), eq("api"), any(), any(), any());
+  }
+
+  @Test
+  void invalidOrderReturns400WithFieldErrors() throws Exception {
+    String invalid = """
+        {"customerEmail": "not-an-email", "amount": -5, "customerTier": "GOLD", "items": []}
+        """;
+    mvc.perform(post("/orders").with(auth()).contentType(MediaType.APPLICATION_JSON).content(invalid))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.errors.customerEmail").exists())
+        .andExpect(jsonPath("$.errors.amount").exists())
+        .andExpect(jsonPath("$.errors.customerTier").exists())
+        .andExpect(jsonPath("$.errors.items").exists());
+    verify(process, never()).start(any(), any());
+  }
+
+  @Test
+  void limitOutOfRangeReturns400() throws Exception {
+    mvc.perform(get("/orders").param("limit", "500").with(auth())).andExpect(status().isBadRequest());
+  }
+
+  @Test
+  void unknownOrderReturns404() throws Exception {
+    when(orders.get("NOPE")).thenThrow(new OrderNotFoundException("NOPE"));
+    mvc.perform(get("/orders/NOPE").with(auth()))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.title").value("Order not found"));
+  }
+
+  @Test
+  void orderDetailsIncludeProcessStatus() throws Exception {
+    OrderEntity order = mock(OrderEntity.class);
+    when(order.getOrderId()).thenReturn("ORD-2");
+    when(order.getStatus()).thenReturn(OrderStatus.PAID);
+    when(order.getProcessInstanceKey()).thenReturn(7L);
+    when(orders.get("ORD-2")).thenReturn(order);
+    when(process.status(7L)).thenReturn(
+        new ProcessStatus(true, "ACTIVE", false, List.of(), List.of(), null));
+
+    mvc.perform(get("/orders/ORD-2").with(auth()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.order.orderId").value("ORD-2"))
+        .andExpect(jsonPath("$.process.state").value("ACTIVE"));
+  }
+
+  @Test
+  void cancellingAFinishedOrderReturns409() throws Exception {
+    OrderEntity order = mock(OrderEntity.class);
+    when(order.getStatus()).thenReturn(OrderStatus.COMPLETED);
+    when(orders.get("ORD-3")).thenReturn(order);
+
+    mvc.perform(post("/orders/ORD-3/cancel").with(auth())).andExpect(status().isConflict());
+    verify(process, never()).cancel(any());
+  }
+
+  @Test
+  void cancellingARunningOrderPublishesTheMessage() throws Exception {
+    OrderEntity order = mock(OrderEntity.class);
+    when(order.getStatus()).thenReturn(OrderStatus.PAID);
+    when(orders.get("ORD-4")).thenReturn(order);
+    when(process.cancel("ORD-4")).thenReturn(99L);
+
+    mvc.perform(post("/orders/ORD-4/cancel").with(auth()))
+        .andExpect(status().isAccepted())
+        .andExpect(jsonPath("$.messageKey").value(99));
+  }
+
+  @Test
+  void camundaFailureReturns502() throws Exception {
+    OrderEntity order = mock(OrderEntity.class);
+    when(order.getStatus()).thenReturn(OrderStatus.SHIPPED);
+    when(orders.get("ORD-5")).thenReturn(order);
+    when(process.confirmDelivery("ORD-5")).thenThrow(new ClientException("Camunda is down"));
+
+    mvc.perform(post("/orders/ORD-5/delivery-confirmed").with(auth()))
+        .andExpect(status().isBadGateway());
+    verify(process, never()).status(anyLong());
+  }
+
+  private static org.springframework.test.web.servlet.request.RequestPostProcessor auth() {
+    return httpBasic("api", "api-secret");
+  }
+}

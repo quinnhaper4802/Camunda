@@ -1,0 +1,36 @@
+{
+  "executionPlatform": "Camunda Cloud",
+  "executionPlatformVersion": "8.8.0",
+  "exporter": {
+    "name": "Camunda Modeler",
+    "version": "5.40.0"
+  },
+  "schemaVersion": 16,
+  "id": "approve-order",
+  "type": "default",
+  "components": [
+    {
+      "id": "Field_Summary",
+      "type": "text",
+      "text": "## Approve order {{orderId}}\n\nCustomer: **{{customerEmail}}** ({{customerTier}})\n\nAmount: **{{amount}} EUR**, paid with {{paymentMethod}}\n\nThis order is over the automatic approval limit."
+    },
+    {
+      "id": "Field_AiReview",
+      "type": "text",
+      "text": "### AI risk review\n\nRecommendation: **{{aiReview.recommendation}}**\n\nRisk score (0-100): **{{aiReview.riskScore}}**\n\n{{aiReview.reason}}\n\n_The AI only advises. You make the decision._"
+    },
+    {
+      "id": "Field_Approved",
+      "type": "checkbox",
+      "key": "approved",
+      "label": "Approve this order",
+      "defaultValue": false
+    },
+    {
+      "id": "Field_ApprovalComment",
+      "type": "textarea",
+      "key": "approvalComment",
+      "label": "Comment (optional, shown to the customer if rejected)"
+    }
+  ]
+}

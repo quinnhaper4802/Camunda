@@ -1,0 +1,58 @@
+server:
+  port: 8081   # Camunda 8 Run already uses 8080
+  error:
+    include-message: always
+
+spring:
+  application:
+    name: camunda8-order-demo
+  # Order database. Kept in your user folder (not the project), so OneDrive doesn't sync it.
+  datasource:
+    url: ${ORDERS_DB_URL:jdbc:h2:file:${user.home}/.camunda8-order-demo/orders;AUTO_SERVER=TRUE}
+    username: ${ORDERS_DB_USERNAME:sa}
+    password: ${ORDERS_DB_PASSWORD:}
+  jpa:
+    hibernate:
+      ddl-auto: update
+    open-in-view: false
+
+camunda:
+  client:
+    mode: self-managed
+    # Camunda 8 Run: REST API on 8080, gRPC on 26500, API unprotected by default
+    rest-address: ${CAMUNDA_REST_ADDRESS:http://localhost:8080}
+    grpc-address: ${CAMUNDA_GRPC_ADDRESS:http://localhost:26500}
+    auth:
+      method: none
+    # If you turned on API auth in Camunda, use this instead:
+    # auth:
+    #   method: basic
+    #   username: demo
+    #   password: demo
+    worker:
+      defaults:
+        max-jobs-active: 32
+
+app:
+  security:
+    # Credentials for this app's REST API (HTTP Basic).
+    # Set APP_API_PASSWORD for anything beyond your own machine.
+    username: ${APP_API_USERNAME:api}
+    password: ${APP_API_PASSWORD:api-secret}
+  ai:
+    # Model used by the "AI risk review" connector step (Anthropic)
+    model: ${APP_AI_MODEL:claude-opus-5-5}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+  endpoint:
+    health:
+      probes:
+        enabled: true
+
+logging:
+  level:
+    com.example.orders: INFO

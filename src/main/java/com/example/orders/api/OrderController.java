@@ -1,0 +1,98 @@
+package com.example.orders.api;
+
+import com.example.orders.model.OrderRequest;
+import com.example.orders.order.OrderConflictException;
+import com.example.orders.order.OrderEntity;
+import com.example.orders.order.OrderService;
+import com.example.orders.process.OrderProcessService;
+import com.example.orders.process.ProcessStatus;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
+import java.net.URI;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import org.springframework.http.ResponseEntity;
+import org.springframework.validation.annotation.Validated;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
+/**
+ * REST API for orders (HTTP Basic auth, see SecurityConfig).
+ *
+ * <ul>
+ *   <li>POST /orders: place an order (starts order-process)</li>
+ *   <li>GET /orders: latest orders from the database</li>
+ *   <li>GET /orders/{id}: order record plus live process status from Camunda</li>
+ *   <li>POST /orders/{id}/delivery-confirmed: the warehouse confirms delivery (message)</li>
+ *   <li>POST /orders/{id}/cancel: the customer cancels (message → event subprocess + refund)</li>
+ * </ul>
+ */
+@Validated
+@RestController
+@RequestMapping("/orders")
+public class OrderController {
+
+  private final OrderService orders;
+  private final OrderProcessService process;
+
+  public OrderController(OrderService orders, OrderProcessService process) {
+    this.orders = orders;
+    this.process = process;
+  }
+
+  @PostMapping
+  public ResponseEntity<OrderView> placeOrder(@Valid @RequestBody OrderRequest request) {
+    String orderId = "ORD-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase();
+    String tier = request.customerTier() == null ? "STANDARD" : request.customerTier();
+
+    // Save first, so GET /orders/{id} works immediately; the process then fills in the rest
+    orders.register(orderId, null, "api", request.customerEmail(), tier, request.amount());
+    long processInstanceKey = process.start(orderId, request);
+    OrderEntity order = orders.register(orderId, processInstanceKey, "api",
+        request.customerEmail(), tier, request.amount());
+
+    return ResponseEntity.created(URI.create("/orders/" + orderId)).body(OrderView.of(order));
+  }
+
+  @GetMapping
+  public List<OrderView> latestOrders(
+      @RequestParam(defaultValue = "20") @Min(1) @Max(200) int limit) {
+    return orders.latest(limit).stream().map(OrderView::of).toList();
+  }
+
+  @GetMapping("/{orderId}")
+  public Map<String, Object> getOrder(@PathVariable String orderId) {
+    OrderEntity order = orders.get(orderId);
+    ProcessStatus status = process.status(order.getProcessInstanceKey());
+    return Map.of("order", OrderView.of(order), "process", status);
+  }
+
+  @PostMapping("/{orderId}/delivery-confirmed")
+  public ResponseEntity<Map<String, Object>> confirmDelivery(@PathVariable String orderId) {
+    requireRunning(orderId, "confirm delivery for");
+    long messageKey = process.confirmDelivery(orderId);
+    return ResponseEntity.accepted().body(Map.of("orderId", orderId, "messageKey", messageKey));
+  }
+
+  @PostMapping("/{orderId}/cancel")
+  public ResponseEntity<Map<String, Object>> cancel(@PathVariable String orderId) {
+    requireRunning(orderId, "cancel");
+    long messageKey = process.cancel(orderId);
+    return ResponseEntity.accepted().body(Map.of("orderId", orderId, "messageKey", messageKey));
+  }
+
+  private void requireRunning(String orderId, String action) {
+    OrderEntity order = orders.get(orderId); // 404 if unknown
+    if (order.getStatus().isFinal()) {
+      throw new OrderConflictException(
+          "Cannot " + action + " order " + orderId + ": it is already " + order.getStatus());
+    }
+  }
+}

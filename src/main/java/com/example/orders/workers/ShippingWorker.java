@@ -1,0 +1,67 @@
+package com.example.orders.workers;
+
+import com.example.orders.model.OrderVariables;
+import com.example.orders.order.OrderService;
+import io.camunda.client.annotation.JobWorker;
+import io.camunda.client.api.response.ActivatedJob;
+import io.camunda.client.api.worker.JobClient;
+import java.time.Duration;
+import java.util.Map;
+import java.util.concurrent.ThreadLocalRandom;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Component;
+
+/**
+ * Service task "Ship order" in shipping-process (job type: ship-order).
+ *
+ * <p>Pattern shown: manual job handling (autoComplete = false). The worker gets the raw
+ * ActivatedJob plus a JobClient and decides itself whether to complete or fail the job,
+ * including the retry count and a backoff before the next attempt.
+ *
+ * <p>Try it: start an order with "simulateShippingOutage": true. The job fails 3 times,
+ * 5 seconds apart, then an incident appears in Operate. You can fix it there (edit the
+ * variable to false, then "Retry").
+ */
+@Component
+public class ShippingWorker {
+
+  private static final Logger LOG = LoggerFactory.getLogger(ShippingWorker.class);
+
+  private final OrderService orders;
+
+  public ShippingWorker(OrderService orders) {
+    this.orders = orders;
+  }
+
+  @JobWorker(type = "ship-order", autoComplete = false)
+  public void shipOrder(JobClient client, ActivatedJob job) {
+    OrderVariables order = job.getVariablesAsType(OrderVariables.class);
+
+    if (Boolean.TRUE.equals(order.simulateShippingOutage())) {
+      int retriesLeft = job.getRetries() - 1;
+      LOG.warn("[ship-order] order={} shipping provider down, retries left={}",
+          order.orderId(), retriesLeft);
+
+      client.newFailCommand(job.getKey())
+          .retries(retriesLeft)
+          .retryBackoff(Duration.ofSeconds(5))
+          .errorMessage("Shipping provider unavailable")
+          .send()
+          .join();
+      return;
+    }
+
+    // Idempotent: a retried job reuses the tracking number of the first attempt
+    String trackingNumber = order.trackingNumber() != null
+        ? order.trackingNumber()
+        : "TRK-" + ThreadLocalRandom.current().nextInt(100_000, 999_999);
+    orders.recordShipment(order.orderId(), trackingNumber);
+    LOG.info("[ship-order] order={} shipped, tracking={}", order.orderId(), trackingNumber);
+
+    client.newCompleteCommand(job.getKey())
+        .variables(Map.of("trackingNumber", trackingNumber))
+        .send()
+        .join();
+  }
+}

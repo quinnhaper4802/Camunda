@@ -1,0 +1,621 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+                  xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+                  xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
+                  xmlns:zeebe="http://camunda.org/schema/zeebe/1.0"
+                  xmlns:modeler="http://camunda.org/schema/modeler/1.0"
+                  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                  id="Definitions_OrderProcess"
+                  targetNamespace="http://bpmn.io/schema/bpmn"
+                  exporter="Camunda Modeler"
+                  exporterVersion="5.40.0"
+                  modeler:executionPlatform="Camunda Cloud"
+                  modeler:executionPlatformVersion="8.8.0">
+
+  <bpmn:process id="order-process" name="Order process" isExecutable="true">
+
+    <!-- ===== Start: REST API (CamundaClient) OR inbound webhook connector ===== -->
+    <bpmn:startEvent id="StartEvent_OrderReceived" name="Order received (API or webhook)"
+                     zeebe:modelerTemplate="io.camunda.connectors.webhook.WebhookConnector.v1"
+                     zeebe:modelerTemplateVersion="13">
+      <bpmn:extensionElements>
+        <zeebe:properties>
+          <zeebe:property name="inbound.type" value="io.camunda:webhook:1" />
+          <zeebe:property name="inbound.method" value="post" />
+          <zeebe:property name="inbound.context" value="new-order" />
+          <zeebe:property name="inbound.shouldValidateHmac" value="disabled" />
+          <zeebe:property name="inbound.auth.type" value="NONE" />
+          <zeebe:property name="consumeUnmatchedEvents" value="true" />
+          <zeebe:property name="deduplicationMode" value="AUTO" />
+          <zeebe:property name="resultExpression" value="={&#10;  orderId: if request.body.orderId = null then &#34;WH-&#34; + string(floor(random number() * 100000000)) else request.body.orderId,&#10;  orderSource: &#34;webhook&#34;,&#10;  customerEmail: request.body.customerEmail,&#10;  customerTier: if request.body.customerTier = null then &#34;STANDARD&#34; else request.body.customerTier,&#10;  amount: request.body.amount,&#10;  items: request.body.items,&#10;  paymentMethod: if request.body.paymentMethod = null then &#34;VISA&#34; else request.body.paymentMethod,&#10;  simulateShippingOutage: false&#10;}" />
+        </zeebe:properties>
+      </bpmn:extensionElements>
+      <bpmn:outgoing>Flow_Start_Register</bpmn:outgoing>
+    </bpmn:startEvent>
+
+    <bpmn:serviceTask id="Task_RegisterOrder" name="Register order">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="register-order" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_Start_Register</bpmn:incoming>
+      <bpmn:outgoing>Flow_Register_Reserve</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <!-- ===== Multi-instance: reserve stock per item, in parallel ===== -->
+    <bpmn:serviceTask id="Task_ReserveStock" name="Reserve stock (per item)">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="reserve-stock" retries="3" />
+        <zeebe:ioMapping>
+          <!-- local variable, so each parallel instance keeps its own result -->
+          <zeebe:input source="=null" target="reservation" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_Register_Reserve</bpmn:incoming>
+      <bpmn:outgoing>Flow_Reserve_Check</bpmn:outgoing>
+      <bpmn:multiInstanceLoopCharacteristics>
+        <bpmn:extensionElements>
+          <zeebe:loopCharacteristics inputCollection="=items" inputElement="item" outputCollection="reservations" outputElement="=reservation" />
+        </bpmn:extensionElements>
+      </bpmn:multiInstanceLoopCharacteristics>
+    </bpmn:serviceTask>
+
+    <!-- ===== Script task (FEEL, runs inside the engine) ===== -->
+    <bpmn:scriptTask id="Task_CheckReservations" name="Check reservations">
+      <bpmn:extensionElements>
+        <zeebe:script expression="={&#10;  inStock: every r in reservations satisfies r.reserved,&#10;  missingSkus: reservations[reserved = false].sku&#10;}" resultVariable="stockCheck" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_Reserve_Check</bpmn:incoming>
+      <bpmn:outgoing>Flow_Check_InStock</bpmn:outgoing>
+    </bpmn:scriptTask>
+
+    <bpmn:exclusiveGateway id="Gateway_InStock" name="In stock?" default="Flow_InStock_No">
+      <bpmn:incoming>Flow_Check_InStock</bpmn:incoming>
+      <bpmn:outgoing>Flow_InStock_Yes</bpmn:outgoing>
+      <bpmn:outgoing>Flow_InStock_No</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+
+    <bpmn:serviceTask id="Task_NotifyOutOfStock" name="Notify customer: out of stock">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="notify-customer" retries="3" />
+        <zeebe:taskHeaders>
+          <zeebe:header key="template" value="OUT_OF_STOCK" />
+        </zeebe:taskHeaders>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_InStock_No</bpmn:incoming>
+      <bpmn:outgoing>Flow_NotifyOutOfStock_End</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:endEvent id="End_OutOfStock" name="Order cancelled (no stock)">
+      <bpmn:incoming>Flow_NotifyOutOfStock_End</bpmn:incoming>
+    </bpmn:endEvent>
+
+    <!-- ===== DMN decision ===== -->
+    <bpmn:businessRuleTask id="Task_DecideApproval" name="Decide if approval is needed">
+      <bpmn:extensionElements>
+        <zeebe:calledDecision decisionId="order-approval" resultVariable="needsApproval" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_InStock_Yes</bpmn:incoming>
+      <bpmn:outgoing>Flow_Decide_NeedsApproval</bpmn:outgoing>
+    </bpmn:businessRuleTask>
+
+    <bpmn:exclusiveGateway id="Gateway_NeedsApproval" name="Needs approval?" default="Flow_NeedsApproval_No">
+      <bpmn:incoming>Flow_Decide_NeedsApproval</bpmn:incoming>
+      <bpmn:outgoing>Flow_NeedsApproval_Yes</bpmn:outgoing>
+      <bpmn:outgoing>Flow_NeedsApproval_No</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+
+    <!-- ===== AI agent connector: risk review before the human decides ===== -->
+    <bpmn:serviceTask id="Task_AiRiskReview" name="AI risk review"
+                      zeebe:modelerTemplate="io.camunda.connectors.agenticai.aiagent.v1"
+                      zeebe:modelerTemplateVersion="4">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="io.camunda.agenticai:aiagent:1" retries="2" />
+        <zeebe:ioMapping>
+          <zeebe:input source="anthropic" target="provider.type" />
+          <zeebe:input source="{{secrets.ANTHROPIC_API_KEY}}" target="provider.anthropic.authentication.apiKey" />
+          <zeebe:input source="=if aiModel = null then &#34;claude-opus-5-5&#34; else aiModel" target="provider.anthropic.model.model" />
+          <zeebe:input source="=16000" target="provider.anthropic.model.parameters.maxTokens" />
+          <zeebe:input source="=&#34;You are a careful e-commerce risk analyst. You review orders that exceed the automatic approval limit, before a human manager decides. Base your assessment only on the data provided and never invent facts. Keep the reason short and concrete.&#34;" target="data.systemPrompt.prompt" />
+          <zeebe:input source="=&#34;Review this order for payment and fraud risk.&#10;&#10;Order ID: &#34; + orderId + &#34;&#10;Customer email: &#34; + customerEmail + &#34;&#10;Customer tier: &#34; + customerTier + &#34;&#10;Amount (EUR): &#34; + string(amount) + &#34;&#10;Payment method: &#34; + paymentMethod + &#34;&#10;Items: &#34; + string(items) + &#34;&#10;&#10;Respond with ONLY a JSON object (no markdown, no prose) in exactly this shape:&#10;{\&#34;recommendation\&#34;: \&#34;APPROVE\&#34; or \&#34;REJECT\&#34; or \&#34;REVIEW\&#34;, \&#34;riskScore\&#34;: integer from 0 to 100, \&#34;reason\&#34;: \&#34;one or two sentences\&#34;}&#34;" target="data.userPrompt.prompt" />
+          <zeebe:input source="in-process" target="data.memory.storage.type" />
+          <zeebe:input source="=20" target="data.memory.contextWindowSize" />
+          <zeebe:input source="=3" target="data.limits.maxModelCalls" />
+          <zeebe:input source="text" target="data.response.format.type" />
+          <zeebe:input source="=true" target="data.response.format.parseJson" />
+          <zeebe:input source="=false" target="data.response.includeAssistantMessage" />
+        </zeebe:ioMapping>
+        <zeebe:taskHeaders>
+          <zeebe:header key="elementTemplateVersion" value="4" />
+          <zeebe:header key="elementTemplateId" value="io.camunda.connectors.agenticai.aiagent.v1" />
+          <zeebe:header key="resultExpression" value="={aiReview: {&#10;  recommendation: response.responseJson.recommendation,&#10;  riskScore: response.responseJson.riskScore,&#10;  reason: response.responseJson.reason&#10;}}" />
+          <!-- retry once, then give up gracefully: the manager reviews without AI -->
+          <zeebe:header key="errorExpression" value="=if error = null then null else if job.retries &gt; 1 then null else bpmnError(&#34;AI_UNAVAILABLE&#34;, error.message)" />
+          <zeebe:header key="retryBackoff" value="PT5S" />
+        </zeebe:taskHeaders>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_NeedsApproval_Yes</bpmn:incoming>
+      <bpmn:outgoing>Flow_Ai_JoinAi</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:boundaryEvent id="Boundary_AiUnavailable" name="AI unavailable" attachedToRef="Task_AiRiskReview">
+      <bpmn:outgoing>Flow_AiUnavailable</bpmn:outgoing>
+      <bpmn:errorEventDefinition id="ErrorEventDefinition_AiUnavailable" errorRef="Error_AiUnavailable" />
+    </bpmn:boundaryEvent>
+
+    <bpmn:scriptTask id="Task_MarkAiUnavailable" name="Mark AI review unavailable">
+      <bpmn:extensionElements>
+        <zeebe:script expression="={recommendation: &#34;UNAVAILABLE&#34;, riskScore: null, reason: &#34;The AI review could not run. Please review this order manually.&#34;}" resultVariable="aiReview" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_AiUnavailable</bpmn:incoming>
+      <bpmn:outgoing>Flow_MarkAi_JoinAi</bpmn:outgoing>
+    </bpmn:scriptTask>
+
+    <bpmn:exclusiveGateway id="Gateway_JoinAi">
+      <bpmn:incoming>Flow_Ai_JoinAi</bpmn:incoming>
+      <bpmn:incoming>Flow_MarkAi_JoinAi</bpmn:incoming>
+      <bpmn:outgoing>Flow_JoinAi_Approve</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+
+    <!-- ===== Human-in-the-loop ===== -->
+    <bpmn:userTask id="UserTask_ApproveOrder" name="Approve order">
+      <bpmn:extensionElements>
+        <zeebe:userTask />
+        <zeebe:formDefinition formId="approve-order" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_JoinAi_Approve</bpmn:incoming>
+      <bpmn:outgoing>Flow_Approve_Approved</bpmn:outgoing>
+    </bpmn:userTask>
+
+    <bpmn:exclusiveGateway id="Gateway_Approved" name="Approved?" default="Flow_Approved_No">
+      <bpmn:incoming>Flow_Approve_Approved</bpmn:incoming>
+      <bpmn:outgoing>Flow_Approved_Yes</bpmn:outgoing>
+      <bpmn:outgoing>Flow_Approved_No</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+
+    <bpmn:serviceTask id="Task_NotifyRejected" name="Notify customer: order rejected">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="notify-customer" retries="3" />
+        <zeebe:taskHeaders>
+          <zeebe:header key="template" value="ORDER_REJECTED" />
+        </zeebe:taskHeaders>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_Approved_No</bpmn:incoming>
+      <bpmn:outgoing>Flow_NotifyRejected_End</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:endEvent id="End_Rejected" name="Order rejected">
+      <bpmn:incoming>Flow_NotifyRejected_End</bpmn:incoming>
+    </bpmn:endEvent>
+
+    <bpmn:exclusiveGateway id="Gateway_JoinApproval">
+      <bpmn:incoming>Flow_NeedsApproval_No</bpmn:incoming>
+      <bpmn:incoming>Flow_Approved_Yes</bpmn:incoming>
+      <bpmn:outgoing>Flow_JoinApproval_Charge</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+
+    <!-- ===== Payment: BPMN error + compensation (refund) ===== -->
+    <bpmn:serviceTask id="Task_ChargeCard" name="Charge card">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="charge-card" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_JoinApproval_Charge</bpmn:incoming>
+      <bpmn:outgoing>Flow_Charge_Rate</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:boundaryEvent id="Boundary_CardDeclined" name="Card declined" attachedToRef="Task_ChargeCard">
+      <bpmn:outgoing>Flow_CardDeclined</bpmn:outgoing>
+      <bpmn:errorEventDefinition id="ErrorEventDefinition_CardDeclined" errorRef="Error_CardDeclined" />
+    </bpmn:boundaryEvent>
+
+    <bpmn:boundaryEvent id="Boundary_RefundOnCompensation" name="Undo" attachedToRef="Task_ChargeCard">
+      <bpmn:compensateEventDefinition id="CompensateEventDefinition_Refund" />
+    </bpmn:boundaryEvent>
+
+    <bpmn:serviceTask id="Task_RefundPayment" name="Refund payment" isForCompensation="true">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="refund-payment" retries="3" />
+      </bpmn:extensionElements>
+    </bpmn:serviceTask>
+
+    <bpmn:serviceTask id="Task_NotifyPaymentFailed" name="Notify customer: payment failed">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="notify-customer" retries="3" />
+        <zeebe:taskHeaders>
+          <zeebe:header key="template" value="PAYMENT_FAILED" />
+        </zeebe:taskHeaders>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_CardDeclined</bpmn:incoming>
+      <bpmn:outgoing>Flow_NotifyPaymentFailed_End</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:endEvent id="End_PaymentFailed" name="Order cancelled (payment)">
+      <bpmn:incoming>Flow_NotifyPaymentFailed_End</bpmn:incoming>
+    </bpmn:endEvent>
+
+    <!-- ===== REST connector: public exchange-rate API (no code) ===== -->
+    <bpmn:serviceTask id="Task_GetUsdAmount" name="Get USD amount (REST connector)"
+                      zeebe:modelerTemplate="io.camunda.connectors.HttpJson.v2"
+                      zeebe:modelerTemplateVersion="11">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="io.camunda:http-json:1" retries="3" />
+        <zeebe:ioMapping>
+          <zeebe:input source="noAuth" target="authentication.type" />
+          <zeebe:input source="GET" target="method" />
+          <zeebe:input source="https://api.frankfurter.dev/v1/latest" target="url" />
+          <zeebe:input source="={base: &#34;EUR&#34;, symbols: &#34;USD&#34;, amount: string(amount)}" target="queryParameters" />
+          <zeebe:input source="=20" target="connectionTimeoutInSeconds" />
+          <zeebe:input source="=20" target="readTimeoutInSeconds" />
+        </zeebe:ioMapping>
+        <zeebe:taskHeaders>
+          <zeebe:header key="elementTemplateVersion" value="11" />
+          <zeebe:header key="elementTemplateId" value="io.camunda.connectors.HttpJson.v2" />
+          <zeebe:header key="resultExpression" value="={amountUsd: response.body.rates.USD, exchangeRateDate: response.body.date}" />
+          <!-- retry with backoff, and only on the last attempt turn the failure into a BPMN error -->
+          <zeebe:header key="errorExpression" value="=if error = null then null else if job.retries &gt; 1 then null else bpmnError(&#34;RATE_UNAVAILABLE&#34;, error.message)" />
+          <zeebe:header key="retryBackoff" value="PT5S" />
+        </zeebe:taskHeaders>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_Charge_Rate</bpmn:incoming>
+      <bpmn:outgoing>Flow_Rate_JoinRate</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:boundaryEvent id="Boundary_RateUnavailable" name="Rate unavailable" attachedToRef="Task_GetUsdAmount">
+      <bpmn:outgoing>Flow_RateUnavailable</bpmn:outgoing>
+      <bpmn:errorEventDefinition id="ErrorEventDefinition_RateUnavailable" errorRef="Error_RateUnavailable" />
+    </bpmn:boundaryEvent>
+
+    <bpmn:exclusiveGateway id="Gateway_JoinRate">
+      <bpmn:incoming>Flow_Rate_JoinRate</bpmn:incoming>
+      <bpmn:incoming>Flow_RateUnavailable</bpmn:incoming>
+      <bpmn:outgoing>Flow_JoinRate_Ship</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+
+    <!-- ===== Call activity + escalation from the child process ===== -->
+    <bpmn:callActivity id="CallActivity_ShipAndDeliver" name="Ship and deliver">
+      <bpmn:extensionElements>
+        <zeebe:calledElement processId="shipping-process" propagateAllChildVariables="true" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_JoinRate_Ship</bpmn:incoming>
+      <bpmn:outgoing>Flow_Ship_NotifyCompleted</bpmn:outgoing>
+    </bpmn:callActivity>
+
+    <bpmn:boundaryEvent id="Boundary_DeliveryLate" name="Delivery late" cancelActivity="false" attachedToRef="CallActivity_ShipAndDeliver">
+      <bpmn:outgoing>Flow_DeliveryLate</bpmn:outgoing>
+      <bpmn:escalationEventDefinition id="EscalationEventDefinition_DeliveryLate" escalationRef="Escalation_DeliveryLate" />
+    </bpmn:boundaryEvent>
+
+    <bpmn:serviceTask id="Task_NotifyDelayed" name="Notify customer: delivery delayed">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="notify-customer" retries="3" />
+        <zeebe:taskHeaders>
+          <zeebe:header key="template" value="DELIVERY_DELAYED" />
+        </zeebe:taskHeaders>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_DeliveryLate</bpmn:incoming>
+      <bpmn:outgoing>Flow_NotifyDelayed_End</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:endEvent id="End_DelayCommunicated" name="Delay communicated">
+      <bpmn:incoming>Flow_NotifyDelayed_End</bpmn:incoming>
+    </bpmn:endEvent>
+
+    <bpmn:serviceTask id="Task_NotifyCompleted" name="Notify customer: order completed">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="notify-customer" retries="3" />
+        <zeebe:taskHeaders>
+          <zeebe:header key="template" value="ORDER_COMPLETED" />
+        </zeebe:taskHeaders>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_Ship_NotifyCompleted</bpmn:incoming>
+      <bpmn:outgoing>Flow_NotifyCompleted_End</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:endEvent id="End_Completed" name="Order completed">
+      <bpmn:incoming>Flow_NotifyCompleted_End</bpmn:incoming>
+    </bpmn:endEvent>
+
+    <!-- ===== Event subprocess: customer cancels at any time ===== -->
+    <bpmn:subProcess id="EventSubProcess_CancelOrder" name="Customer cancels order" triggeredByEvent="true">
+      <bpmn:startEvent id="StartEvent_CancelRequested" name="Cancel requested" isInterrupting="true">
+        <bpmn:outgoing>Flow_Cancel_Undo</bpmn:outgoing>
+        <bpmn:messageEventDefinition id="MessageEventDefinition_CancelOrder" messageRef="Message_CancelOrder" />
+      </bpmn:startEvent>
+      <bpmn:intermediateThrowEvent id="Event_UndoCompletedWork" name="Undo completed work (refund)">
+        <bpmn:incoming>Flow_Cancel_Undo</bpmn:incoming>
+        <bpmn:outgoing>Flow_Undo_NotifyCancelled</bpmn:outgoing>
+        <bpmn:compensateEventDefinition id="CompensateEventDefinition_UndoAll" />
+      </bpmn:intermediateThrowEvent>
+      <bpmn:serviceTask id="Task_NotifyCancelled" name="Notify customer: order cancelled">
+        <bpmn:extensionElements>
+          <zeebe:taskDefinition type="notify-customer" retries="3" />
+          <zeebe:taskHeaders>
+            <zeebe:header key="template" value="ORDER_CANCELLED" />
+          </zeebe:taskHeaders>
+        </bpmn:extensionElements>
+        <bpmn:incoming>Flow_Undo_NotifyCancelled</bpmn:incoming>
+        <bpmn:outgoing>Flow_NotifyCancelled_End</bpmn:outgoing>
+      </bpmn:serviceTask>
+      <bpmn:endEvent id="End_CancelledByCustomer" name="Order cancelled by customer">
+        <bpmn:incoming>Flow_NotifyCancelled_End</bpmn:incoming>
+      </bpmn:endEvent>
+      <bpmn:sequenceFlow id="Flow_Cancel_Undo" sourceRef="StartEvent_CancelRequested" targetRef="Event_UndoCompletedWork" />
+      <bpmn:sequenceFlow id="Flow_Undo_NotifyCancelled" sourceRef="Event_UndoCompletedWork" targetRef="Task_NotifyCancelled" />
+      <bpmn:sequenceFlow id="Flow_NotifyCancelled_End" sourceRef="Task_NotifyCancelled" targetRef="End_CancelledByCustomer" />
+    </bpmn:subProcess>
+
+    <!-- ===== Sequence flows ===== -->
+    <bpmn:sequenceFlow id="Flow_Start_Register" sourceRef="StartEvent_OrderReceived" targetRef="Task_RegisterOrder" />
+    <bpmn:sequenceFlow id="Flow_Register_Reserve" sourceRef="Task_RegisterOrder" targetRef="Task_ReserveStock" />
+    <bpmn:sequenceFlow id="Flow_Reserve_Check" sourceRef="Task_ReserveStock" targetRef="Task_CheckReservations" />
+    <bpmn:sequenceFlow id="Flow_Check_InStock" sourceRef="Task_CheckReservations" targetRef="Gateway_InStock" />
+    <bpmn:sequenceFlow id="Flow_InStock_Yes" name="yes" sourceRef="Gateway_InStock" targetRef="Task_DecideApproval">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=stockCheck.inStock = true</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_InStock_No" name="no" sourceRef="Gateway_InStock" targetRef="Task_NotifyOutOfStock" />
+    <bpmn:sequenceFlow id="Flow_NotifyOutOfStock_End" sourceRef="Task_NotifyOutOfStock" targetRef="End_OutOfStock" />
+    <bpmn:sequenceFlow id="Flow_Decide_NeedsApproval" sourceRef="Task_DecideApproval" targetRef="Gateway_NeedsApproval" />
+    <bpmn:sequenceFlow id="Flow_NeedsApproval_Yes" name="yes" sourceRef="Gateway_NeedsApproval" targetRef="Task_AiRiskReview">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=needsApproval = true</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_NeedsApproval_No" name="no" sourceRef="Gateway_NeedsApproval" targetRef="Gateway_JoinApproval" />
+    <bpmn:sequenceFlow id="Flow_Ai_JoinAi" sourceRef="Task_AiRiskReview" targetRef="Gateway_JoinAi" />
+    <bpmn:sequenceFlow id="Flow_AiUnavailable" sourceRef="Boundary_AiUnavailable" targetRef="Task_MarkAiUnavailable" />
+    <bpmn:sequenceFlow id="Flow_MarkAi_JoinAi" sourceRef="Task_MarkAiUnavailable" targetRef="Gateway_JoinAi" />
+    <bpmn:sequenceFlow id="Flow_JoinAi_Approve" sourceRef="Gateway_JoinAi" targetRef="UserTask_ApproveOrder" />
+    <bpmn:sequenceFlow id="Flow_Approve_Approved" sourceRef="UserTask_ApproveOrder" targetRef="Gateway_Approved" />
+    <bpmn:sequenceFlow id="Flow_Approved_Yes" name="yes" sourceRef="Gateway_Approved" targetRef="Gateway_JoinApproval">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=approved = true</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_Approved_No" name="no" sourceRef="Gateway_Approved" targetRef="Task_NotifyRejected" />
+    <bpmn:sequenceFlow id="Flow_NotifyRejected_End" sourceRef="Task_NotifyRejected" targetRef="End_Rejected" />
+    <bpmn:sequenceFlow id="Flow_JoinApproval_Charge" sourceRef="Gateway_JoinApproval" targetRef="Task_ChargeCard" />
+    <bpmn:sequenceFlow id="Flow_CardDeclined" sourceRef="Boundary_CardDeclined" targetRef="Task_NotifyPaymentFailed" />
+    <bpmn:sequenceFlow id="Flow_NotifyPaymentFailed_End" sourceRef="Task_NotifyPaymentFailed" targetRef="End_PaymentFailed" />
+    <bpmn:sequenceFlow id="Flow_Charge_Rate" sourceRef="Task_ChargeCard" targetRef="Task_GetUsdAmount" />
+    <bpmn:sequenceFlow id="Flow_Rate_JoinRate" sourceRef="Task_GetUsdAmount" targetRef="Gateway_JoinRate" />
+    <bpmn:sequenceFlow id="Flow_RateUnavailable" sourceRef="Boundary_RateUnavailable" targetRef="Gateway_JoinRate" />
+    <bpmn:sequenceFlow id="Flow_JoinRate_Ship" sourceRef="Gateway_JoinRate" targetRef="CallActivity_ShipAndDeliver" />
+    <bpmn:sequenceFlow id="Flow_DeliveryLate" sourceRef="Boundary_DeliveryLate" targetRef="Task_NotifyDelayed" />
+    <bpmn:sequenceFlow id="Flow_NotifyDelayed_End" sourceRef="Task_NotifyDelayed" targetRef="End_DelayCommunicated" />
+    <bpmn:sequenceFlow id="Flow_Ship_NotifyCompleted" sourceRef="CallActivity_ShipAndDeliver" targetRef="Task_NotifyCompleted" />
+    <bpmn:sequenceFlow id="Flow_NotifyCompleted_End" sourceRef="Task_NotifyCompleted" targetRef="End_Completed" />
+
+    <!-- artifacts must come after all flow elements (BPMN schema order) -->
+    <bpmn:association id="Association_Refund" associationDirection="One" sourceRef="Boundary_RefundOnCompensation" targetRef="Task_RefundPayment" />
+  </bpmn:process>
+
+  <bpmn:message id="Message_CancelOrder" name="CancelOrder">
+    <bpmn:extensionElements>
+      <zeebe:subscription correlationKey="=orderId" />
+    </bpmn:extensionElements>
+  </bpmn:message>
+
+  <bpmn:error id="Error_CardDeclined" name="Card declined" errorCode="CARD_DECLINED" />
+  <bpmn:error id="Error_AiUnavailable" name="AI unavailable" errorCode="AI_UNAVAILABLE" />
+  <bpmn:error id="Error_RateUnavailable" name="Rate unavailable" errorCode="RATE_UNAVAILABLE" />
+  <bpmn:escalation id="Escalation_DeliveryLate" name="Delivery late" escalationCode="DELIVERY_LATE" />
+
+  <!-- ===== Diagram layout ===== -->
+  <bpmndi:BPMNDiagram id="BPMNDiagram_OrderProcess">
+    <bpmndi:BPMNPlane id="BPMNPlane_OrderProcess" bpmnElement="order-process">
+
+      <bpmndi:BPMNShape id="StartEvent_OrderReceived_di" bpmnElement="StartEvent_OrderReceived">
+        <dc:Bounds x="152" y="242" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_RegisterOrder_di" bpmnElement="Task_RegisterOrder">
+        <dc:Bounds x="230" y="220" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_ReserveStock_di" bpmnElement="Task_ReserveStock">
+        <dc:Bounds x="380" y="220" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_CheckReservations_di" bpmnElement="Task_CheckReservations">
+        <dc:Bounds x="530" y="220" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Gateway_InStock_di" bpmnElement="Gateway_InStock" isMarkerVisible="true">
+        <dc:Bounds x="685" y="235" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_NotifyOutOfStock_di" bpmnElement="Task_NotifyOutOfStock">
+        <dc:Bounds x="660" y="390" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="End_OutOfStock_di" bpmnElement="End_OutOfStock">
+        <dc:Bounds x="812" y="412" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_DecideApproval_di" bpmnElement="Task_DecideApproval">
+        <dc:Bounds x="790" y="220" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Gateway_NeedsApproval_di" bpmnElement="Gateway_NeedsApproval" isMarkerVisible="true">
+        <dc:Bounds x="945" y="235" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_AiRiskReview_di" bpmnElement="Task_AiRiskReview">
+        <dc:Bounds x="920" y="390" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_MarkAiUnavailable_di" bpmnElement="Task_MarkAiUnavailable">
+        <dc:Bounds x="920" y="530" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Gateway_JoinAi_di" bpmnElement="Gateway_JoinAi" isMarkerVisible="true">
+        <dc:Bounds x="1075" y="405" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="UserTask_ApproveOrder_di" bpmnElement="UserTask_ApproveOrder">
+        <dc:Bounds x="1170" y="390" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Gateway_Approved_di" bpmnElement="Gateway_Approved" isMarkerVisible="true">
+        <dc:Bounds x="1325" y="405" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_NotifyRejected_di" bpmnElement="Task_NotifyRejected">
+        <dc:Bounds x="1300" y="530" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="End_Rejected_di" bpmnElement="End_Rejected">
+        <dc:Bounds x="1452" y="552" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Gateway_JoinApproval_di" bpmnElement="Gateway_JoinApproval" isMarkerVisible="true">
+        <dc:Bounds x="1425" y="235" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_ChargeCard_di" bpmnElement="Task_ChargeCard">
+        <dc:Bounds x="1520" y="220" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_NotifyPaymentFailed_di" bpmnElement="Task_NotifyPaymentFailed">
+        <dc:Bounds x="1520" y="60" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="End_PaymentFailed_di" bpmnElement="End_PaymentFailed">
+        <dc:Bounds x="1672" y="82" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_RefundPayment_di" bpmnElement="Task_RefundPayment">
+        <dc:Bounds x="1520" y="390" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_GetUsdAmount_di" bpmnElement="Task_GetUsdAmount">
+        <dc:Bounds x="1680" y="220" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Gateway_JoinRate_di" bpmnElement="Gateway_JoinRate" isMarkerVisible="true">
+        <dc:Bounds x="1825" y="235" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="CallActivity_ShipAndDeliver_di" bpmnElement="CallActivity_ShipAndDeliver">
+        <dc:Bounds x="1920" y="220" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_NotifyDelayed_di" bpmnElement="Task_NotifyDelayed">
+        <dc:Bounds x="1920" y="390" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="End_DelayCommunicated_di" bpmnElement="End_DelayCommunicated">
+        <dc:Bounds x="2072" y="412" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_NotifyCompleted_di" bpmnElement="Task_NotifyCompleted">
+        <dc:Bounds x="2080" y="220" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="End_Completed_di" bpmnElement="End_Completed">
+        <dc:Bounds x="2242" y="242" width="36" height="36" />
+      </bpmndi:BPMNShape>
+
+      <bpmndi:BPMNShape id="EventSubProcess_CancelOrder_di" bpmnElement="EventSubProcess_CancelOrder" isExpanded="true">
+        <dc:Bounds x="1170" y="680" width="560" height="200" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="StartEvent_CancelRequested_di" bpmnElement="StartEvent_CancelRequested">
+        <dc:Bounds x="1210" y="762" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Event_UndoCompletedWork_di" bpmnElement="Event_UndoCompletedWork">
+        <dc:Bounds x="1302" y="762" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_NotifyCancelled_di" bpmnElement="Task_NotifyCancelled">
+        <dc:Bounds x="1400" y="740" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="End_CancelledByCustomer_di" bpmnElement="End_CancelledByCustomer">
+        <dc:Bounds x="1572" y="762" width="36" height="36" />
+      </bpmndi:BPMNShape>
+
+      <bpmndi:BPMNShape id="Boundary_AiUnavailable_di" bpmnElement="Boundary_AiUnavailable">
+        <dc:Bounds x="952" y="452" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Boundary_CardDeclined_di" bpmnElement="Boundary_CardDeclined">
+        <dc:Bounds x="1552" y="202" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Boundary_RefundOnCompensation_di" bpmnElement="Boundary_RefundOnCompensation">
+        <dc:Bounds x="1552" y="282" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Boundary_RateUnavailable_di" bpmnElement="Boundary_RateUnavailable">
+        <dc:Bounds x="1712" y="282" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Boundary_DeliveryLate_di" bpmnElement="Boundary_DeliveryLate">
+        <dc:Bounds x="1952" y="282" width="36" height="36" />
+      </bpmndi:BPMNShape>
+
+      <bpmndi:BPMNEdge id="Association_Refund_di" bpmnElement="Association_Refund">
+        <di:waypoint x="1570" y="318" /><di:waypoint x="1570" y="390" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Start_Register_di" bpmnElement="Flow_Start_Register">
+        <di:waypoint x="188" y="260" /><di:waypoint x="230" y="260" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Register_Reserve_di" bpmnElement="Flow_Register_Reserve">
+        <di:waypoint x="330" y="260" /><di:waypoint x="380" y="260" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Reserve_Check_di" bpmnElement="Flow_Reserve_Check">
+        <di:waypoint x="480" y="260" /><di:waypoint x="530" y="260" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Check_InStock_di" bpmnElement="Flow_Check_InStock">
+        <di:waypoint x="630" y="260" /><di:waypoint x="685" y="260" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_InStock_Yes_di" bpmnElement="Flow_InStock_Yes">
+        <di:waypoint x="735" y="260" /><di:waypoint x="790" y="260" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_InStock_No_di" bpmnElement="Flow_InStock_No">
+        <di:waypoint x="710" y="285" /><di:waypoint x="710" y="390" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_NotifyOutOfStock_End_di" bpmnElement="Flow_NotifyOutOfStock_End">
+        <di:waypoint x="760" y="430" /><di:waypoint x="812" y="430" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Decide_NeedsApproval_di" bpmnElement="Flow_Decide_NeedsApproval">
+        <di:waypoint x="890" y="260" /><di:waypoint x="945" y="260" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_NeedsApproval_Yes_di" bpmnElement="Flow_NeedsApproval_Yes">
+        <di:waypoint x="970" y="285" /><di:waypoint x="970" y="390" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_NeedsApproval_No_di" bpmnElement="Flow_NeedsApproval_No">
+        <di:waypoint x="995" y="260" /><di:waypoint x="1425" y="260" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Ai_JoinAi_di" bpmnElement="Flow_Ai_JoinAi">
+        <di:waypoint x="1020" y="430" /><di:waypoint x="1075" y="430" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_AiUnavailable_di" bpmnElement="Flow_AiUnavailable">
+        <di:waypoint x="970" y="488" /><di:waypoint x="970" y="530" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_MarkAi_JoinAi_di" bpmnElement="Flow_MarkAi_JoinAi">
+        <di:waypoint x="1020" y="570" /><di:waypoint x="1100" y="570" /><di:waypoint x="1100" y="455" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_JoinAi_Approve_di" bpmnElement="Flow_JoinAi_Approve">
+        <di:waypoint x="1125" y="430" /><di:waypoint x="1170" y="430" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Approve_Approved_di" bpmnElement="Flow_Approve_Approved">
+        <di:waypoint x="1270" y="430" /><di:waypoint x="1325" y="430" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Approved_Yes_di" bpmnElement="Flow_Approved_Yes">
+        <di:waypoint x="1375" y="430" /><di:waypoint x="1450" y="430" /><di:waypoint x="1450" y="285" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Approved_No_di" bpmnElement="Flow_Approved_No">
+        <di:waypoint x="1350" y="455" /><di:waypoint x="1350" y="530" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_NotifyRejected_End_di" bpmnElement="Flow_NotifyRejected_End">
+        <di:waypoint x="1400" y="570" /><di:waypoint x="1452" y="570" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_JoinApproval_Charge_di" bpmnElement="Flow_JoinApproval_Charge">
+        <di:waypoint x="1475" y="260" /><di:waypoint x="1520" y="260" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_CardDeclined_di" bpmnElement="Flow_CardDeclined">
+        <di:waypoint x="1570" y="202" /><di:waypoint x="1570" y="140" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_NotifyPaymentFailed_End_di" bpmnElement="Flow_NotifyPaymentFailed_End">
+        <di:waypoint x="1620" y="100" /><di:waypoint x="1672" y="100" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Charge_Rate_di" bpmnElement="Flow_Charge_Rate">
+        <di:waypoint x="1620" y="260" /><di:waypoint x="1680" y="260" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Rate_JoinRate_di" bpmnElement="Flow_Rate_JoinRate">
+        <di:waypoint x="1780" y="260" /><di:waypoint x="1825" y="260" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_RateUnavailable_di" bpmnElement="Flow_RateUnavailable">
+        <di:waypoint x="1730" y="318" /><di:waypoint x="1730" y="360" /><di:waypoint x="1850" y="360" /><di:waypoint x="1850" y="285" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_JoinRate_Ship_di" bpmnElement="Flow_JoinRate_Ship">
+        <di:waypoint x="1875" y="260" /><di:waypoint x="1920" y="260" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_DeliveryLate_di" bpmnElement="Flow_DeliveryLate">
+        <di:waypoint x="1970" y="318" /><di:waypoint x="1970" y="390" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_NotifyDelayed_End_di" bpmnElement="Flow_NotifyDelayed_End">
+        <di:waypoint x="2020" y="430" /><di:waypoint x="2072" y="430" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Ship_NotifyCompleted_di" bpmnElement="Flow_Ship_NotifyCompleted">
+        <di:waypoint x="2020" y="260" /><di:waypoint x="2080" y="260" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_NotifyCompleted_End_di" bpmnElement="Flow_NotifyCompleted_End">
+        <di:waypoint x="2180" y="260" /><di:waypoint x="2242" y="260" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Cancel_Undo_di" bpmnElement="Flow_Cancel_Undo">
+        <di:waypoint x="1246" y="780" /><di:waypoint x="1302" y="780" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Undo_NotifyCancelled_di" bpmnElement="Flow_Undo_NotifyCancelled">
+        <di:waypoint x="1338" y="780" /><di:waypoint x="1400" y="780" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_NotifyCancelled_End_di" bpmnElement="Flow_NotifyCancelled_End">
+        <di:waypoint x="1500" y="780" /><di:waypoint x="1572" y="780" />
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

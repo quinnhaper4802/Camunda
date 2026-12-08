@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="https://www.omg.org/spec/DMN/20191111/MODEL/"
+             xmlns:dmndi="https://www.omg.org/spec/DMN/20191111/DMNDI/"
+             xmlns:dc="http://www.omg.org/spec/DMN/20180521/DC/"
+             xmlns:modeler="http://camunda.org/schema/modeler/1.0"
+             id="Definitions_OrderApproval"
+             name="Order approval"
+             namespace="http://camunda.org/schema/1.0/dmn"
+             exporter="Camunda Modeler"
+             exporterVersion="5.40.0"
+             modeler:executionPlatform="Camunda Cloud"
+             modeler:executionPlatformVersion="8.8.0">
+
+  <decision id="order-approval" name="Does the order need manager approval?">
+    <!-- FIRST: the first matching rule (top to bottom) wins -->
+    <decisionTable id="DecisionTable_OrderApproval" hitPolicy="FIRST">
+      <input id="Input_Amount" label="Order amount">
+        <inputExpression id="InputExpression_Amount" typeRef="number">
+          <text>amount</text>
+        </inputExpression>
+      </input>
+      <input id="Input_CustomerTier" label="Customer tier">
+        <inputExpression id="InputExpression_CustomerTier" typeRef="string">
+          <text>customerTier</text>
+        </inputExpression>
+      </input>
+      <output id="Output_NeedsApproval" label="Needs approval" name="needsApproval" typeRef="boolean" />
+
+      <rule id="Rule_Vip">
+        <description>VIP customers are always trusted</description>
+        <inputEntry id="UnaryTests_Vip_Amount"><text>-</text></inputEntry>
+        <inputEntry id="UnaryTests_Vip_Tier"><text>"VIP"</text></inputEntry>
+        <outputEntry id="LiteralExpression_Vip"><text>false</text></outputEntry>
+      </rule>
+      <rule id="Rule_HighAmount">
+        <description>Large orders need a manager</description>
+        <inputEntry id="UnaryTests_High_Amount"><text>&gt; 1000</text></inputEntry>
+        <inputEntry id="UnaryTests_High_Tier"><text>-</text></inputEntry>
+        <outputEntry id="LiteralExpression_High"><text>true</text></outputEntry>
+      </rule>
+      <rule id="Rule_Default">
+        <description>Everything else goes straight through</description>
+        <inputEntry id="UnaryTests_Default_Amount"><text>-</text></inputEntry>
+        <inputEntry id="UnaryTests_Default_Tier"><text>-</text></inputEntry>
+        <outputEntry id="LiteralExpression_Default"><text>false</text></outputEntry>
+      </rule>
+    </decisionTable>
+  </decision>
+
+  <dmndi:DMNDI>
+    <dmndi:DMNDiagram id="DMNDiagram_OrderApproval">
+      <dmndi:DMNShape id="DMNShape_OrderApproval" dmnElementRef="order-approval">
+        <dc:Bounds height="80" width="180" x="160" y="100" />
+      </dmndi:DMNShape>
+    </dmndi:DMNDiagram>
+  </dmndi:DMNDI>
+</definitions>
