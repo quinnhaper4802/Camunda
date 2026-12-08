@@ -1,20 +1,21 @@
 # Camunda 8 order demo (Spring Boot)
 
-A complete, runnable Camunda 8.8 sample: an order fulfillment process with job workers, DMN, a user task with a form, connectors (REST, inbound webhook, AI agent), multi-instance, a call activity, an event subprocess, compensation, escalation, an order database, real inventory with automatic restocking, customer returns with a warehouse inspection, a secured REST API, a web dashboard, Docker Compose and automated tests.
+A complete, runnable Camunda 8.8 sample: an order fulfillment process with job workers, DMN, a user task with a form, connectors (REST, inbound webhook, AI agent), multi-instance, a call activity, an event subprocess, compensation, escalation, an order database, real inventory with automatic restocking, customer returns with a warehouse inspection, promotions and promo codes, a secured REST API, a web dashboard, Docker Compose and automated tests.
 
 ```
-(Order received: API or webhook) → [Register order] → [Reserve stock] ×N (multi-instance, one per item)
-                                                        └ compensation: [Release reserved stock]
-  → [Check reservations] → <In stock?> ─no→ (release stock) → [Notify: out of stock] → (Cancelled: no stock)
+(Order received: API or webhook) → [Register order] → [Find automatic promotions] (DMN, COLLECT)
+  → [Price order] (discounts + promo code) → [Reserve stock] ×N (multi-instance, one per item)
+       └ compensation: [Release promo code]    └ compensation: [Release reserved stock]
+  → [Check reservations] → <In stock?> ─no→ (undo: stock, promo code) → [Notify: out of stock] → (Cancelled: no stock)
                                │yes
                      [Decide if approval is needed]  ← DMN
                                │
                       <Needs approval?> ─yes→ [AI risk review] (AI agent connector, Claude)
                                │no                 └─(AI unavailable)→ [Mark AI review unavailable]
                                │                   ▼
-                               │            [Approve order] (user task, shows the AI review) ─rejected→ (release stock) → (Rejected)
+                               │            [Approve order] (user task, shows the AI review) ─rejected→ (undo) → (Rejected)
                                ▼                   │approved
-                         [Charge card] ─(card declined)→ (release stock) → [Notify: payment failed] → (Payment failed)
+                         [Charge card] (the total after discounts) ─(card declined)→ (undo) → [Notify: payment failed] → (Payment failed)
                                │   └ compensation: [Refund payment]
                     [Convert amount to USD] (REST connector) ─(rate unavailable)→ continue without it
                                │
@@ -23,7 +24,7 @@ A complete, runnable Camunda 8.8 sample: an order fulfillment process with job w
                     [Notify: completed] → (Completed)
 
   Event subprocess "Customer cancels order" (message CancelOrder, interrupting):
-    → [Undo completed work] (compensation throw: refunds the card if charged, releases reserved stock) → [Notify: cancelled]
+    → [Undo completed work] (compensation throw: refunds the card if charged, releases stock and the promo code) → [Notify: cancelled]
 
 shipping-process: [Ship order] (uses up the reserved stock; retries, incident on outage) → [Wait for delivery confirmation] (message)
                      └─(10 min timer, non-interrupting)→ (throw DELIVERY_LATE escalation)
@@ -49,6 +50,9 @@ return-process:   (return requested) → [Create return label] → [Notify: labe
 | Restock process (message start event with correlation key) | `src/main/resources/camunda/restock-process.bpmn`; `workers/RestockWorker.java`, `inventory/RestockTrigger.java` |
 | Return process (event-based gateway: message vs. timer, user task, gateway on form data) | `src/main/resources/camunda/return-process.bpmn`, `inspect-return.form`; `workers/ReturnWorker.java` |
 | Return rules (only delivered orders, return window, one open return per order) | `returns/ReturnService.java` |
+| Promotions: DMN with the COLLECT hit policy (all matching rules), FEEL in an input expression | `src/main/resources/camunda/order-promotions.dmn`, `Task_FindPromotions` in the BPMN |
+| Pricing and promo codes (best percentage wins, codes used once, compensation gives them back) | `promotions/PromotionService.java`, `workers/PricingWorker.java` |
+| Evaluate a DMN decision from your own app (price preview) | `process/PromotionDecision.java` |
 | DMN decision table | `src/main/resources/camunda/order-approval.dmn` |
 | User task form (shows the AI review) | `src/main/resources/camunda/approve-order.form` |
 | Multi-instance task + script task (FEEL) | `Task_ReserveStock`, `Task_CheckReservations` in the BPMN; `workers/InventoryWorker.java` |
@@ -122,6 +126,8 @@ Open **http://localhost:8081/** and log in when the browser asks (`api` / `api-s
 - open an order to see where it is in the process (including the shipping child process), its incidents, and the AI risk review
 - **approve or reject** orders waiting for approval, with a comment (the same as Tasklist, without leaving the page)
 - confirm delivery, cancel an order, or jump to the instance in Operate
+- see a **live price preview** while filling in the order form (automatic deals plus the promo code), and the discounts on every order
+- manage **promo codes** in the **Promotions** tab (discount, minimum order, expiry, maximum uses)
 - **request a return** for a delivered order, then follow it in the **Returns** tab: record that the parcel arrived, and inspect it (condition, accept and refund, or reject)
 
 The dashboard uses the same REST API as everyone else. Because the browser remembers your login, the app rejects requests that change data when they come from another website (CSRF protection); scripts and API clients aren't affected. To log out, close the browser.
@@ -137,6 +143,24 @@ Stock lives in the app's database (`products` and `stock_reservations` tables). 
 - **Retries are safe:** every step is idempotent. Retried jobs don't reserve, release or add stock twice.
 
 In the dashboard, the **Inventory** tab lists stock, reserved units and status (In stock, Low, Out of stock, Restocking, Discontinued). You can start a restock, edit stock and reorder settings, or add products. Each order's details show its stock lines (Reserved, Shipped, Released or Unavailable).
+
+## Promotions
+
+Every order is priced right after it's registered, before stock is reserved:
+
+1. **Find automatic promotions** is a business rule task that calls the DMN table `order-promotions`. It uses the **COLLECT** hit policy, so every matching rule adds a promotion (the approval table uses FIRST, where one rule wins). The demo rules: VIP customers 10% off, orders from 500 EUR 5% off, 5 or more items 15 EUR off. To change the deals, edit the table and redeploy.
+2. **Price order** adds the customer's promo code and works out the total:
+   - the single best percentage applies (percentages don't stack, so a code only counts if it beats the automatic one)
+   - fixed amounts add up
+   - the discount never exceeds the order amount
+3. **Charge card** charges the total, and returns refund what the customer actually paid.
+
+Promo codes live in the database and are managed in the dashboard's **Promotions** tab or the API: percentage or fixed amount, optional minimum order, expiry date and maximum number of uses. Demo codes: `WELCOME10`, `SAVE20` (from 100 EUR), `FLASH30` (first 3 orders), `SUMMER15` (expired).
+
+- A code that can't be used (unknown, inactive, expired, below the minimum order, used up) is refused when the order is placed (400, with the reason on `promoCode`).
+- A code is used up only if it lowered the price. Parallel orders can't use a limited code more often than allowed (the code row is locked).
+- If the order fails (out of stock, rejected, card declined) or is cancelled, the compensation handler **Release promo code** gives the use back. It runs from the same compensation throw events that release the stock, without any extra wiring.
+- The order form's price preview calls `POST /promotions/quote`, which evaluates the same DMN table in Camunda without starting a process, so the preview and the real price always agree.
 
 ## Returns
 
@@ -167,6 +191,10 @@ An order has at most one return (unless the earlier one expired). Refund and res
 | `GET /returns/{id}` | The return record plus live process status | 200, 404 |
 | `POST /returns/{id}/item-received` | The parcel arrived: publishes `ReturnItemReceived` | 202, 404, 409 if not awaiting the item |
 | `POST /returns/{id}/inspection` | Body `{"accepted": true, "condition": "AS_NEW", "note": "..."}` (condition: `AS_NEW`, `USED`, `DAMAGED`): completes the inspection user task | 202, 400, 404, 409 if not waiting for inspection |
+| `POST /promotions/quote` | Body like an order (`amount`, `items`, `customerTier`, `promoCode`): price preview with the applied promotions and the code's status | 200, 400, 502 |
+| `GET /promo-codes` | All promo codes with uses and status (Active, Inactive, Expired, Used up) | 200 |
+| `GET /promo-codes/{code}` | One promo code | 200, 404 |
+| `PUT /promo-codes/{code}` | Body `{"description", "type": "PERCENT" or "FIXED", "value", "minOrderAmount", "validUntil", "maxRedemptions", "active"}`: create or change a code (uses so far are kept) | 200, 400 |
 | `GET /inventory` | All products with stock, reserved units, reorder settings and status | 200 |
 | `GET /inventory/{sku}` | One product | 200, 404 |
 | `PUT /inventory/{sku}` | Body `{"name", "stock", "reorderLevel", "reorderQuantity"}`: create a product or correct it | 200, 400 |
@@ -175,7 +203,7 @@ An order has at most one return (unless the earlier one expired). Refund and res
 
 Errors use the standard `application/problem+json` format. If Camunda can't be reached, the API answers 502.
 
-Request body of `POST /orders`: `customerEmail` (required), `amount` (required, > 0), `items` (1-50 of `{sku, quantity}`), optional `customerTier` (`STANDARD` or `VIP`), `paymentMethod`, `simulateShippingOutage`.
+Request body of `POST /orders`: `customerEmail` (required), `amount` (required, > 0), `items` (1-50 of `{sku, quantity}`), optional `customerTier` (`STANDARD` or `VIP`), `paymentMethod`, `simulateShippingOutage`, `promoCode`. In responses, `amount` is what was ordered and `total` what the customer pays after `discount` (null until the order is priced).
 
 ## Start an order from the webhook
 
@@ -217,18 +245,20 @@ Send one order per scenario (add `-ConfirmDelivery` to also finish the happy pat
 | Card declined | `paymentMethod = "DECLINED-CARD"` | BPMN error → "payment failed" path (no incident) |
 | Customer cancels | `POST /orders/{id}/cancel` | Event subprocess; card refunded by compensation if it was charged |
 | Technical failure | `simulateShippingOutage = $true` | 3 failed attempts, 5 s apart → **incident in Operate** (shipping-process). Fix: set the variable to `false` in Operate, then Retry |
+| Promo code | `promoCode = "SAVE20"` (amount 100 or more) | 20 EUR off; the code's use shows in the Promotions tab |
+| Bundle deal | 5 or more units | 15 EUR off from the DMN table, no code needed |
 | Return | Order delivered, then **Request return** in the dashboard | Label sent; "Item arrived at warehouse", then inspect: refund + restock, refund only (damaged) or rejected |
 | Late delivery | Don't confirm delivery | After 10 minutes the child process escalates; the customer is told about the delay and the order keeps waiting |
 
 ## Check everything end to end
 
-With Camunda 8 Run and the app running, this script runs every scenario (API errors, dashboard login, cross-site protection, multi-instance, REST connector, approval through the API, cancellation with and without refund, card declined, incident, webhook, stock reserve/release/use-up, no overselling, automatic restock, returns with refund, restock, damage and rejection) and checks the results:
+With Camunda 8 Run and the app running, this script runs every scenario (API errors, dashboard login, cross-site protection, multi-instance, REST connector, approval through the API, cancellation with and without refund, card declined, incident, webhook, stock reserve/release/use-up, no overselling, automatic restock, returns with refund, restock, damage and rejection, promotions and promo codes) and checks the results:
 
 ```powershell
 .\scripts\verify-e2e.ps1
 ```
 
-It only creates new orders and its own test products, and takes about 2-3 minutes. To also check that a return expires, start the app with a short deadline (`$env:APP_RETURN_SHIPPING_DEADLINE = "45s"`) and run the script with `-ReturnExpirySeconds 45`.
+It only creates new orders and its own test products and promo codes (named `E2E-...`), and takes about 2-3 minutes. To also check that a return expires, start the app with a short deadline (`$env:APP_RETURN_SHIPPING_DEADLINE = "45s"`) and run the script with `-ReturnExpirySeconds 45`.
 
 ## Run the tests
 
@@ -243,6 +273,8 @@ mvn test
 - `InventoryApiTest`: the inventory API with validation, restock, 404 and 409
 - `ReturnServiceTest`: return rules (delivered only, window, one return per order) and idempotent refund and restock (H2)
 - `ReturnApiTest`: the returns API with validation, 404, 409 and the calls into Camunda
+- `PromotionServiceTest`: pricing rules, promo code checks, using a code once and giving it back (H2)
+- `PromotionApiTest`: the promotions API with quote, validation, 404 and 502
 - `OrderProcessTest`: all four processes against a real Camunda engine in Docker (Camunda Process Test), with the connectors mocked. **Skipped automatically when Docker isn't running.**
 
 ## Run everything with Docker Compose
@@ -275,6 +307,7 @@ For Camunda SaaS, set `camunda.client.mode: saas` and the client credentials fro
 - **Business errors are BPMN errors** (modeled and visible in the diagram); **technical errors are retried** and become incidents.
 - **Workers are idempotent**: a job can run more than once, so payment and refund reuse an earlier result for the same `orderId`, and the database uses optimistic locking.
 - **External calls degrade gracefully**: the REST and AI connectors retry, then raise a BPMN error that the process handles instead of getting stuck.
-- **Compensation instead of manual cleanup**: cancelling after payment refunds automatically.
+- **Compensation instead of manual cleanup**: cancelling after payment refunds automatically, and failed orders put back their stock and promo code.
+- **Business rules in DMN, not in code**: approvals and promotions are decision tables you can change and redeploy.
 - **Correlation by business key** (`orderId`), and message TTLs cover messages that arrive early.
 - **Secrets stay out of the process**: the AI key is a connector secret, not a process variable.

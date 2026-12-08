@@ -1,4 +1,4 @@
-// Order desk: a small dashboard on top of this app's REST API (/orders, /inventory, /returns).
+// Order desk: a small dashboard on top of this app's REST API (/orders, /inventory, /returns, /promo-codes).
 // No framework and no build step. The browser handles the login (HTTP Basic) and sends it
 // with every request to this origin, so fetch() needs no credentials here.
 "use strict";
@@ -49,6 +49,12 @@ const REASONS = {
 };
 const CONDITIONS = { AS_NEW: "As new", USED: "Used", DAMAGED: "Damaged" };
 const INSPECT_STEP = "UserTask_InspectReturn";
+const CODE_STATUS = {
+  ACTIVE: { label: "Active", tone: "ok" },
+  INACTIVE: { label: "Inactive", tone: "" },
+  EXPIRED: { label: "Expired", tone: "" },
+  USED_UP: { label: "Used up", tone: "warn" },
+};
 const APPROVAL_STEP = "UserTask_ApproveOrder";
 const DELIVERY_STEP = "ReceiveTask_AwaitDelivery";
 
@@ -60,10 +66,12 @@ const PRESETS = {
   vip: { amount: 5000, tier: "VIP", items: [["SKU-7", 1]] },
   declined: { amount: 80, paymentMethod: "DECLINED-CARD", items: [["SKU-1", 1]] },
   outage: { amount: 60, outage: true, items: [["SKU-1", 1]] },
+  promo: { amount: 120, promoCode: "SAVE20", items: [["SKU-1", 1]] },
+  bundle: { amount: 180, items: [["SKU-2", 5]] },
 };
 
 const state = {
-  orders: [], products: [], returns: [], view: "orders", filter: "all", search: "",
+  orders: [], products: [], returns: [], codes: [], editingCode: null, view: "orders", filter: "all", search: "",
   selectedId: null, detail: null, returnId: null, returnDetail: null,
   config: null, busy: false, editingSku: null,
 };
@@ -133,12 +141,13 @@ async function refresh() {
   if (state.busy) return;
   state.busy = true;
   try {
-    [state.orders, state.products, state.returns] = await Promise.all(
-      [api("/orders?limit=200"), api("/inventory"), api("/returns?limit=200")]);
+    [state.orders, state.products, state.returns, state.codes] = await Promise.all(
+      [api("/orders?limit=200"), api("/inventory"), api("/returns?limit=200"), api("/promo-codes")]);
     renderTiles();
     renderTable();
     renderInventory();
     renderReturns();
+    renderCodes();
     const [detail, returnDetail] = await Promise.all([
       state.selectedId ? api(`/orders/${encodeURIComponent(state.selectedId)}`) : null,
       state.returnId ? api(`/returns/${encodeURIComponent(state.returnId)}`) : null,
@@ -167,7 +176,7 @@ function renderTiles() {
   $("tileRunning").textContent = o.filter((x) => groupOf(x.status) === "running").length;
   $("tileCompleted").textContent = o.filter((x) => x.status === "COMPLETED").length;
   $("tileFailed").textContent = o.filter((x) => FAILED.has(x.status)).length;
-  const revenue = o.filter((x) => x.status === "COMPLETED").reduce((sum, x) => sum + Number(x.amount || 0), 0);
+  const revenue = o.filter((x) => x.status === "COMPLETED").reduce((sum, x) => sum + Number(toPay(x) || 0), 0);
   $("tileRevenue").textContent = eur.format(revenue);
   $("tileLowStockValue").textContent = state.products.filter((p) => p.status === "LOW" || p.status === "OUT_OF_STOCK" || p.status === "RESTOCKING").length;
   $("tileReturnsValue").textContent = state.returns.filter((r) => !RETURN_FINAL.has(r.status)).length;
@@ -185,6 +194,12 @@ function showView(view) {
   $("viewOrders").hidden = view !== "orders";
   $("viewInventory").hidden = view !== "inventory";
   $("viewReturns").hidden = view !== "returns";
+  $("viewPromotions").hidden = view !== "promotions";
+}
+
+/** What the customer pays: the total after discounts, or the amount if not priced yet. */
+function toPay(order) {
+  return order.total != null ? order.total : order.amount;
 }
 
 // ---------- Inventory ----------
@@ -277,7 +292,9 @@ function renderTable() {
     <tr data-id="${escapeHtml(o.orderId)}" tabindex="0" class="${o.orderId === state.selectedId ? "selected" : ""}">
       <td><span class="order-id">${escapeHtml(o.orderId)}</span></td>
       <td>${escapeHtml(o.customerEmail)}<span class="sub">${escapeHtml(o.customerTier)}</span></td>
-      <td class="num">${eur.format(o.amount)}${o.amountUsd != null ? `<span class="sub">${usd.format(o.amountUsd)}</span>` : ""}</td>
+      <td class="num" title="${o.discount > 0 ? escapeHtml(`Ordered ${eur.format(o.amount)}, discount ${eur.format(o.discount)}`) : ""}">${eur.format(toPay(o))}${o.discount > 0
+        ? `<span class="sub saving">−${eur.format(o.discount)}</span>`
+        : o.amountUsd != null ? `<span class="sub">${usd.format(o.amountUsd)}</span>` : ""}</td>
       <td>${badge(o.status)}</td>
       <td>${escapeHtml(o.source)}</td>
       <td title="${escapeHtml(o.createdAt)}">${escapeHtml(ago(o.createdAt))}</td>
@@ -349,7 +366,10 @@ function renderDetail() {
   const facts = [
     ["Customer", order.customerEmail],
     ["Tier", order.customerTier],
-    ["Amount", eur.format(order.amount) + (order.amountUsd != null ? ` (${usd.format(order.amountUsd)})` : "")],
+    ["Ordered", order.total != null && order.discount > 0 ? eur.format(order.amount) : null],
+    ["Discounts", order.discount > 0 ? `−${eur.format(order.discount)}: ${(order.promotions || []).join(", ")}` : null],
+    ["Promo code", order.promoCode ? `${order.promoCode} (${order.promoCodeStatus === "APPLIED" ? "applied" : order.promoCodeStatus})` : null],
+    [order.total != null ? "Total paid" : "Amount", eur.format(toPay(order)) + (order.amountUsd != null ? ` (${usd.format(order.amountUsd)})` : "")],
     ["Payment", order.transactionId],
     ["Refund", order.refundId],
     ["Tracking", order.trackingNumber],
@@ -582,6 +602,107 @@ function inspectReturn(accepted) {
     .then(() => { $("rNote").value = ""; });
 }
 
+// ---------- Promotions ----------
+
+function renderCodes() {
+  $("codeRows").innerHTML = state.codes.map((c) => `
+    <tr>
+      <td><span class="order-id">${escapeHtml(c.code)}</span></td>
+      <td>${escapeHtml(c.description)}</td>
+      <td class="num">${c.type === "PERCENT" ? `${Number(c.value)}%` : eur.format(c.value)}</td>
+      <td class="num">${Number(c.minOrderAmount) > 0 ? eur.format(c.minOrderAmount) : "–"}</td>
+      <td>${c.validUntil ? escapeHtml(new Date(c.validUntil).toLocaleDateString("en", { dateStyle: "medium", timeZone: "UTC" })) : "–"}</td>
+      <td class="num">${escapeHtml(c.redemptions)}${c.maxRedemptions ? ` / ${escapeHtml(c.maxRedemptions)}` : ""}</td>
+      <td>${badge(c.status, CODE_STATUS)}</td>
+      <td><div class="row-actions"><button type="button" data-code="${escapeHtml(c.code)}">Edit</button></div></td>
+    </tr>`).join("");
+}
+
+function openCodeDialog(code) {
+  const form = $("codeForm");
+  const c = state.codes.find((x) => x.code === code);
+  state.editingCode = c ? c.code : null;
+  $("codeDialogTitle").textContent = c ? `Edit ${c.code}` : "Add promo code";
+  form.code.value = c ? c.code : "";
+  form.code.readOnly = !!c;
+  form.description.value = c ? c.description : "";
+  form.type.value = c ? c.type : "PERCENT";
+  form.value.value = c ? Number(c.value) : 10;
+  form.minOrderAmount.value = c ? Number(c.minOrderAmount) : 0;
+  form.validUntil.value = c && c.validUntil ? c.validUntil.slice(0, 10) : "";
+  form.maxRedemptions.value = c && c.maxRedemptions ? c.maxRedemptions : "";
+  form.active.checked = c ? c.active : true;
+  $("codeErrors").hidden = true;
+  $("codeDialog").showModal();
+  (c ? form.description : form.code).focus();
+}
+
+async function saveCode(event) {
+  event.preventDefault();
+  const form = $("codeForm");
+  const code = form.code.value.trim().toUpperCase();
+  const errors = [];
+  if (!/^[A-Z0-9-]{1,32}$/.test(code)) errors.push("Code: letters, digits and dashes only (max 32)");
+  if (!form.description.value.trim()) errors.push("Description: required");
+  if (errors.length) { showErrors("codeErrors", errors); return; }
+  const body = {
+    description: form.description.value.trim(),
+    type: form.type.value,
+    value: Number(form.value.value),
+    minOrderAmount: form.minOrderAmount.value === "" ? 0 : Number(form.minOrderAmount.value),
+    validUntil: form.validUntil.value ? `${form.validUntil.value}T23:59:59Z` : null,
+    maxRedemptions: form.maxRedemptions.value === "" ? null : Number(form.maxRedemptions.value),
+    active: form.active.checked,
+  };
+  $("saveCode").disabled = true;
+  try {
+    await api(`/promo-codes/${encodeURIComponent(code)}`, { method: "PUT", body });
+    $("codeDialog").close();
+    toast(`${code} saved`);
+    refresh();
+  } catch (e) {
+    const label = { percentInRange: "Value", value: "Value", minOrderAmount: "Minimum order", maxRedemptions: "Maximum uses" };
+    showErrors("codeErrors", e.data && e.data.errors
+      ? Object.entries(e.data.errors).map(([f, m]) => `${label[f] || f}: ${m}`) : [e.message]);
+  } finally {
+    $("saveCode").disabled = false;
+  }
+}
+
+// Live price preview in the order form: evaluates the DMN table in Camunda via POST /promotions/quote
+let quoteTimer = null;
+let quoteSeq = 0;
+
+function scheduleQuote() {
+  clearTimeout(quoteTimer);
+  quoteTimer = setTimeout(updateQuote, 350);
+}
+
+async function updateQuote() {
+  const body = orderBody();
+  const box = $("pricePreview");
+  if (!(body.amount > 0) || body.items.some((i) => !i.sku || !(i.quantity > 0))) { box.hidden = true; return; }
+  const seq = ++quoteSeq;
+  try {
+    const q = await api("/promotions/quote", { method: "POST", body });
+    if (seq !== quoteSeq) return; // an older answer arriving late
+    const rows = [`<span>Subtotal</span><span>${eur.format(q.subtotal)}</span>`];
+    q.applied.forEach((label) => rows.push(`<span class="minus">${escapeHtml(label)}</span><span></span>`));
+    if (q.discount > 0) rows.push(`<span class="minus">Discount</span><span class="minus">−${eur.format(q.discount)}</span>`);
+    rows.push(`<span class="total">Customer pays</span><span class="total">${eur.format(q.total)}</span>`);
+    if (q.promoCode) {
+      const ok = q.promoCodeStatus === "APPLIED";
+      rows.push(`<span class="code-note ${ok ? "ok" : ""}">${escapeHtml(q.promoCode)}: ${escapeHtml(ok ? "applied" : q.promoCodeStatus)}</span>`);
+    }
+    box.innerHTML = rows.join("");
+    box.hidden = false;
+  } catch (e) {
+    if (seq !== quoteSeq) return;
+    box.innerHTML = `<span class="muted">${escapeHtml(e.status === 400 ? "Fix the fields to see the price" : "Price preview not available (is Camunda running?)")}</span>`;
+    box.hidden = false;
+  }
+}
+
 // ---------- New order dialog ----------
 
 function addItemRow(sku = "", quantity = 1) {
@@ -591,7 +712,7 @@ function addItemRow(sku = "", quantity = 1) {
     <input name="sku" list="skuList" placeholder="SKU, e.g. SKU-1" maxlength="64" aria-label="SKU" value="${escapeHtml(sku)}">
     <input name="quantity" type="number" min="1" max="1000" aria-label="Quantity" value="${escapeHtml(quantity)}">
     <button type="button" class="icon" aria-label="Remove item">×</button>`;
-  row.querySelector("button").addEventListener("click", () => { row.remove(); updateRemoveButtons(); });
+  row.querySelector("button").addEventListener("click", () => { row.remove(); updateRemoveButtons(); scheduleQuote(); });
   $("itemRows").appendChild(row);
   updateRemoveButtons();
 }
@@ -609,8 +730,10 @@ function applyPreset(name) {
   form.amount.value = p.amount;
   form.paymentMethod.value = p.paymentMethod || "VISA";
   form.simulateShippingOutage.checked = !!p.outage;
+  form.promoCode.value = p.promoCode || "";
   $("itemRows").innerHTML = "";
   p.items.forEach(([sku, q]) => addItemRow(sku, q));
+  scheduleQuote();
   document.querySelectorAll("#presets .chip").forEach((c) => c.classList.toggle("active", c.dataset.preset === name));
 }
 
@@ -630,8 +753,7 @@ function showFormErrors(messages) {
   showErrors("formErrors", messages);
 }
 
-async function submitOrder(event) {
-  event.preventDefault();
+function orderBody() {
   const form = $("orderForm");
   const items = [...$("itemRows").querySelectorAll(".item-row")].map((r) => ({
     sku: r.querySelector('[name="sku"]').value.trim(),
@@ -645,6 +767,14 @@ async function submitOrder(event) {
     simulateShippingOutage: form.simulateShippingOutage.checked,
     items,
   };
+  const code = form.promoCode.value.trim();
+  if (code) body.promoCode = code;
+  return body;
+}
+
+async function submitOrder(event) {
+  event.preventDefault();
+  const body = orderBody();
   const button = $("submitOrder");
   button.disabled = true;
   try {
@@ -673,6 +803,8 @@ function init() {
   $("cancelDialog").addEventListener("click", () => $("orderDialog").close());
   $("addItem").addEventListener("click", () => addItemRow());
   $("orderForm").addEventListener("submit", submitOrder);
+  $("orderForm").addEventListener("input", scheduleQuote);
+  $("orderForm").addEventListener("change", scheduleQuote);
   document.querySelectorAll("#presets .chip").forEach((c) => c.addEventListener("click", () => applyPreset(c.dataset.preset)));
 
   $("filters").addEventListener("click", (e) => {
@@ -707,6 +839,14 @@ function init() {
   });
 
   $("tileReturns").addEventListener("click", () => showView("returns"));
+  $("addCode").addEventListener("click", () => openCodeDialog(null));
+  $("closeCode").addEventListener("click", () => $("codeDialog").close());
+  $("cancelCode").addEventListener("click", () => $("codeDialog").close());
+  $("codeForm").addEventListener("submit", saveCode);
+  $("codeRows").addEventListener("click", (e) => {
+    const editBtn = e.target.closest("button[data-code]");
+    if (editBtn) openCodeDialog(editBtn.dataset.code);
+  });
   $("returnRows").addEventListener("click", (e) => {
     const row = e.target.closest("tr[data-return]");
     if (row) selectReturn(row.dataset.return);

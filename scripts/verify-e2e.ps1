@@ -277,7 +277,39 @@ if ($ReturnExpirySeconds -gt 0) {
   Write-Host "  SKIP  return expiry (run with -ReturnExpirySeconds and a short APP_RETURN_SHIPPING_DEADLINE)"
 }
 
-Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged"
+Write-Host "`n12. Promotions (DMN with COLLECT hit policy, promo codes, compensation gives the code back)"
+function Post-Json($path, $body) {
+  Invoke-RestMethod -Method Post -Uri "$BaseUrl$path" -Headers $auth -ContentType "application/json" -Body ($body | ConvertTo-Json -Depth 5)
+}
+function Save-Code($code, $type, $value, $max) {
+  $json = @{ description = "E2E $code"; type = $type; value = $value; minOrderAmount = 0; maxRedemptions = $max; active = $true } | ConvertTo-Json
+  Invoke-RestMethod -Method Put -Uri "$BaseUrl/promo-codes/$code" -Headers $auth -ContentType "application/json" -Body $json
+}
+function Get-Code($code) { Invoke-RestMethod -Uri "$BaseUrl/promo-codes/$code" -Headers $auth }
+
+$q = Post-Json "/promotions/quote" @{ customerTier = "VIP"; amount = 600; items = @(@{ sku = "SKU-1"; quantity = 5 }) }
+Check "quote: VIP + 500 EUR + 5 items -> best % (10) + 15 EUR = 75 off ($($q.total))" ([double]$q.discount -eq 75 -and [double]$q.total -eq 525 -and @($q.applied).Count -eq 2)
+$q = Post-Json "/promotions/quote" @{ amount = 60; items = @(@{ sku = "SKU-1"; quantity = 1 }) }
+Check "quote: no deal for a small standard order" ([double]$q.discount -eq 0 -and @($q.applied).Count -eq 0)
+
+$codeHalf = "E2E-HALF-$suffix"; $codeOnce = "E2E-ONCE-$suffix"
+Save-Code $codeHalf "PERCENT" 50 1 | Out-Null
+Save-Code $codeOnce "FIXED" 10 1 | Out-Null
+$promo = New-Order @{ customerEmail = $email; amount = 100; items = $item; promoCode = $codeHalf.ToLower() }
+$o = Wait-Order $promo { param($o) Has-Step $o "ReceiveTask_AwaitDelivery" }
+Check "promo code applied: 100 -> 50 charged" ([double]$o.order.total -eq 50 -and [double]$o.order.discount -eq 50 -and $o.order.promoCodeStatus -eq "APPLIED")
+$c = Get-Code $codeHalf
+Check "code used once and now USED_UP" ($c.redemptions -eq 1 -and $c.status -eq "USED_UP")
+Check "400 when the code is used up" ((Get-StatusCode POST "$BaseUrl/orders" (@{ customerEmail = $email; amount = 100; items = $item; promoCode = $codeHalf } | ConvertTo-Json -Depth 5)) -eq 400)
+Check "400 for an expired code" ((Get-StatusCode POST "$BaseUrl/orders" (@{ customerEmail = $email; amount = 100; items = $item; promoCode = "SUMMER15" } | ConvertTo-Json -Depth 5)) -eq 400)
+Check "404 for an unknown code" ((Get-StatusCode GET "$BaseUrl/promo-codes/NOPE-$suffix") -eq 404)
+
+$failed = New-Order @{ customerEmail = $email; amount = 100; items = @(@{ sku = "OOS-9"; quantity = 1 }); promoCode = $codeOnce }
+$o = Wait-Order $failed { param($o) $o.order.status -eq "CANCELLED_NO_STOCK" }
+$c = Get-Code $codeOnce
+Check "out-of-stock order gave its code back (compensation)" ($o.order.status -eq "CANCELLED_NO_STOCK" -and $c.redemptions -eq 0 -and $c.status -eq "ACTIVE")
+
+Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."
 if ($script:failures -gt 0) { Write-Host "`n$($script:failures) check(s) FAILED" -ForegroundColor Red; exit 1 }
 Write-Host "`nAll checks passed" -ForegroundColor Green

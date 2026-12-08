@@ -183,6 +183,16 @@ td .sub { display: block; color: var(--muted); font-size: 12px; }
 .return-link { display: flex; align-items: center; gap: 10px; width: 100%; border: none; background: none; padding: 7px 10px; border-radius: 8px; text-align: left; font: inherit; color: inherit; }
 .return-link .badge { margin-left: auto; }
 .grid.one { grid-template-columns: 1fr; }
+.deals { padding: 4px 14px 16px; border-top: 1px solid var(--border); }
+.deals .stock-lines { max-width: 560px; }
+.deals h3 .muted { text-transform: none; letter-spacing: 0; font-weight: 400; }
+.promotions tbody tr { cursor: default; }
+.price-preview { margin-top: 14px; border: 1px solid var(--border); border-radius: 8px; padding: 10px 14px; font-size: 13px; display: grid; grid-template-columns: 1fr auto; gap: 4px 16px; }
+.price-preview .total { font-weight: 650; border-top: 1px solid var(--border); padding-top: 6px; }
+.price-preview .minus { color: var(--ok); }
+.price-preview .code-note { grid-column: 1 / -1; color: var(--warn); }
+.price-preview .code-note.ok { color: var(--ok); }
+td .sub.saving { color: var(--ok); }
 
 /* Status badges */
 .badge { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 600; white-space: nowrap; background: var(--neutral-bg); color: var(--muted); }

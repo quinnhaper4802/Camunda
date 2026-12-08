@@ -35,7 +35,7 @@ public class ReturnProcessService {
     variables.put("returnId", ret.getReturnId());
     variables.put("orderId", ret.getOrderId());
     variables.put("customerEmail", order.getCustomerEmail());
-    variables.put("amount", order.getAmount());
+    variables.put("amount", order.getAmountToPay());
     variables.put("reason", ret.getReason());
     variables.put("customerComment", ret.getCustomerComment() == null ? "" : ret.getCustomerComment());
     // ISO-8601 duration (e.g. PT336H), read by the "Item not sent back in time" timer

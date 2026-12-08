@@ -4,8 +4,12 @@ import com.example.orders.order.OrderEntity;
 import com.example.orders.order.OrderStatus;
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.List;
 
-/** JSON shape of an order in API responses. */
+/**
+ * JSON shape of an order in API responses. {@code amount} is what was ordered; {@code total} is
+ * what the customer pays after promotions (null until the order is priced).
+ */
 public record OrderView(
     String orderId,
     OrderStatus status,
@@ -14,6 +18,11 @@ public record OrderView(
     String customerTier,
     BigDecimal amount,
     BigDecimal amountUsd,
+    BigDecimal discount,
+    BigDecimal total,
+    String promoCode,
+    String promoCodeStatus,
+    List<String> promotions,
     String transactionId,
     String refundId,
     String trackingNumber,
@@ -26,6 +35,9 @@ public record OrderView(
   static OrderView of(OrderEntity order) {
     return new OrderView(order.getOrderId(), order.getStatus(), order.getSource(),
         order.getCustomerEmail(), order.getCustomerTier(), order.getAmount(), order.getAmountUsd(),
+        order.getDiscount(), order.getTotal(), order.getPromoCode(), order.getPromoCodeStatus(),
+        order.getPromotions() == null || order.getPromotions().isBlank() ? List.of()
+            : List.of(order.getPromotions().split("\n")),
         order.getTransactionId(), order.getRefundId(), order.getTrackingNumber(),
         order.getLastNotification(), order.getProcessInstanceKey(), order.getCreatedAt(),
         order.getUpdatedAt(), order.getCompletedAt());

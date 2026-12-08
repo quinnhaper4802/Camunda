@@ -38,6 +38,25 @@ public class OrderEntity {
   @Column(precision = 14, scale = 2)
   private BigDecimal amountUsd;
 
+  /** Pricing ("Price order" step): discount from promotions and what the customer pays. */
+  @Column(precision = 14, scale = 2)
+  private BigDecimal discount;
+
+  /** Null until the order is priced; then amount - discount. */
+  @Column(precision = 14, scale = 2)
+  private BigDecimal total;
+
+  /** The promo code the customer entered, and whether it applied ("APPLIED" or why not). */
+  @Column(length = 32)
+  private String promoCode;
+
+  @Column(length = 200)
+  private String promoCodeStatus;
+
+  /** Labels of the promotions that applied, one per line. */
+  @Column(length = 1000)
+  private String promotions;
+
   @Enumerated(EnumType.STRING)
   @Column(nullable = false, length = 32)
   private OrderStatus status;
@@ -90,6 +109,13 @@ public class OrderEntity {
   public String getCustomerTier() { return customerTier; }
   public BigDecimal getAmount() { return amount; }
   public BigDecimal getAmountUsd() { return amountUsd; }
+  public BigDecimal getDiscount() { return discount; }
+  public BigDecimal getTotal() { return total; }
+  public String getPromoCode() { return promoCode; }
+  public String getPromoCodeStatus() { return promoCodeStatus; }
+  public String getPromotions() { return promotions; }
+  /** What the customer pays: the total after discounts, or the amount if not priced yet. */
+  public BigDecimal getAmountToPay() { return total != null ? total : amount; }
   public OrderStatus getStatus() { return status; }
   public String getTransactionId() { return transactionId; }
   public String getRefundId() { return refundId; }
@@ -107,4 +133,13 @@ public class OrderEntity {
   void setTrackingNumber(String trackingNumber) { this.trackingNumber = trackingNumber; }
   void setLastNotification(String lastNotification) { this.lastNotification = lastNotification; }
   void setCompletedAt(Instant completedAt) { this.completedAt = completedAt; }
+
+  void setPricing(BigDecimal discount, BigDecimal total, String promoCode, String promoCodeStatus,
+      String promotions) {
+    this.discount = discount;
+    this.total = total;
+    this.promoCode = promoCode;
+    this.promoCodeStatus = promoCodeStatus;
+    this.promotions = promotions;
+  }
 }

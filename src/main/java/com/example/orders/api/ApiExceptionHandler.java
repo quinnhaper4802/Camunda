@@ -4,6 +4,8 @@ import com.example.orders.inventory.NotReorderableException;
 import com.example.orders.inventory.ProductNotFoundException;
 import com.example.orders.order.OrderConflictException;
 import com.example.orders.order.OrderNotFoundException;
+import com.example.orders.promotions.InvalidPromoCodeException;
+import com.example.orders.promotions.PromoCodeNotFoundException;
 import com.example.orders.returns.ReturnConflictException;
 import com.example.orders.returns.ReturnNotFoundException;
 import io.camunda.client.api.command.ClientException;
@@ -48,6 +50,19 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
   @ExceptionHandler(OrderConflictException.class)
   ProblemDetail conflict(OrderConflictException e) {
     return problem(HttpStatus.CONFLICT, "Order state conflict", e.getMessage());
+  }
+
+  @ExceptionHandler(PromoCodeNotFoundException.class)
+  ProblemDetail promoCodeNotFound(PromoCodeNotFoundException e) {
+    return problem(HttpStatus.NOT_FOUND, "Promo code not found", e.getMessage());
+  }
+
+  /** Same shape as a field validation error, so forms can show it next to the code field. */
+  @ExceptionHandler(InvalidPromoCodeException.class)
+  ProblemDetail invalidPromoCode(InvalidPromoCodeException e) {
+    ProblemDetail body = problem(HttpStatus.BAD_REQUEST, "Invalid request", "Some fields are invalid.");
+    body.setProperty("errors", Map.of("promoCode", e.getMessage()));
+    return body;
   }
 
   @ExceptionHandler(ReturnNotFoundException.class)

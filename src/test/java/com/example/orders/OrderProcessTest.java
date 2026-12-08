@@ -12,6 +12,7 @@ import com.example.orders.order.OrderService;
 import com.example.orders.order.OrderStatus;
 import com.example.orders.process.OrderProcessService;
 import com.example.orders.process.ReturnProcessService;
+import com.example.orders.promotions.PromotionService;
 import com.example.orders.returns.ReturnEntity;
 import com.example.orders.returns.ReturnService;
 import com.example.orders.returns.ReturnStatus;
@@ -19,6 +20,7 @@ import io.camunda.client.CamundaClient;
 import io.camunda.client.api.response.ProcessInstanceEvent;
 import io.camunda.process.test.api.CamundaProcessTestContext;
 import io.camunda.process.test.api.CamundaSpringProcessTest;
+import java.math.BigDecimal;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -57,6 +59,7 @@ class OrderProcessTest {
   @Autowired private RestockTrigger restockTrigger;
   @Autowired private ReturnService returns;
   @Autowired private ReturnProcessService returnProcess;
+  @Autowired private PromotionService promotions;
 
   static boolean dockerAvailable() {
     try {
@@ -302,6 +305,49 @@ class OrderProcessTest {
         .hasCompletedElements("Boundary_NotReorderable", "End_NotReordered");
   }
 
+  // ---------- Promotions ----------
+
+  @Test
+  void promoCodeLowersWhatTheCustomerPays() {
+    inventory.save("T-PROMO1", "Test product", 10, 0, 0);
+    promotions.save("T-HALF", "Half price", "PERCENT", BigDecimal.valueOf(50), BigDecimal.ZERO, null, 5, true);
+
+    ProcessInstanceEvent instance = startOrderWithCode("ORD-40", 100.0, "STANDARD", "VISA", "T-HALF", "T-PROMO1");
+
+    assertThat(instance)
+        .hasCompletedElements("Task_FindPromotions", "Task_PriceOrder", "Task_ChargeCard")
+        .hasActiveElements("CallActivity_ShipAndDeliver")
+        .hasVariableNames("autoPromotions", "pricing", "total", "discount");
+    Assertions.assertThat(orders.get("ORD-40").getAmountToPay()).isEqualByComparingTo("50.00");
+    Assertions.assertThat(promotions.code("T-HALF").redemptions()).isEqualTo(1);
+  }
+
+  @Test
+  void vipBundleGetsBothAutomaticPromotions() {
+    inventory.save("T-PROMO2", "Test product", 20, 0, 0);
+    Map<String, Object> variables = orderVariables("ORD-41", 200.0, "VIP", "VISA", null, List.of());
+    variables.put("items", List.of(new OrderItem("T-PROMO2", 5)));
+    ProcessInstanceEvent instance = client.newCreateInstanceCommand()
+        .bpmnProcessId("order-process").latestVersion().variables(variables).send().join();
+
+    assertThat(instance).hasCompletedElements("Task_PriceOrder");
+    // DMN (COLLECT): VIP 10% + 5 or more items 15 EUR = 20 + 15
+    Assertions.assertThat(orders.get("ORD-41").getDiscount()).isEqualByComparingTo("35.00");
+    Assertions.assertThat(orders.get("ORD-41").getAmountToPay()).isEqualByComparingTo("165.00");
+  }
+
+  @Test
+  void failedOrderGivesThePromoCodeBack() {
+    promotions.save("T-ONCE", "Once", "FIXED", BigDecimal.valueOf(5), BigDecimal.ZERO, null, 1, true);
+
+    ProcessInstanceEvent instance = startOrderWithCode("ORD-42", 50.0, "STANDARD", "VISA", "T-ONCE", "OOS-42");
+
+    assertThat(instance)
+        .isCompleted()
+        .hasCompletedElements("Task_PriceOrder", "Event_ReleaseNoStock", "Task_ReleasePromoCode", "End_OutOfStock");
+    Assertions.assertThat(promotions.code("T-ONCE").redemptions()).isZero();
+  }
+
   // ---------- Returns ----------
 
   @Test
@@ -392,22 +438,33 @@ class OrderProcessTest {
 
   private ProcessInstanceEvent startOrder(
       String orderId, double amount, String tier, String paymentMethod, String... skus) {
+    return startOrderWithCode(orderId, amount, tier, paymentMethod, null, skus);
+  }
+
+  private ProcessInstanceEvent startOrderWithCode(
+      String orderId, double amount, String tier, String paymentMethod, String promoCode, String... skus) {
+    return client.newCreateInstanceCommand()
+        .bpmnProcessId("order-process")
+        .latestVersion()
+        .variables(orderVariables(orderId, amount, tier, paymentMethod, promoCode,
+            Arrays.stream(skus).map(sku -> new OrderItem(sku, 1)).toList()))
+        .send()
+        .join();
+  }
+
+  private Map<String, Object> orderVariables(String orderId, double amount, String tier,
+      String paymentMethod, String promoCode, List<OrderItem> items) {
     Map<String, Object> variables = new HashMap<>();
     variables.put("orderId", orderId);
     variables.put("orderSource", "test");
     variables.put("customerEmail", "customer@example.com");
     variables.put("customerTier", tier);
     variables.put("amount", amount);
-    variables.put("items", Arrays.stream(skus).map(sku -> new OrderItem(sku, 1)).toList());
+    variables.put("items", items);
     variables.put("paymentMethod", paymentMethod);
     variables.put("simulateShippingOutage", false);
-
-    return client.newCreateInstanceCommand()
-        .bpmnProcessId("order-process")
-        .latestVersion()
-        .variables(variables)
-        .send()
-        .join();
+    variables.put("promoCode", promoCode);
+    return variables;
   }
 
   private void confirmDelivery(String orderId) {

@@ -27,6 +27,7 @@ import com.example.orders.order.OrderService;
 import com.example.orders.order.OrderStatus;
 import com.example.orders.process.OrderProcessService;
 import com.example.orders.process.ProcessStatus;
+import com.example.orders.promotions.PromotionService;
 import com.example.orders.returns.ReturnService;
 import io.camunda.client.api.command.ClientException;
 import java.math.BigDecimal;
@@ -56,6 +57,7 @@ class OrderApiTest {
   @MockitoBean private OrderProcessService process;
   @MockitoBean private InventoryService inventory;
   @MockitoBean private ReturnService returns;
+  @MockitoBean private PromotionService promotions;
 
   @Test
   void requestsWithoutCredentialsAreRejected() throws Exception {
@@ -100,6 +102,22 @@ class OrderApiTest {
         .andExpect(jsonPath("$.errors.amount").exists())
         .andExpect(jsonPath("$.errors.customerTier").exists())
         .andExpect(jsonPath("$.errors.items").exists());
+    verify(process, never()).start(any(), any());
+  }
+
+  @Test
+  void unusablePromoCodeReturns400AndStartsNothing() throws Exception {
+    when(promotions.check(eq("SUMMER15"), any())).thenReturn(
+        new PromotionService.CodeCheck("SUMMER15", false, "This promo code expired on 31 Aug 2026", null));
+    String order = """
+        {"customerEmail": "ana@example.com", "amount": 250.0, "promoCode": "SUMMER15",
+         "items": [{"sku": "SKU-1", "quantity": 2}]}
+        """;
+
+    mvc.perform(post("/orders").with(auth()).contentType(MediaType.APPLICATION_JSON).content(order))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.errors.promoCode").value("This promo code expired on 31 Aug 2026"));
+    verify(orders, never()).register(any(), any(), any(), any(), any(), any());
     verify(process, never()).start(any(), any());
   }
 

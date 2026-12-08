@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="https://www.omg.org/spec/DMN/20191111/MODEL/"
+             xmlns:dmndi="https://www.omg.org/spec/DMN/20191111/DMNDI/"
+             xmlns:dc="http://www.omg.org/spec/DMN/20180521/DC/"
+             xmlns:modeler="http://camunda.org/schema/modeler/1.0"
+             id="Definitions_OrderPromotions"
+             name="Order promotions"
+             namespace="http://camunda.org/schema/1.0/dmn"
+             exporter="Camunda Modeler"
+             exporterVersion="5.40.0"
+             modeler:executionPlatform="Camunda Cloud"
+             modeler:executionPlatformVersion="8.8.0">
+
+  <decision id="order-promotions" name="Which automatic promotions apply?">
+    <!--
+      COLLECT: every matching rule adds one promotion to the result list
+      (unlike FIRST in order-approval.dmn, where only one rule wins).
+      The result is a list of {promotionId, type, value, label}. The "Price order" step then
+      combines it with the customer's promo code: the best percentage applies (percentages
+      don't stack), fixed amounts add up, and the discount never exceeds the order amount.
+      To add a deal, add a rule here and redeploy: no code change needed.
+    -->
+    <decisionTable id="DecisionTable_OrderPromotions" hitPolicy="COLLECT">
+      <input id="Input_Tier" label="Customer tier">
+        <inputExpression id="InputExpression_Tier" typeRef="string">
+          <text>customerTier</text>
+        </inputExpression>
+      </input>
+      <input id="Input_Amount" label="Order amount (EUR)">
+        <inputExpression id="InputExpression_Amount" typeRef="number">
+          <text>amount</text>
+        </inputExpression>
+      </input>
+      <input id="Input_Units" label="Units ordered">
+        <!-- FEEL in the input expression: total quantity over all order lines -->
+        <inputExpression id="InputExpression_Units" typeRef="number">
+          <text>sum(items.quantity)</text>
+        </inputExpression>
+      </input>
+      <output id="Output_PromotionId" label="Promotion" name="promotionId" typeRef="string" />
+      <output id="Output_Type" label="Type" name="type" typeRef="string" />
+      <output id="Output_Value" label="Value" name="value" typeRef="number" />
+      <output id="Output_Label" label="Shown to the customer" name="label" typeRef="string" />
+
+      <rule id="Rule_Vip">
+        <description>VIP customers always get 10% off</description>
+        <inputEntry id="UnaryTests_Vip_Tier"><text>"VIP"</text></inputEntry>
+        <inputEntry id="UnaryTests_Vip_Amount"><text>-</text></inputEntry>
+        <inputEntry id="UnaryTests_Vip_Units"><text>-</text></inputEntry>
+        <outputEntry id="LiteralExpression_Vip_Id"><text>"VIP10"</text></outputEntry>
+        <outputEntry id="LiteralExpression_Vip_Type"><text>"PERCENT"</text></outputEntry>
+        <outputEntry id="LiteralExpression_Vip_Value"><text>10</text></outputEntry>
+        <outputEntry id="LiteralExpression_Vip_Label"><text>"VIP: 10% off"</text></outputEntry>
+      </rule>
+      <rule id="Rule_BigOrder">
+        <description>Large orders get 5% off</description>
+        <inputEntry id="UnaryTests_Big_Tier"><text>-</text></inputEntry>
+        <inputEntry id="UnaryTests_Big_Amount"><text>&gt;= 500</text></inputEntry>
+        <inputEntry id="UnaryTests_Big_Units"><text>-</text></inputEntry>
+        <outputEntry id="LiteralExpression_Big_Id"><text>"BIG5"</text></outputEntry>
+        <outputEntry id="LiteralExpression_Big_Type"><text>"PERCENT"</text></outputEntry>
+        <outputEntry id="LiteralExpression_Big_Value"><text>5</text></outputEntry>
+        <outputEntry id="LiteralExpression_Big_Label"><text>"Orders from 500 EUR: 5% off"</text></outputEntry>
+      </rule>
+      <rule id="Rule_Bundle">
+        <description>Five or more units: 15 EUR off</description>
+        <inputEntry id="UnaryTests_Bundle_Tier"><text>-</text></inputEntry>
+        <inputEntry id="UnaryTests_Bundle_Amount"><text>-</text></inputEntry>
+        <inputEntry id="UnaryTests_Bundle_Units"><text>&gt;= 5</text></inputEntry>
+        <outputEntry id="LiteralExpression_Bundle_Id"><text>"BUNDLE15"</text></outputEntry>
+        <outputEntry id="LiteralExpression_Bundle_Type"><text>"FIXED"</text></outputEntry>
+        <outputEntry id="LiteralExpression_Bundle_Value"><text>15</text></outputEntry>
+        <outputEntry id="LiteralExpression_Bundle_Label"><text>"5 or more items: 15 EUR off"</text></outputEntry>
+      </rule>
+    </decisionTable>
+  </decision>
+
+  <dmndi:DMNDI>
+    <dmndi:DMNDiagram id="DMNDiagram_OrderPromotions">
+      <dmndi:DMNShape id="DMNShape_OrderPromotions" dmnElementRef="order-promotions">
+        <dc:Bounds height="80" width="180" x="160" y="100" />
+      </dmndi:DMNShape>
+    </dmndi:DMNDiagram>
+  </dmndi:DMNDI>
+</definitions>

@@ -147,7 +147,7 @@ public class ReturnService {
     if (r.getRefundId() == null) {
       // In a real app: call the payment provider's refund API with returnId as idempotency key
       r.setRefundId("RF-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase());
-      r.setRefundAmount(orders.get(r.getOrderId()).getAmount());
+      r.setRefundAmount(orders.get(r.getOrderId()).getAmountToPay()); // what the customer paid
       LOG.info("[returns] {} refunded {} EUR, refund={}", returnId, r.getRefundAmount(), r.getRefundId());
     }
     return new Refund(r.getRefundId(), r.getRefundAmount());

@@ -21,6 +21,7 @@
       <button type="button" class="view-tab active" data-view="orders" role="tab" aria-selected="true">Orders</button>
       <button type="button" class="view-tab" data-view="inventory" role="tab" aria-selected="false">Inventory</button>
       <button type="button" class="view-tab" data-view="returns" role="tab" aria-selected="false">Returns</button>
+      <button type="button" class="view-tab" data-view="promotions" role="tab" aria-selected="false">Promotions</button>
     </div>
     <nav class="toplinks">
       <span class="live" id="live" title="Refreshes every 3 seconds"><span class="dot"></span><span id="liveText">Connecting…</span></span>
@@ -36,7 +37,7 @@
       <div class="tile"><span class="tile-label">In progress</span><span class="tile-value" id="tileRunning">–</span></div>
       <div class="tile"><span class="tile-label">Completed</span><span class="tile-value ok" id="tileCompleted">–</span></div>
       <div class="tile"><span class="tile-label">Not completed</span><span class="tile-value bad" id="tileFailed">–</span></div>
-      <div class="tile"><span class="tile-label">Revenue (completed)</span><span class="tile-value" id="tileRevenue">–</span></div>
+      <div class="tile" title="What customers paid, after discounts"><span class="tile-label">Revenue (completed)</span><span class="tile-value" id="tileRevenue">–</span></div>
       <button type="button" class="tile tile-button" id="tileLowStock" title="Show inventory"><span class="tile-label">Low or out of stock</span><span class="tile-value warn" id="tileLowStockValue">–</span></button>
       <button type="button" class="tile tile-button" id="tileReturns" title="Show returns"><span class="tile-label">Open returns</span><span class="tile-value" id="tileReturnsValue">–</span></button>
     </section>
@@ -221,6 +222,33 @@
       </aside>
     </div>
 
+    <section class="panel promotions" id="viewPromotions" aria-label="Promotions" hidden>
+      <div class="panel-head">
+        <div>
+          <h2 class="panel-title">Promo codes</h2>
+          <p class="muted small">Customers enter one code with an order. The code is checked when the order is placed and used up when the order is priced; if the order fails or is cancelled, the use is given back.</p>
+        </div>
+        <button type="button" id="addCode">Add code</button>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Code</th><th>Description</th><th class="num">Discount</th><th class="num">Min. order</th><th>Valid until</th><th class="num">Uses</th><th>Status</th><th></th></tr>
+          </thead>
+          <tbody id="codeRows"></tbody>
+        </table>
+      </div>
+      <div class="deals">
+        <h3>Automatic deals <span class="muted">(DMN table order-promotions, hit policy COLLECT)</span></h3>
+        <ul class="stock-lines">
+          <li><span class="order-id">VIP10</span><span class="why">VIP customers</span><span class="badge info">10% off</span></li>
+          <li><span class="order-id">BIG5</span><span class="why">Orders from 500 EUR</span><span class="badge info">5% off</span></li>
+          <li><span class="order-id">BUNDLE15</span><span class="why">5 or more items</span><span class="badge info">15 EUR off</span></li>
+        </ul>
+        <p class="note">How discounts combine: the single best percentage applies (percentages don't stack, so a code only counts if it beats the automatic one), fixed amounts add up, and the discount never exceeds the order amount. Change the deals in the DMN table and redeploy; no code change needed.</p>
+      </div>
+    </section>
+
     <p class="hint">Orders can also start from the webhook: <code id="webhookUrl"></code></p>
   </main>
 
@@ -240,6 +268,8 @@
         <button type="button" class="chip" data-preset="vip">VIP</button>
         <button type="button" class="chip" data-preset="declined">Card declined</button>
         <button type="button" class="chip" data-preset="outage">Shipping outage</button>
+        <button type="button" class="chip" data-preset="promo">Promo code</button>
+        <button type="button" class="chip" data-preset="bundle">Bundle deal</button>
       </div>
 
       <div class="grid">
@@ -262,6 +292,9 @@
             <option value="DECLINED-CARD">Card that gets declined</option>
           </select>
         </label>
+        <label>Promo code (optional)
+          <input name="promoCode" maxlength="32" placeholder="e.g. WELCOME10" autocomplete="off" spellcheck="false">
+        </label>
       </div>
 
       <p class="label">Items <span class="muted">(SKUs starting with OOS- are out of stock)</span></p>
@@ -272,6 +305,8 @@
         <input type="checkbox" name="simulateShippingOutage">
         Simulate a shipping outage (creates an incident in Operate)
       </label>
+
+      <div class="price-preview" id="pricePreview" aria-live="polite" hidden></div>
 
       <p class="note">Orders over 1,000 EUR from standard customers get an AI risk review, then wait for approval.</p>
 
@@ -342,6 +377,50 @@
       <div class="dialog-actions">
         <button type="button" id="cancelReturn">Cancel</button>
         <button type="submit" class="primary" id="submitReturn">Request return</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="codeDialog" aria-labelledby="codeDialogTitle">
+    <form id="codeForm" novalidate>
+      <div class="dialog-head">
+        <h2 id="codeDialogTitle">Promo code</h2>
+        <button type="button" class="icon" id="closeCode" aria-label="Close">×</button>
+      </div>
+      <div class="grid">
+        <label>Code
+          <input name="code" required maxlength="32" pattern="[A-Za-z0-9-]+" placeholder="e.g. SPRING10" autocomplete="off" spellcheck="false">
+        </label>
+        <label>Description (shown to customers)
+          <input name="description" required maxlength="120">
+        </label>
+        <label>Discount type
+          <select name="type">
+            <option value="PERCENT">Percentage</option>
+            <option value="FIXED">Fixed amount (EUR)</option>
+          </select>
+        </label>
+        <label>Value
+          <input type="number" name="value" min="0.01" max="1000000" step="0.01" required>
+        </label>
+        <label>Minimum order (EUR)
+          <input type="number" name="minOrderAmount" min="0" max="1000000" step="0.01">
+        </label>
+        <label>Valid until (optional)
+          <input type="date" name="validUntil">
+        </label>
+        <label>Maximum uses (optional)
+          <input type="number" name="maxRedemptions" min="1" max="1000000" step="1">
+        </label>
+      </div>
+      <label class="check">
+        <input type="checkbox" name="active" checked>
+        Active (customers can use it)
+      </label>
+      <ul class="form-errors" id="codeErrors" hidden></ul>
+      <div class="dialog-actions">
+        <button type="button" id="cancelCode">Cancel</button>
+        <button type="submit" class="primary" id="saveCode">Save</button>
       </div>
     </form>
   </dialog>

@@ -58,6 +58,8 @@ public class OrderProcessService {
     variables.put("paymentMethod", request.paymentMethod() == null ? "VISA" : request.paymentMethod());
     variables.put("simulateShippingOutage", request.simulateShippingOutage());
     variables.put("aiModel", properties.ai().model());
+    variables.put("promoCode", request.promoCode() == null || request.promoCode().isBlank()
+        ? null : request.promoCode().trim().toUpperCase(java.util.Locale.ROOT));
 
     return camunda.newCreateInstanceCommand()
         .bpmnProcessId(PROCESS_ID)

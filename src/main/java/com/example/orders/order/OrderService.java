@@ -88,6 +88,19 @@ public class OrderService {
     update(orderId, order -> order.setRefundId(refundId));
   }
 
+  /**
+   * Stores the result of the "Price order" step. Only the first call counts: the order must be
+   * locked by the caller (getForUpdate) and a retried job must not price it again.
+   */
+  @Transactional
+  public void recordPricing(String orderId, BigDecimal discount, BigDecimal total, String promoCode,
+      String promoCodeStatus, String promotions) {
+    OrderEntity order = getForUpdate(orderId);
+    if (order.getTotal() == null) {
+      order.setPricing(discount, total, promoCode, promoCodeStatus, promotions);
+    }
+  }
+
   @Transactional
   public void recordShipment(String orderId, String trackingNumber) {
     update(orderId, order -> {

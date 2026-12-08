@@ -8,6 +8,8 @@ import com.example.orders.order.OrderEntity;
 import com.example.orders.order.OrderService;
 import com.example.orders.process.OrderProcessService;
 import com.example.orders.process.ProcessStatus;
+import com.example.orders.promotions.InvalidPromoCodeException;
+import com.example.orders.promotions.PromotionService;
 import com.example.orders.returns.ReturnService;
 import com.example.orders.returns.ReturnView;
 import jakarta.validation.Valid;
@@ -49,19 +51,27 @@ public class OrderController {
   private final OrderProcessService process;
   private final InventoryService inventory;
   private final ReturnService returns;
+  private final PromotionService promotions;
 
   public OrderController(OrderService orders, OrderProcessService process, InventoryService inventory,
-      ReturnService returns) {
+      ReturnService returns, PromotionService promotions) {
     this.orders = orders;
     this.process = process;
     this.inventory = inventory;
     this.returns = returns;
+    this.promotions = promotions;
   }
 
   @PostMapping
   public ResponseEntity<OrderView> placeOrder(@Valid @RequestBody OrderRequest request) {
     String orderId = "ORD-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase();
     String tier = request.customerTier() == null ? "STANDARD" : request.customerTier();
+
+    // Tell the customer now if the code can't be used (the process checks it again when pricing)
+    var code = promotions.check(request.promoCode(), java.math.BigDecimal.valueOf(request.amount()));
+    if (code != null && !code.valid()) {
+      throw new InvalidPromoCodeException(code.reason());
+    }
 
     // Save first, so GET /orders/{id} works immediately; the process then fills in the rest
     orders.register(orderId, null, "api", request.customerEmail(), tier, request.amount());

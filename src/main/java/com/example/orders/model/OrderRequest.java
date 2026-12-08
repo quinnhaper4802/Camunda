@@ -21,6 +21,9 @@ import java.util.List;
  *   <li>paymentMethod "DECLINED-CARD": the payment worker throws the CARD_DECLINED BPMN error</li>
  *   <li>simulateShippingOutage true: the shipping worker fails until retries run out (incident)</li>
  * </ul>
+ *
+ * <p>promoCode (optional): checked when the order is placed (400 if it can't be used) and applied
+ * by the "Price order" step together with the automatic promotions.
  */
 public record OrderRequest(
     @NotBlank @Email @Size(max = 200) String customerEmail,
@@ -28,4 +31,12 @@ public record OrderRequest(
     @Positive @DecimalMax("1000000") double amount,
     @NotEmpty @Size(max = 50) List<@Valid OrderItem> items,
     @Size(max = 40) String paymentMethod,
-    boolean simulateShippingOutage) {}
+    boolean simulateShippingOutage,
+    @Pattern(regexp = "[A-Za-z0-9-]{1,32}", message = "letters, digits and dashes only (max 32)") String promoCode) {
+
+  /** Without a promo code (keeps older callers and tests short). */
+  public OrderRequest(String customerEmail, String customerTier, double amount, List<OrderItem> items,
+      String paymentMethod, boolean simulateShippingOutage) {
+    this(customerEmail, customerTier, amount, items, paymentMethod, simulateShippingOutage, null);
+  }
+}
