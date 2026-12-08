@@ -1,0 +1,186 @@
+package com.example.orders.inventory;
+
+import com.example.orders.inventory.StockReservationEntity.Status;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+/**
+ * Stock levels and reservations. Every method is idempotent, because Camunda delivers each job
+ * at least once: a retried job gets the same answer and never moves stock twice.
+ */
+@Service
+public class InventoryService {
+
+  private static final Logger LOG = LoggerFactory.getLogger(InventoryService.class);
+
+  private final ProductRepository products;
+  private final StockReservationRepository reservations;
+
+  public InventoryService(ProductRepository products, StockReservationRepository reservations) {
+    this.products = products;
+    this.reservations = reservations;
+  }
+
+  /** Result of reserving one order line. {@code restockNeeded}: start a restock for the SKU now. */
+  public record ReservationResult(String sku, int quantity, boolean reserved, String reason, boolean restockNeeded) {}
+
+  /** A product as shown in the API and dashboard. */
+  public record ProductView(String sku, String name, int stock, int reserved, int reorderLevel,
+      int reorderQuantity, boolean restockRequested, String status) {}
+
+  /** One order line's reservation as shown in the API and dashboard. */
+  public record ReservationView(int lineNo, String sku, int quantity, Status status, String reason) {}
+
+  /** What the restock process should order. */
+  public record PurchaseOrder(String sku, String name, int quantity) {}
+
+  /** Takes stock for one order line if there is enough. */
+  @Transactional
+  public ReservationResult reserve(String orderId, int lineNo, String sku, int quantity) {
+    var existing = reservations.findByOrderIdAndLineNo(orderId, lineNo);
+    if (existing.isPresent()) { // retried job: same answer, no second stock movement
+      StockReservationEntity r = existing.get();
+      return new ReservationResult(r.getSku(), r.getQuantity(), r.getStatus() != Status.UNAVAILABLE,
+          r.getReason(), false);
+    }
+
+    ProductEntity product = products.findForUpdate(sku).orElse(null);
+    if (product == null || product.getStock() < quantity) {
+      String reason = product == null ? "Unknown product"
+          : product.getStock() == 0 ? "Out of stock" : "Only " + product.getStock() + " in stock";
+      reservations.save(new StockReservationEntity(orderId, lineNo, sku, quantity, Status.UNAVAILABLE, reason));
+      return new ReservationResult(sku, quantity, false, reason, false);
+    }
+
+    product.setStock(product.getStock() - quantity);
+    reservations.save(new StockReservationEntity(orderId, lineNo, sku, quantity, Status.RESERVED, null));
+
+    boolean restockNeeded = !product.isDiscontinued()
+        && product.getStock() <= product.getReorderLevel()
+        && !product.isRestockRequested();
+    if (restockNeeded) {
+      product.setRestockRequested(true); // only the first order that hits the level triggers it
+    }
+    return new ReservationResult(sku, quantity, true, null, restockNeeded);
+  }
+
+  /** Puts all still-reserved stock of an order back on the shelf. Returns how many lines were released. */
+  @Transactional
+  public int release(String orderId) {
+    List<StockReservationEntity> held = reservations.findByOrderIdAndStatus(orderId, Status.RESERVED);
+    for (StockReservationEntity r : held) {
+      products.findForUpdate(r.getSku()).ifPresent(p -> p.setStock(p.getStock() + r.getQuantity()));
+      r.setStatus(Status.RELEASED);
+    }
+    return held.size();
+  }
+
+  /** The order shipped: its reserved stock has left the warehouse for good. */
+  @Transactional
+  public int commit(String orderId) {
+    List<StockReservationEntity> held = reservations.findByOrderIdAndStatus(orderId, Status.RESERVED);
+    held.forEach(r -> r.setStatus(Status.COMMITTED));
+    return held.size();
+  }
+
+  /** Called by the restock process: what to order. Throws if the product can't be reordered. */
+  @Transactional
+  public PurchaseOrder purchaseOrderFor(String sku) {
+    ProductEntity product = products.findForUpdate(sku).orElseThrow(() -> new ProductNotFoundException(sku));
+    if (product.isDiscontinued()) {
+      product.setRestockRequested(false);
+      throw new NotReorderableException(sku);
+    }
+    product.setRestockRequested(true);
+    return new PurchaseOrder(sku, product.getName(), product.getReorderQuantity());
+  }
+
+  /** The supplier delivered. Booking the same purchase order twice has no effect. */
+  @Transactional
+  public int addStock(String sku, int quantity, String purchaseOrderId) {
+    ProductEntity product = products.findForUpdate(sku).orElseThrow(() -> new ProductNotFoundException(sku));
+    if (purchaseOrderId != null && purchaseOrderId.equals(product.getLastPurchaseOrderId())) {
+      return product.getStock();
+    }
+    product.setStock(product.getStock() + quantity);
+    product.setLastPurchaseOrderId(purchaseOrderId);
+    product.setRestockRequested(false);
+    return product.getStock();
+  }
+
+  /** Marks a manual restock (dashboard / API). Throws if unknown or discontinued. */
+  @Transactional
+  public void requestRestock(String sku) {
+    ProductEntity product = products.findForUpdate(sku).orElseThrow(() -> new ProductNotFoundException(sku));
+    if (product.isDiscontinued()) {
+      throw new NotReorderableException(sku);
+    }
+    product.setRestockRequested(true);
+  }
+
+  /** Publishing the LowStock message failed: allow the next order to trigger the restock again. */
+  @Transactional
+  public void clearRestockRequest(String sku) {
+    products.findById(sku).ifPresent(p -> p.setRestockRequested(false));
+  }
+
+  /** Creates or updates a product (stock correction, new product, reorder settings). */
+  @Transactional
+  public ProductView save(String sku, String name, int stock, int reorderLevel, int reorderQuantity) {
+    ProductEntity product = products.findForUpdate(sku).orElse(null);
+    if (product == null) {
+      product = products.save(new ProductEntity(sku, name, stock, reorderLevel, reorderQuantity));
+    } else {
+      product.setName(name);
+      product.setStock(stock);
+      product.setReorderLevel(reorderLevel);
+      product.setReorderQuantity(reorderQuantity);
+    }
+    LOG.info("[inventory] saved {} stock={} reorderLevel={} reorderQuantity={}", sku, stock, reorderLevel, reorderQuantity);
+    return view(product, reservedBySku().getOrDefault(sku, 0));
+  }
+
+  @Transactional(readOnly = true)
+  public ProductView product(String sku) {
+    ProductEntity product = products.findById(sku).orElseThrow(() -> new ProductNotFoundException(sku));
+    return view(product, reservedBySku().getOrDefault(sku, 0));
+  }
+
+  @Transactional(readOnly = true)
+  public List<ProductView> products() {
+    Map<String, Integer> reserved = reservedBySku();
+    return products.findAllByOrderBySkuAsc().stream()
+        .map(p -> view(p, reserved.getOrDefault(p.getSku(), 0)))
+        .toList();
+  }
+
+  @Transactional(readOnly = true)
+  public List<ReservationView> reservations(String orderId) {
+    return reservations.findByOrderIdOrderByLineNoAsc(orderId).stream()
+        .map(r -> new ReservationView(r.getLineNo(), r.getSku(), r.getQuantity(), r.getStatus(), r.getReason()))
+        .toList();
+  }
+
+  private Map<String, Integer> reservedBySku() {
+    Map<String, Integer> result = new HashMap<>();
+    for (Object[] row : reservations.sumReservedBySku()) {
+      result.put((String) row[0], ((Number) row[1]).intValue());
+    }
+    return result;
+  }
+
+  private static ProductView view(ProductEntity p, int reserved) {
+    String status;
+    if (p.isRestockRequested()) status = "RESTOCKING";
+    else if (p.getStock() == 0) status = p.isDiscontinued() ? "DISCONTINUED" : "OUT_OF_STOCK";
+    else if (p.getStock() <= p.getReorderLevel()) status = "LOW";
+    else status = "OK";
+    return new ProductView(p.getSku(), p.getName(), p.getStock(), reserved, p.getReorderLevel(),
+        p.getReorderQuantity(), p.isRestockRequested(), status);
+  }
+}

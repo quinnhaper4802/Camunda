@@ -1,0 +1,122 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+                  xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+                  xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
+                  xmlns:zeebe="http://camunda.org/schema/zeebe/1.0"
+                  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                  xmlns:modeler="http://camunda.org/schema/modeler/1.0"
+                  id="Definitions_Restock"
+                  targetNamespace="http://example.com/orders"
+                  exporter="Camunda Modeler" exporterVersion="5.30.0"
+                  modeler:executionPlatform="Camunda Cloud" modeler:executionPlatformVersion="8.8.0">
+
+  <!--
+    Restocks one product. Started by the message "LowStock" with correlation key = SKU, published
+    by the app when stock falls to the reorder level (or from the dashboard's "Restock" button).
+
+    Pattern shown: a message start event with a correlation key. While an instance for a SKU is
+    active, Camunda doesn't start a second one for the same SKU, so concurrent orders that all
+    see low stock still trigger only one purchase order.
+  -->
+  <bpmn:process id="restock-process" name="Restock product" isExecutable="true">
+
+    <bpmn:startEvent id="StartEvent_LowStock" name="Stock is low">
+      <bpmn:outgoing>Flow_Start_CreatePo</bpmn:outgoing>
+      <bpmn:messageEventDefinition id="MessageEventDefinition_LowStock" messageRef="Message_LowStock" />
+    </bpmn:startEvent>
+
+    <bpmn:serviceTask id="Task_CreatePurchaseOrder" name="Create purchase order">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="create-purchase-order" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_Start_CreatePo</bpmn:incoming>
+      <bpmn:outgoing>Flow_CreatePo_Wait</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:boundaryEvent id="Boundary_NotReorderable" name="Not reorderable" attachedToRef="Task_CreatePurchaseOrder">
+      <bpmn:outgoing>Flow_NotReorderable</bpmn:outgoing>
+      <bpmn:errorEventDefinition id="ErrorEventDefinition_NotReorderable" errorRef="Error_NotReorderable" />
+    </bpmn:boundaryEvent>
+
+    <bpmn:endEvent id="End_NotReordered" name="Not reordered (discontinued)">
+      <bpmn:incoming>Flow_NotReorderable</bpmn:incoming>
+    </bpmn:endEvent>
+
+    <bpmn:intermediateCatchEvent id="Timer_SupplierDelivery" name="Wait for supplier delivery">
+      <bpmn:incoming>Flow_CreatePo_Wait</bpmn:incoming>
+      <bpmn:outgoing>Flow_Wait_AddStock</bpmn:outgoing>
+      <bpmn:timerEventDefinition id="TimerEventDefinition_SupplierDelivery">
+        <!-- set by "Create purchase order" (app.inventory.supplier-lead-time, default 20 seconds) -->
+        <bpmn:timeDuration xsi:type="bpmn:tFormalExpression">=supplierLeadTime</bpmn:timeDuration>
+      </bpmn:timerEventDefinition>
+    </bpmn:intermediateCatchEvent>
+
+    <bpmn:serviceTask id="Task_AddStock" name="Add delivered stock">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="add-stock" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_Wait_AddStock</bpmn:incoming>
+      <bpmn:outgoing>Flow_AddStock_End</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:endEvent id="End_Restocked" name="Product restocked">
+      <bpmn:incoming>Flow_AddStock_End</bpmn:incoming>
+    </bpmn:endEvent>
+
+    <bpmn:sequenceFlow id="Flow_Start_CreatePo" sourceRef="StartEvent_LowStock" targetRef="Task_CreatePurchaseOrder" />
+    <bpmn:sequenceFlow id="Flow_CreatePo_Wait" sourceRef="Task_CreatePurchaseOrder" targetRef="Timer_SupplierDelivery" />
+    <bpmn:sequenceFlow id="Flow_Wait_AddStock" sourceRef="Timer_SupplierDelivery" targetRef="Task_AddStock" />
+    <bpmn:sequenceFlow id="Flow_AddStock_End" sourceRef="Task_AddStock" targetRef="End_Restocked" />
+    <bpmn:sequenceFlow id="Flow_NotReorderable" sourceRef="Boundary_NotReorderable" targetRef="End_NotReordered" />
+  </bpmn:process>
+
+  <bpmn:message id="Message_LowStock" name="LowStock" />
+  <bpmn:error id="Error_NotReorderable" name="Not reorderable" errorCode="NOT_REORDERABLE" />
+
+  <bpmndi:BPMNDiagram id="BPMNDiagram_Restock">
+    <bpmndi:BPMNPlane id="BPMNPlane_Restock" bpmnElement="restock-process">
+      <bpmndi:BPMNShape id="StartEvent_LowStock_di" bpmnElement="StartEvent_LowStock">
+        <dc:Bounds x="152" y="142" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="141" y="185" width="58" height="14" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_CreatePurchaseOrder_di" bpmnElement="Task_CreatePurchaseOrder">
+        <dc:Bounds x="240" y="120" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Timer_SupplierDelivery_di" bpmnElement="Timer_SupplierDelivery">
+        <dc:Bounds x="402" y="142" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="378" y="185" width="85" height="27" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_AddStock_di" bpmnElement="Task_AddStock">
+        <dc:Bounds x="500" y="120" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="End_Restocked_di" bpmnElement="End_Restocked">
+        <dc:Bounds x="662" y="142" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="636" y="185" width="89" height="14" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Boundary_NotReorderable_di" bpmnElement="Boundary_NotReorderable">
+        <dc:Bounds x="272" y="182" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="310" y="215" width="78" height="14" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="End_NotReordered_di" bpmnElement="End_NotReordered">
+        <dc:Bounds x="272" y="272" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="250" y="315" width="80" height="27" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Flow_Start_CreatePo_di" bpmnElement="Flow_Start_CreatePo">
+        <di:waypoint x="188" y="160" /><di:waypoint x="240" y="160" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_CreatePo_Wait_di" bpmnElement="Flow_CreatePo_Wait">
+        <di:waypoint x="340" y="160" /><di:waypoint x="402" y="160" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Wait_AddStock_di" bpmnElement="Flow_Wait_AddStock">
+        <di:waypoint x="438" y="160" /><di:waypoint x="500" y="160" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_AddStock_End_di" bpmnElement="Flow_AddStock_End">
+        <di:waypoint x="600" y="160" /><di:waypoint x="662" y="160" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_NotReorderable_di" bpmnElement="Flow_NotReorderable">
+        <di:waypoint x="290" y="218" /><di:waypoint x="290" y="272" />
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

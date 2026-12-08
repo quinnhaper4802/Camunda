@@ -1,5 +1,6 @@
 package com.example.orders.workers;
 
+import com.example.orders.inventory.InventoryService;
 import com.example.orders.model.OrderVariables;
 import com.example.orders.order.OrderService;
 import io.camunda.client.annotation.JobWorker;
@@ -29,9 +30,11 @@ public class ShippingWorker {
   private static final Logger LOG = LoggerFactory.getLogger(ShippingWorker.class);
 
   private final OrderService orders;
+  private final InventoryService inventory;
 
-  public ShippingWorker(OrderService orders) {
+  public ShippingWorker(OrderService orders, InventoryService inventory) {
     this.orders = orders;
+    this.inventory = inventory;
   }
 
   @JobWorker(type = "ship-order", autoComplete = false)
@@ -57,6 +60,7 @@ public class ShippingWorker {
         ? order.trackingNumber()
         : "TRK-" + ThreadLocalRandom.current().nextInt(100_000, 999_999);
     orders.recordShipment(order.orderId(), trackingNumber);
+    inventory.commit(order.orderId()); // the goods left the warehouse: no longer releasable
     LOG.info("[ship-order] order={} shipped, tracking={}", order.orderId(), trackingNumber);
 
     client.newCompleteCommand(job.getKey())

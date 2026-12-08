@@ -1,5 +1,7 @@
 package com.example.orders.api;
 
+import com.example.orders.inventory.NotReorderableException;
+import com.example.orders.inventory.ProductNotFoundException;
 import com.example.orders.order.OrderConflictException;
 import com.example.orders.order.OrderNotFoundException;
 import io.camunda.client.api.command.ClientException;
@@ -29,6 +31,16 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
   @ExceptionHandler(OrderNotFoundException.class)
   ProblemDetail notFound(OrderNotFoundException e) {
     return problem(HttpStatus.NOT_FOUND, "Order not found", e.getMessage());
+  }
+
+  @ExceptionHandler(ProductNotFoundException.class)
+  ProblemDetail productNotFound(ProductNotFoundException e) {
+    return problem(HttpStatus.NOT_FOUND, "Product not found", e.getMessage());
+  }
+
+  @ExceptionHandler(NotReorderableException.class)
+  ProblemDetail notReorderable(NotReorderableException e) {
+    return problem(HttpStatus.CONFLICT, "Product can't be restocked", e.getMessage());
   }
 
   @ExceptionHandler(OrderConflictException.class)

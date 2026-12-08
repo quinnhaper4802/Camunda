@@ -1,5 +1,6 @@
 package com.example.orders.api;
 
+import com.example.orders.inventory.InventoryService;
 import com.example.orders.model.ApprovalRequest;
 import com.example.orders.model.OrderRequest;
 import com.example.orders.order.OrderConflictException;
@@ -30,7 +31,7 @@ import org.springframework.web.bind.annotation.RestController;
  * <ul>
  *   <li>POST /orders: place an order (starts order-process)</li>
  *   <li>GET /orders: latest orders from the database</li>
- *   <li>GET /orders/{id}: order record plus live process status from Camunda</li>
+ *   <li>GET /orders/{id}: order record, stock reservations and live process status from Camunda</li>
  *   <li>POST /orders/{id}/delivery-confirmed: the warehouse confirms delivery (message)</li>
  *   <li>POST /orders/{id}/cancel: the customer cancels (message → event subprocess + refund)</li>
  *   <li>POST /orders/{id}/approval: the approver decides (completes the user task)</li>
@@ -43,10 +44,12 @@ public class OrderController {
 
   private final OrderService orders;
   private final OrderProcessService process;
+  private final InventoryService inventory;
 
-  public OrderController(OrderService orders, OrderProcessService process) {
+  public OrderController(OrderService orders, OrderProcessService process, InventoryService inventory) {
     this.orders = orders;
     this.process = process;
+    this.inventory = inventory;
   }
 
   @PostMapping
@@ -73,7 +76,8 @@ public class OrderController {
   public Map<String, Object> getOrder(@PathVariable String orderId) {
     OrderEntity order = orders.get(orderId);
     ProcessStatus status = process.status(order.getProcessInstanceKey());
-    return Map.of("order", OrderView.of(order), "process", status);
+    return Map.of("order", OrderView.of(order), "process", status,
+        "reservations", inventory.reservations(orderId));
   }
 
   @PostMapping("/{orderId}/delivery-confirmed")

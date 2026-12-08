@@ -7,7 +7,7 @@
     .\scripts\verify-e2e.ps1
     .\scripts\verify-e2e.ps1 -Password my-api-password
 
-  Takes about 1 minute (the AI review retries and the shipping outage retries use backoffs).
+  Takes about 2 minutes (the AI review retries and the shipping outage retries use backoffs).
 #>
 param(
   [string]$BaseUrl = "http://localhost:8081",
@@ -156,7 +156,54 @@ Post-Action $webhookId "delivery-confirmed"
 $o = Wait-Order $webhookId { param($o) $o.order.status -eq "COMPLETED" }
 Check "webhook order COMPLETED" ($o.order.status -eq "COMPLETED")
 
-Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId"
+Write-Host "`n9. Inventory: reserve, use up on shipping, release on failure and cancel, no overselling"
+function Get-Product($sku) { Invoke-RestMethod -Uri "$BaseUrl/inventory/$sku" -Headers $auth }
+function Save-Product($sku, $name, $stock, $level, $qty) {
+  $body = @{ name = $name; stock = $stock; reorderLevel = $level; reorderQuantity = $qty } | ConvertTo-Json
+  Invoke-RestMethod -Method Put -Uri "$BaseUrl/inventory/$sku" -Headers $auth -ContentType "application/json" -Body $body
+}
+function Wait-Product($sku, [scriptblock]$condition) {
+  $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+  do { $p = Get-Product $sku; if (& $condition $p) { return $p }; Start-Sleep -Milliseconds 1000 } while ((Get-Date) -lt $deadline)
+  return $p
+}
+Check "inventory lists the demo products" (@(Invoke-RestMethod -Uri "$BaseUrl/inventory" -Headers $auth | Where-Object { $_.sku -eq "SKU-1" }).Count -eq 1)
+$suffix = Get-Random -Maximum 99999999
+$skuA = "E2E-A-$suffix"; $skuB = "E2E-B-$suffix"
+Save-Product $skuA "E2E product (no restock)" 5 0 0 | Out-Null
+Save-Product $skuB "E2E product (restocks)" 3 2 10 | Out-Null
+
+$ship = New-Order @{ customerEmail = $email; amount = 40; items = @(@{ sku = $skuA; quantity = 2 }) }
+$o = Wait-Order $ship { param($o) (Has-Step $o "ReceiveTask_AwaitDelivery") -and ($o.reservations[0].status -eq "COMMITTED") }
+Check "shipped order used up its stock (stock 5 -> 3, COMMITTED)" (((Get-Product $skuA).stock -eq 3) -and ($o.reservations[0].status -eq "COMMITTED"))
+
+$mixed = New-Order @{ customerEmail = $email; amount = 40; items = @(@{ sku = $skuA; quantity = 1 }, @{ sku = "OOS-9"; quantity = 1 }) }
+$o = Wait-Order $mixed { param($o) $o.order.status -eq "CANCELLED_NO_STOCK" -and $o.reservations[0].status -eq "RELEASED" }
+Check "out-of-stock order released the other item (compensation)" ($o.reservations[0].status -eq "RELEASED" -and (Get-Product $skuA).stock -eq 3)
+Check "unavailable line explains why ($($o.reservations[1].reason))" ($o.reservations[1].status -eq "UNAVAILABLE")
+
+$held = New-Order @{ customerEmail = $email; amount = 5000; items = @(@{ sku = $skuA; quantity = 1 }) }
+$o = Wait-Order $held { param($o) Has-Step $o "UserTask_ApproveOrder" }
+Check "order waiting for approval holds its stock (3 -> 2)" ((Get-Product $skuA).stock -eq 2)
+Post-Action $held "cancel"
+$o = Wait-Order $held { param($o) $o.order.status -eq "CANCELLED" -and $o.reservations[0].status -eq "RELEASED" }
+Check "cancel released the stock (2 -> 3)" ($o.reservations[0].status -eq "RELEASED" -and (Get-Product $skuA).stock -eq 3)
+
+$tooMany = New-Order @{ customerEmail = $email; amount = 40; items = @(@{ sku = $skuA; quantity = 4 }) }
+$o = Wait-Order $tooMany { param($o) $o.order.status -eq "CANCELLED_NO_STOCK" }
+Check "no overselling: 4 of 3 refused ($($o.reservations[0].reason))" ($o.order.status -eq "CANCELLED_NO_STOCK" -and (Get-Product $skuA).stock -eq 3)
+
+Write-Host "`n10. Low stock starts the restock process (message start event, one per SKU)"
+$low = New-Order @{ customerEmail = $email; amount = 40; items = @(@{ sku = $skuB; quantity = 1 }) }
+$p = Wait-Product $skuB { param($p) $p.status -eq "RESTOCKING" }
+Check "reorder level reached -> RESTOCKING" ($p.status -eq "RESTOCKING")
+Check "second restock request while one runs: accepted, Camunda starts no duplicate" ((Get-StatusCode POST "$BaseUrl/inventory/$skuB/restock") -eq 202)
+$p = Wait-Product $skuB { param($p) $p.stock -ge 12 -and -not $p.restockRequested }
+Check "supplier delivered once: stock 2 -> 12 (got $($p.stock))" ($p.stock -eq 12 -and $p.status -eq "OK")
+Check "409 when restocking a discontinued product" ((Get-StatusCode POST "$BaseUrl/inventory/$skuA/restock") -eq 409)
+Check "404 when restocking an unknown product" ((Get-StatusCode POST "$BaseUrl/inventory/NOPE-$suffix/restock") -eq 404)
+
+Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."
 if ($script:failures -gt 0) { Write-Host "`n$($script:failures) check(s) FAILED" -ForegroundColor Red; exit 1 }
 Write-Host "`nAll checks passed" -ForegroundColor Green

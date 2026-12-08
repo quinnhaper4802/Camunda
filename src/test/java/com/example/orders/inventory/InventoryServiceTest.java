@@ -1,0 +1,109 @@
+package com.example.orders.inventory;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.example.orders.inventory.InventoryService.ReservationResult;
+import com.example.orders.inventory.StockReservationEntity.Status;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
+import org.springframework.context.annotation.Import;
+
+/** Stock logic against an in-memory H2 database. */
+@DataJpaTest
+@Import(InventoryService.class)
+class InventoryServiceTest {
+
+  @Autowired private InventoryService inventory;
+
+  @BeforeEach
+  void products() {
+    inventory.save("MOUSE", "Mouse", 10, 3, 20);
+    inventory.save("RETRO", "Discontinued thing", 1, 0, 0);
+  }
+
+  @Test
+  void reservingTakesStockAndARetryDoesNotTakeItTwice() {
+    ReservationResult first = inventory.reserve("ORD-1", 1, "MOUSE", 4);
+    ReservationResult retry = inventory.reserve("ORD-1", 1, "MOUSE", 4);
+
+    assertThat(first.reserved()).isTrue();
+    assertThat(retry.reserved()).isTrue();
+    assertThat(inventory.product("MOUSE").stock()).isEqualTo(6);
+    assertThat(inventory.product("MOUSE").reserved()).isEqualTo(4);
+  }
+
+  @Test
+  void notEnoughOrUnknownStockIsUnavailableAndTakesNothing() {
+    ReservationResult tooMany = inventory.reserve("ORD-2", 1, "MOUSE", 11);
+    ReservationResult unknown = inventory.reserve("ORD-2", 2, "NOPE", 1);
+
+    assertThat(tooMany.reserved()).isFalse();
+    assertThat(tooMany.reason()).isEqualTo("Only 10 in stock");
+    assertThat(unknown.reserved()).isFalse();
+    assertThat(unknown.reason()).isEqualTo("Unknown product");
+    assertThat(inventory.product("MOUSE").stock()).isEqualTo(10);
+    assertThat(inventory.reservations("ORD-2")).extracting(InventoryService.ReservationView::status)
+        .containsExactly(Status.UNAVAILABLE, Status.UNAVAILABLE);
+  }
+
+  @Test
+  void releasePutsStockBackOnceAndOnlyForReservedLines() {
+    inventory.reserve("ORD-3", 1, "MOUSE", 2);
+    inventory.reserve("ORD-3", 2, "MOUSE", 3);
+    inventory.reserve("ORD-3", 3, "MOUSE", 50); // unavailable
+
+    assertThat(inventory.release("ORD-3")).isEqualTo(2);
+    assertThat(inventory.release("ORD-3")).isZero(); // compensation may run again
+    assertThat(inventory.product("MOUSE").stock()).isEqualTo(10);
+    assertThat(inventory.reservations("ORD-3")).extracting(InventoryService.ReservationView::status)
+        .containsExactly(Status.RELEASED, Status.RELEASED, Status.UNAVAILABLE);
+  }
+
+  @Test
+  void shippedStockCanNoLongerBeReleased() {
+    inventory.reserve("ORD-4", 1, "MOUSE", 2);
+    assertThat(inventory.commit("ORD-4")).isEqualTo(1);
+
+    assertThat(inventory.release("ORD-4")).isZero();
+    assertThat(inventory.product("MOUSE").stock()).isEqualTo(8);
+    assertThat(inventory.product("MOUSE").reserved()).isZero();
+  }
+
+  @Test
+  void reachingTheReorderLevelAsksForARestockOnlyOnce() {
+    assertThat(inventory.reserve("ORD-5", 1, "MOUSE", 6).restockNeeded()).isFalse(); // 4 left
+    assertThat(inventory.reserve("ORD-6", 1, "MOUSE", 1).restockNeeded()).isTrue();  // 3 left = level
+    assertThat(inventory.reserve("ORD-7", 1, "MOUSE", 1).restockNeeded()).isFalse(); // already requested
+    assertThat(inventory.product("MOUSE").status()).isEqualTo("RESTOCKING");
+  }
+
+  @Test
+  void discontinuedProductsAreNeverRestocked() {
+    assertThat(inventory.reserve("ORD-8", 1, "RETRO", 1).restockNeeded()).isFalse();
+    assertThatThrownBy(() -> inventory.purchaseOrderFor("RETRO")).isInstanceOf(NotReorderableException.class);
+    assertThatThrownBy(() -> inventory.requestRestock("RETRO")).isInstanceOf(NotReorderableException.class);
+    assertThat(inventory.product("RETRO").status()).isEqualTo("DISCONTINUED");
+  }
+
+  @Test
+  void deliveryAddsStockOncePerPurchaseOrder() {
+    inventory.requestRestock("MOUSE");
+    assertThat(inventory.purchaseOrderFor("MOUSE").quantity()).isEqualTo(20);
+
+    inventory.addStock("MOUSE", 20, "PO-1");
+    inventory.addStock("MOUSE", 20, "PO-1"); // retried job
+
+    assertThat(inventory.product("MOUSE").stock()).isEqualTo(30);
+    assertThat(inventory.product("MOUSE").restockRequested()).isFalse();
+    assertThat(inventory.product("MOUSE").status()).isEqualTo("OK");
+  }
+
+  @Test
+  void unknownProductThrowsNotFound() {
+    assertThatThrownBy(() -> inventory.product("NOPE")).isInstanceOf(ProductNotFoundException.class);
+    assertThatThrownBy(() -> inventory.requestRestock("NOPE")).isInstanceOf(ProductNotFoundException.class);
+  }
+}

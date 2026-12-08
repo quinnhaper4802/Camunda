@@ -18,6 +18,19 @@ const STATUS = {
   CANCELLED: { label: "Cancelled", tone: "" },
 };
 const AI_TONE = { APPROVE: "ok", REJECT: "bad", REVIEW: "warn", UNAVAILABLE: "" };
+const PRODUCT_STATUS = {
+  OK: { label: "In stock", tone: "ok" },
+  LOW: { label: "Low", tone: "warn" },
+  OUT_OF_STOCK: { label: "Out of stock", tone: "bad" },
+  RESTOCKING: { label: "Restocking", tone: "info" },
+  DISCONTINUED: { label: "Discontinued", tone: "" },
+};
+const RESERVATION_STATUS = {
+  RESERVED: { label: "Reserved", tone: "info" },
+  COMMITTED: { label: "Shipped", tone: "ok" },
+  RELEASED: { label: "Released", tone: "" },
+  UNAVAILABLE: { label: "Unavailable", tone: "bad" },
+};
 const APPROVAL_STEP = "UserTask_ApproveOrder";
 const DELIVERY_STEP = "ReceiveTask_AwaitDelivery";
 
@@ -31,7 +44,7 @@ const PRESETS = {
   outage: { amount: 60, outage: true, items: [["SKU-1", 1]] },
 };
 
-const state = { orders: [], filter: "all", search: "", selectedId: null, detail: null, config: null, busy: false };
+const state = { orders: [], products: [], view: "orders", filter: "all", search: "", selectedId: null, detail: null, config: null, busy: false, editingSku: null };
 
 const $ = (id) => document.getElementById(id);
 const eur = new Intl.NumberFormat("en", { style: "currency", currency: "EUR" });
@@ -53,8 +66,8 @@ function ago(iso) {
   return relative.format(Math.round(seconds / 86400), "day");
 }
 
-function badge(status) {
-  const s = STATUS[status] || { label: status, tone: "" };
+function badge(status, map = STATUS) {
+  const s = map[status] || { label: status, tone: "" };
   return `<span class="badge ${s.tone}">${escapeHtml(s.label)}</span>`;
 }
 
@@ -97,9 +110,10 @@ async function refresh() {
   if (state.busy) return;
   state.busy = true;
   try {
-    state.orders = await api("/orders?limit=200");
+    [state.orders, state.products] = await Promise.all([api("/orders?limit=200"), api("/inventory")]);
     renderTiles();
     renderTable();
+    renderInventory();
     if (state.selectedId) {
       state.detail = await api(`/orders/${encodeURIComponent(state.selectedId)}`);
       renderDetail();
@@ -128,6 +142,99 @@ function renderTiles() {
   $("tileFailed").textContent = o.filter((x) => FAILED.has(x.status)).length;
   const revenue = o.filter((x) => x.status === "COMPLETED").reduce((sum, x) => sum + Number(x.amount || 0), 0);
   $("tileRevenue").textContent = eur.format(revenue);
+  $("tileLowStockValue").textContent = state.products.filter((p) => p.status === "LOW" || p.status === "OUT_OF_STOCK" || p.status === "RESTOCKING").length;
+}
+
+// ---------- Views ----------
+
+function showView(view) {
+  state.view = view;
+  document.querySelectorAll(".view-tab").forEach((t) => {
+    const active = t.dataset.view === view;
+    t.classList.toggle("active", active);
+    t.setAttribute("aria-selected", String(active));
+  });
+  $("viewOrders").hidden = view !== "orders";
+  $("viewInventory").hidden = view !== "inventory";
+}
+
+// ---------- Inventory ----------
+
+function renderInventory() {
+  $("productRows").innerHTML = state.products.map((p) => {
+    const canRestock = p.reorderQuantity > 0 && !p.restockRequested;
+    return `
+    <tr>
+      <td><span class="order-id">${escapeHtml(p.sku)}</span></td>
+      <td>${escapeHtml(p.name)}</td>
+      <td class="num">${escapeHtml(p.stock)}</td>
+      <td class="num">${escapeHtml(p.reserved)}</td>
+      <td class="num">${escapeHtml(p.reorderLevel)}</td>
+      <td class="num">${p.reorderQuantity > 0 ? escapeHtml(p.reorderQuantity) : "–"}</td>
+      <td>${badge(p.status, PRODUCT_STATUS)}</td>
+      <td><div class="row-actions">
+        <button type="button" data-restock="${escapeHtml(p.sku)}" ${canRestock ? "" : "disabled"}
+          title="${canRestock ? "Start the restock process now" : p.restockRequested ? "A restock is already running" : "Discontinued"}">Restock</button>
+        <button type="button" data-edit="${escapeHtml(p.sku)}">Edit</button>
+      </div></td>
+    </tr>`;
+  }).join("");
+
+  // SKU suggestions in the new-order form
+  $("skuList").innerHTML = state.products
+    .filter((p) => p.status !== "DISCONTINUED")
+    .map((p) => `<option value="${escapeHtml(p.sku)}" label="${escapeHtml(`${p.name} (${p.stock} in stock)`)}"></option>`)
+    .join("");
+}
+
+function openProductDialog(sku) {
+  const form = $("productForm");
+  const product = state.products.find((p) => p.sku === sku);
+  state.editingSku = product ? product.sku : null;
+  $("productDialogTitle").textContent = product ? `Edit ${product.sku}` : "Add product";
+  form.sku.value = product ? product.sku : "";
+  form.sku.readOnly = !!product;
+  form.name.value = product ? product.name : "";
+  form.stock.value = product ? product.stock : 50;
+  form.reorderLevel.value = product ? product.reorderLevel : 10;
+  form.reorderQuantity.value = product ? product.reorderQuantity : 40;
+  $("productErrors").hidden = true;
+  $("productDialog").showModal();
+  (product ? form.stock : form.sku).focus();
+}
+
+async function saveProduct(event) {
+  event.preventDefault();
+  const form = $("productForm");
+  const sku = form.sku.value.trim();
+  const errors = [];
+  if (!/^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/.test(sku)) errors.push("SKU: letters, digits and dashes only");
+  if (!form.name.value.trim()) errors.push("Name: required");
+  if (errors.length) { showErrors("productErrors", errors); return; }
+  const body = {
+    name: form.name.value.trim(),
+    stock: Number(form.stock.value),
+    reorderLevel: Number(form.reorderLevel.value),
+    reorderQuantity: Number(form.reorderQuantity.value),
+  };
+  $("saveProduct").disabled = true;
+  try {
+    await api(`/inventory/${encodeURIComponent(sku)}`, { method: "PUT", body });
+    $("productDialog").close();
+    toast(`${sku} saved`);
+    refresh();
+  } catch (e) {
+    showErrors("productErrors", e.data && e.data.errors
+      ? Object.entries(e.data.errors).map(([f, m]) => `${f}: ${m}`) : [e.message]);
+  } finally {
+    $("saveProduct").disabled = false;
+  }
+}
+
+function restockProduct(button, sku) {
+  runAction(button, "Starting…",
+    () => api(`/inventory/${encodeURIComponent(sku)}/restock`, { method: "POST" }),
+    `Restock started for ${sku}: the supplier delivers in a few seconds`);
 }
 
 function renderTable() {
@@ -200,6 +307,14 @@ function renderDetail() {
     stepsHtml = `<li class="done"><span class="pulse"></span>${escapeHtml(text)}</li>`;
   }
   $("dSteps").innerHTML = stepsHtml;
+
+  // Stock reservations per order line
+  const lines = state.detail.reservations || [];
+  $("dStock").innerHTML = lines.length
+    ? lines.map((r) => `
+      <li><span class="order-id">${escapeHtml(r.sku)}</span><span class="qty">× ${escapeHtml(r.quantity)}</span>
+      ${r.reason ? `<span class="why">${escapeHtml(r.reason)}</span>` : ""}${badge(r.status, RESERVATION_STATUS)}</li>`).join("")
+    : `<li class="muted">No stock reserved yet</li>`;
 
   // Facts
   const facts = [
@@ -282,7 +397,7 @@ function addItemRow(sku = "", quantity = 1) {
   const row = document.createElement("div");
   row.className = "item-row";
   row.innerHTML = `
-    <input name="sku" placeholder="SKU, e.g. SKU-1" maxlength="64" aria-label="SKU" value="${escapeHtml(sku)}">
+    <input name="sku" list="skuList" placeholder="SKU, e.g. SKU-1" maxlength="64" aria-label="SKU" value="${escapeHtml(sku)}">
     <input name="quantity" type="number" min="1" max="1000" aria-label="Quantity" value="${escapeHtml(quantity)}">
     <button type="button" class="icon" aria-label="Remove item">×</button>`;
   row.querySelector("button").addEventListener("click", () => { row.remove(); updateRemoveButtons(); });
@@ -315,9 +430,13 @@ function openDialog() {
   $("orderForm").customerEmail.focus();
 }
 
+function showErrors(listId, messages) {
+  $(listId).innerHTML = messages.map((m) => `<li>${escapeHtml(m)}</li>`).join("");
+  $(listId).hidden = messages.length === 0;
+}
+
 function showFormErrors(messages) {
-  $("formErrors").innerHTML = messages.map((m) => `<li>${escapeHtml(m)}</li>`).join("");
-  $("formErrors").hidden = messages.length === 0;
+  showErrors("formErrors", messages);
 }
 
 async function submitOrder(event) {
@@ -381,6 +500,19 @@ function init() {
   $("orderRows").addEventListener("keydown", (e) => {
     const row = e.target.closest("tr[data-id]");
     if (row && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); select(row.dataset.id); }
+  });
+
+  document.querySelectorAll(".view-tab").forEach((t) => t.addEventListener("click", () => showView(t.dataset.view)));
+  $("tileLowStock").addEventListener("click", () => showView("inventory"));
+  $("addProduct").addEventListener("click", () => openProductDialog(null));
+  $("closeProduct").addEventListener("click", () => $("productDialog").close());
+  $("cancelProduct").addEventListener("click", () => $("productDialog").close());
+  $("productForm").addEventListener("submit", saveProduct);
+  $("productRows").addEventListener("click", (e) => {
+    const restockBtn = e.target.closest("button[data-restock]");
+    if (restockBtn) restockProduct(restockBtn, restockBtn.dataset.restock);
+    const editBtn = e.target.closest("button[data-edit]");
+    if (editBtn) openProductDialog(editBtn.dataset.edit);
   });
 
   $("btnApprove").addEventListener("click", () => decide(true));

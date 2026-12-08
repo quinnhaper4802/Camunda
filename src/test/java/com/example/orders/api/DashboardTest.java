@@ -17,6 +17,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.example.orders.config.AppProperties;
 import com.example.orders.config.SecurityConfig;
+import com.example.orders.inventory.InventoryService;
 import com.example.orders.order.OrderEntity;
 import com.example.orders.order.OrderService;
 import com.example.orders.order.OrderStatus;
@@ -39,6 +40,7 @@ class DashboardTest {
   @Autowired private MockMvc mvc;
   @MockitoBean private OrderService orders;
   @MockitoBean private OrderProcessService process;
+  @MockitoBean private InventoryService inventory;
 
   @Test
   void dashboardAsksTheBrowserToLogIn() throws Exception {

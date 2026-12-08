@@ -121,12 +121,15 @@ button.icon { border: none; background: none; font-size: 22px; line-height: 1; p
 main { max-width: 1480px; margin: 0 auto; padding: 22px 28px 40px; }
 
 /* Summary tiles */
-.tiles { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 14px; margin-bottom: 18px; }
+.tiles { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 14px; margin-bottom: 18px; }
 .tile { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px 16px; box-shadow: var(--shadow); display: flex; flex-direction: column; gap: 4px; }
 .tile-label { color: var(--muted); font-size: 12.5px; }
 .tile-value { font-size: 24px; font-weight: 650; font-variant-numeric: tabular-nums; }
 .tile-value.ok { color: var(--ok); }
 .tile-value.bad { color: var(--bad); }
+.tile-value.warn { color: var(--warn); }
+button.tile-button { text-align: left; align-items: flex-start; cursor: pointer; font: inherit; color: var(--text); }
+button.tile-button:hover:not(:disabled) { background: var(--hover); }
 
 /* Layout */
 .layout { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(360px, 1fr); gap: 18px; align-items: start; }
@@ -161,6 +164,21 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 td .sub { display: block; color: var(--muted); font-size: 12px; }
 .order-id { font-weight: 600; font-family: ui-monospace, "Cascadia Code", Consolas, monospace; font-size: 13px; }
 .empty { padding: 40px; text-align: center; color: var(--muted); }
+
+/* View tabs */
+.views { display: flex; gap: 4px; background: var(--neutral-bg); padding: 3px; border-radius: 9px; }
+.view-tab { border: none; background: transparent; padding: 5px 14px; border-radius: 7px; font-weight: 500; color: var(--muted); }
+.view-tab.active, button.view-tab.active:hover:not(:disabled) { background: var(--panel); color: var(--text); box-shadow: var(--shadow); }
+.panel-title { font-size: 16px; }
+.small { font-size: 12.5px; margin: 2px 0 0; }
+.row-actions { display: flex; gap: 6px; justify-content: flex-end; }
+.row-actions button { padding: 4px 10px; font-size: 12.5px; }
+.inventory tbody tr { cursor: default; }
+.stock-lines { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.stock-lines li { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px; }
+.stock-lines .qty { font-variant-numeric: tabular-nums; color: var(--muted); }
+.stock-lines .badge { margin-left: auto; }
+.stock-lines .why { color: var(--muted); font-size: 12px; }
 
 /* Status badges */
 .badge { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 600; white-space: nowrap; background: var(--neutral-bg); color: var(--muted); }
@@ -229,6 +247,7 @@ dialog form { padding: 20px 22px; }
   .layout { grid-template-columns: 1fr; }
   .detail { position: static; max-height: none; }
   .tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .topbar { flex-wrap: wrap; }
 }
 @media (max-width: 640px) {
   .topbar { flex-direction: column; align-items: flex-start; padding: 12px 16px; }

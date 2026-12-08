@@ -42,6 +42,9 @@ app:
   ai:
     # Model used by the "AI risk review" connector step (Anthropic)
     model: ${APP_AI_MODEL:claude-opus-5-5}
+  inventory:
+    # Simulated supplier delivery time in restock-process (ISO 8601 or e.g. 20s)
+    supplier-lead-time: ${APP_SUPPLIER_LEAD_TIME:20s}
   ui:
     # Links shown in the web dashboard (http://localhost:8081/)
     operate-url: ${APP_OPERATE_URL:http://localhost:8080/operate}

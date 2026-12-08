@@ -3,7 +3,11 @@ package com.example.orders;
 import static io.camunda.process.test.api.CamundaAssert.assertThat;
 import org.assertj.core.api.Assertions;
 
+import com.example.orders.inventory.InventoryService;
+import com.example.orders.inventory.RestockTrigger;
+import com.example.orders.inventory.StockReservationEntity;
 import com.example.orders.model.OrderItem;
+import io.camunda.process.test.api.assertions.ProcessInstanceSelectors;
 import com.example.orders.order.OrderService;
 import com.example.orders.order.OrderStatus;
 import com.example.orders.process.OrderProcessService;
@@ -44,6 +48,8 @@ class OrderProcessTest {
   @Autowired private CamundaProcessTestContext processTestContext;
   @Autowired private OrderService orders;
   @Autowired private OrderProcessService orderProcess;
+  @Autowired private InventoryService inventory;
+  @Autowired private RestockTrigger restockTrigger;
 
   static boolean dockerAvailable() {
     try {
@@ -218,6 +224,75 @@ class OrderProcessTest {
     confirmDelivery("ORD-10");
 
     assertThat(instance).isCompleted().hasCompletedElements("End_Completed");
+  }
+
+  // ---------- Inventory ----------
+
+  @Test
+  void shippedOrderUsesUpItsStock() {
+    inventory.save("T-SHIP", "Test product", 10, 0, 0);
+    ProcessInstanceEvent instance = startOrder("ORD-20", 50.0, "STANDARD", "VISA", "T-SHIP");
+
+    assertThat(instance).hasActiveElements("CallActivity_ShipAndDeliver");
+    org.awaitility.Awaitility.await().untilAsserted(() ->
+        Assertions.assertThat(inventory.reservations("ORD-20"))
+            .extracting(InventoryService.ReservationView::status)
+            .containsExactly(StockReservationEntity.Status.COMMITTED));
+    Assertions.assertThat(inventory.product("T-SHIP").stock()).isEqualTo(9);
+  }
+
+  @Test
+  void outOfStockOrderPutsTheOtherItemsBack() {
+    inventory.save("T-OOS", "Test product", 10, 0, 0);
+    ProcessInstanceEvent instance = startOrder("ORD-21", 50.0, "STANDARD", "VISA", "T-OOS", "OOS-42");
+
+    assertThat(instance)
+        .isCompleted()
+        .hasCompletedElements("Event_ReleaseNoStock", "Task_ReleaseStock", "End_OutOfStock");
+    Assertions.assertThat(inventory.product("T-OOS").stock()).isEqualTo(10);
+  }
+
+  @Test
+  void rejectedOrderPutsItsStockBack() {
+    inventory.save("T-REJ", "Test product", 10, 0, 0);
+    ProcessInstanceEvent instance = startOrder("ORD-22", 5000.0, "STANDARD", "VISA", "T-REJ");
+    assertThat(instance).hasActiveElements("UserTask_ApproveOrder");
+    Assertions.assertThat(inventory.product("T-REJ").stock()).isEqualTo(9);
+
+    processTestContext.completeUserTask("UserTask_ApproveOrder", Map.of("approved", false));
+
+    assertThat(instance)
+        .isCompleted()
+        .hasCompletedElements("Event_ReleaseRejected", "Task_ReleaseStock", "End_Rejected");
+    Assertions.assertThat(inventory.product("T-REJ").stock()).isEqualTo(10);
+  }
+
+  @Test
+  void lowStockStartsOneRestockThatRefillsTheShelf() {
+    inventory.save("T-LOW", "Test product", 3, 2, 10);
+
+    startOrder("ORD-23", 50.0, "STANDARD", "VISA", "T-LOW"); // 2 left = reorder level
+    restockTrigger.requestRestock("T-LOW", "manual");       // duplicate while one runs: ignored
+
+    assertThat(ProcessInstanceSelectors.byProcessId("restock-process"))
+        .hasActiveElements("Timer_SupplierDelivery");
+    processTestContext.increaseTime(Duration.ofMinutes(1)); // supplier delivers
+
+    assertThat(ProcessInstanceSelectors.byProcessId("restock-process"))
+        .isCompleted()
+        .hasCompletedElements("Task_AddStock", "End_Restocked");
+    Assertions.assertThat(inventory.product("T-LOW").stock()).isEqualTo(12);
+    Assertions.assertThat(inventory.product("T-LOW").restockRequested()).isFalse();
+  }
+
+  @Test
+  void discontinuedProductIsNotReordered() {
+    inventory.save("T-OLD", "Old product", 0, 0, 0);
+    restockTrigger.requestRestock("T-OLD", "manual");
+
+    assertThat(ProcessInstanceSelectors.byProcessId("restock-process"))
+        .isCompleted()
+        .hasCompletedElements("Boundary_NotReorderable", "End_NotReordered");
   }
 
   private ProcessInstanceEvent startOrder(

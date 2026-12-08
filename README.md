@@ -1,19 +1,20 @@
 # Camunda 8 order demo (Spring Boot)
 
-A complete, runnable Camunda 8.8 sample: an order fulfillment process with job workers, DMN, a user task with a form, connectors (REST, inbound webhook, AI agent), multi-instance, a call activity, an event subprocess, compensation, escalation, an order database, a secured REST API, a web dashboard, Docker Compose and automated tests.
+A complete, runnable Camunda 8.8 sample: an order fulfillment process with job workers, DMN, a user task with a form, connectors (REST, inbound webhook, AI agent), multi-instance, a call activity, an event subprocess, compensation, escalation, an order database, real inventory with automatic restocking, a secured REST API, a web dashboard, Docker Compose and automated tests.
 
 ```
 (Order received: API or webhook) → [Register order] → [Reserve stock] ×N (multi-instance, one per item)
-  → [Check reservations] → <In stock?> ─no→ [Notify: out of stock] → (Cancelled: no stock)
+                                                        └ compensation: [Release reserved stock]
+  → [Check reservations] → <In stock?> ─no→ (release stock) → [Notify: out of stock] → (Cancelled: no stock)
                                │yes
                      [Decide if approval is needed]  ← DMN
                                │
                       <Needs approval?> ─yes→ [AI risk review] (AI agent connector, Claude)
                                │no                 └─(AI unavailable)→ [Mark AI review unavailable]
                                │                   ▼
-                               │            [Approve order] (user task, shows the AI review) ─rejected→ (Rejected)
+                               │            [Approve order] (user task, shows the AI review) ─rejected→ (release stock) → (Rejected)
                                ▼                   │approved
-                         [Charge card] ─(card declined)→ [Notify: payment failed] → (Payment failed)
+                         [Charge card] ─(card declined)→ (release stock) → [Notify: payment failed] → (Payment failed)
                                │   └ compensation: [Refund payment]
                     [Convert amount to USD] (REST connector) ─(rate unavailable)→ continue without it
                                │
@@ -22,10 +23,13 @@ A complete, runnable Camunda 8.8 sample: an order fulfillment process with job w
                     [Notify: completed] → (Completed)
 
   Event subprocess "Customer cancels order" (message CancelOrder, interrupting):
-    → [Undo completed work] (compensation throw → refunds the card if it was charged) → [Notify: cancelled]
+    → [Undo completed work] (compensation throw: refunds the card if charged, releases reserved stock) → [Notify: cancelled]
 
-shipping-process: [Ship order] (retries, incident on outage) → [Wait for delivery confirmation] (message)
+shipping-process: [Ship order] (uses up the reserved stock; retries, incident on outage) → [Wait for delivery confirmation] (message)
                      └─(10 min timer, non-interrupting)→ (throw DELIVERY_LATE escalation)
+
+restock-process:  (message "LowStock", key = SKU) → [Create purchase order] → (supplier delivery timer) → [Add delivered stock]
+                     └─(NOT_REORDERABLE error)→ (Not reordered: discontinued)
 ```
 
 ## What each feature looks like in code
@@ -34,9 +38,12 @@ shipping-process: [Ship order] (retries, incident on outage) → [Wait for deliv
 |---|---|
 | Main process, all BPMN patterns | `src/main/resources/camunda/order-process.bpmn` |
 | Child process (call activity, timer, escalation) | `src/main/resources/camunda/shipping-process.bpmn` |
+| Restock process (message start event with correlation key) | `src/main/resources/camunda/restock-process.bpmn`; `workers/RestockWorker.java`, `inventory/RestockTrigger.java` |
 | DMN decision table | `src/main/resources/camunda/order-approval.dmn` |
 | User task form (shows the AI review) | `src/main/resources/camunda/approve-order.form` |
 | Multi-instance task + script task (FEEL) | `Task_ReserveStock`, `Task_CheckReservations` in the BPMN; `workers/InventoryWorker.java` |
+| Inventory database with row locking (no overselling) and idempotent reservations | `inventory/InventoryService.java`, `inventory/ProductRepository.java` |
+| Compensation on a multi-instance task (release stock) + compensation throw events on failure paths | `Task_ReleaseStock`, `Event_Release*` in the BPMN |
 | Inbound webhook connector (start event) | `StartEvent_OrderReceived` in the BPMN |
 | REST connector calling a public API (frankfurter.dev) | `Task_GetUsdAmount` in the BPMN |
 | AI agent connector (Anthropic Claude) | `Task_AiRiskReview` in the BPMN |
@@ -108,6 +115,18 @@ Open **http://localhost:8081/** and log in when the browser asks (`api` / `api-s
 
 The dashboard uses the same REST API as everyone else. Because the browser remembers your login, the app rejects requests that change data when they come from another website (CSRF protection); scripts and API clients aren't affected. To log out, close the browser.
 
+## Inventory
+
+Stock lives in the app's database (`products` and `stock_reservations` tables). On first start the app creates demo products: `SKU-1` to `SKU-8` with stock, and `OOS-1`, `OOS-9`, `OOS-42`, which are discontinued with no stock.
+
+- **Reserve:** each order line reserves stock in its own parallel job. The product row is locked while it's checked and updated, so parallel orders can never oversell. A line without enough stock is marked unavailable with a reason, such as "Only 3 in stock", and the order ends as out of stock.
+- **Release (compensation):** if the order doesn't go through (out of stock, rejected, card declined, or cancelled by the customer before shipping), Camunda runs the compensation handler **Release reserved stock** and the units go back on the shelf.
+- **Use up:** when the order ships, its reservations become final and can't be released any more.
+- **Restock:** when a reservation brings a product to its reorder level, the app publishes the `LowStock` message with the SKU as correlation key. That starts **restock-process**: create a purchase order, wait for the supplier (a timer, 20 seconds by default), then add the delivered units. Camunda starts at most one restock per SKU at a time, so many orders hitting the level at once still order only once. A reorder quantity of 0 means discontinued: never restocked.
+- **Retries are safe:** every step is idempotent. Retried jobs don't reserve, release or add stock twice.
+
+In the dashboard, the **Inventory** tab lists stock, reserved units and status (In stock, Low, Out of stock, Restocking, Discontinued). You can start a restock, edit stock and reorder settings, or add products. Each order's details show its stock lines (Reserved, Shipped, Released or Unavailable).
+
 ## REST API
 
 | Method and path | What it does | Responses |
@@ -118,7 +137,12 @@ The dashboard uses the same REST API as everyone else. Because the browser remem
 | `POST /orders/{id}/delivery-confirmed` | Publishes the `DeliveryConfirmed` message | 202, 404, 409 if the order already ended |
 | `POST /orders/{id}/cancel` | Publishes `CancelOrder`: cancels and refunds if already charged | 202, 404, 409 if the order already ended |
 | `POST /orders/{id}/approval` | Body `{"approved": true, "comment": "..."}`: completes the "Approve order" user task | 202, 400, 404, 409 if not waiting for approval |
+| `GET /orders/{id}` → `reservations` | Stock lines of the order: SKU, quantity, status and reason | |
 | `GET /orders/{id}` → `process.aiReview` | The AI risk review result (recommendation, risk score, reason) once the step ran | |
+| `GET /inventory` | All products with stock, reserved units, reorder settings and status | 200 |
+| `GET /inventory/{sku}` | One product | 200, 404 |
+| `PUT /inventory/{sku}` | Body `{"name", "stock", "reorderLevel", "reorderQuantity"}`: create a product or correct it | 200, 400 |
+| `POST /inventory/{sku}/restock` | Starts restock-process now (`LowStock` message) | 202, 404, 409 if discontinued |
 | `GET /actuator/health` | Health check (no login needed) | 200 |
 
 Errors use the standard `application/problem+json` format. If Camunda can't be reached, the API answers 502.
@@ -159,7 +183,7 @@ Send one order per scenario (add `-ConfirmDelivery` to also finish the happy pat
 | Scenario | Body changes | What happens |
 |---|---|---|
 | Several items | `items = @(@{sku="SKU-1";quantity=1}, @{sku="SKU-2";quantity=3})` | One "Reserve stock" job per item (multi-instance) |
-| Out of stock | any SKU starting with `OOS-` | Ends at "Order cancelled (no stock)" with the missing SKUs |
+| Out of stock | a SKU starting with `OOS-`, or more units than in stock | Ends at "Order cancelled (no stock)"; stock of the other items is released |
 | Approval + AI review | `amount = 5000` | AI review, then a task in **Tasklist**: claim it, tick "Approve", complete |
 | VIP skips approval | `amount = 5000; customerTier = "VIP"` | DMN returns `needsApproval = false` |
 | Card declined | `paymentMethod = "DECLINED-CARD"` | BPMN error → "payment failed" path (no incident) |
@@ -169,13 +193,13 @@ Send one order per scenario (add `-ConfirmDelivery` to also finish the happy pat
 
 ## Check everything end to end
 
-With Camunda 8 Run and the app running, this script runs every scenario (API errors, dashboard login, cross-site protection, multi-instance, REST connector, approval through the API, cancellation with and without refund, card declined, incident, webhook) and checks the results:
+With Camunda 8 Run and the app running, this script runs every scenario (API errors, dashboard login, cross-site protection, multi-instance, REST connector, approval through the API, cancellation with and without refund, card declined, incident, webhook, stock reserve/release/use-up, no overselling, automatic restock) and checks the results:
 
 ```powershell
 .\scripts\verify-e2e.ps1
 ```
 
-It only creates new orders and takes about a minute.
+It only creates new orders and its own test products, and takes about 2 minutes.
 
 ## Run the tests
 
@@ -186,7 +210,9 @@ mvn test
 - `OrderApiTest`: the REST API with security, validation, approval and error responses (no Camunda needed)
 - `DashboardTest`: dashboard login, static files, config, and the cross-site request protection
 - `OrderServiceTest`: the order database logic against in-memory H2
-- `OrderProcessTest`: both processes against a real Camunda engine in Docker (Camunda Process Test), with the connectors mocked. **Skipped automatically when Docker isn't running.**
+- `InventoryServiceTest`: reserving, releasing, using up stock, reorder level, idempotent deliveries (H2)
+- `InventoryApiTest`: the inventory API with validation, restock, 404 and 409
+- `OrderProcessTest`: all three processes against a real Camunda engine in Docker (Camunda Process Test), with the connectors mocked. **Skipped automatically when Docker isn't running.**
 
 ## Run everything with Docker Compose
 
@@ -207,6 +233,7 @@ All settings are in `src/main/resources/application.yaml` and can be overridden 
 | `ORDERS_DB_URL` | H2 file in `%USERPROFILE%\.camunda8-order-demo` | Order database (any JDBC URL works with the right driver) |
 | `APP_AI_MODEL` | `claude-opus-5-5` | Claude model for the AI review |
 | `APP_OPERATE_URL`, `APP_TASKLIST_URL`, `APP_WEBHOOK_URL` | Camunda 8 Run addresses | Links shown in the dashboard |
+| `APP_SUPPLIER_LEAD_TIME` | `20s` | How long the simulated supplier takes to deliver a restock |
 
 For Camunda SaaS, set `camunda.client.mode: saas` and the client credentials from the Console.
 

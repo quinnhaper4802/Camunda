@@ -17,6 +17,10 @@
         <p class="subtitle">Camunda 8 order demo</p>
       </div>
     </div>
+    <div class="views" role="tablist" aria-label="Views">
+      <button type="button" class="view-tab active" data-view="orders" role="tab" aria-selected="true">Orders</button>
+      <button type="button" class="view-tab" data-view="inventory" role="tab" aria-selected="false">Inventory</button>
+    </div>
     <nav class="toplinks">
       <span class="live" id="live" title="Refreshes every 3 seconds"><span class="dot"></span><span id="liveText">Connecting…</span></span>
       <a id="linkOperate" href="#" target="_blank" rel="noopener">Operate ↗</a>
@@ -32,9 +36,10 @@
       <div class="tile"><span class="tile-label">Completed</span><span class="tile-value ok" id="tileCompleted">–</span></div>
       <div class="tile"><span class="tile-label">Not completed</span><span class="tile-value bad" id="tileFailed">–</span></div>
       <div class="tile"><span class="tile-label">Revenue (completed)</span><span class="tile-value" id="tileRevenue">–</span></div>
+      <button type="button" class="tile tile-button" id="tileLowStock" title="Show inventory"><span class="tile-label">Low or out of stock</span><span class="tile-value warn" id="tileLowStockValue">–</span></button>
     </section>
 
-    <div class="layout">
+    <div class="layout" id="viewOrders">
       <section class="panel orders" aria-label="Orders">
         <div class="panel-head">
           <div class="filters" role="tablist" id="filters">
@@ -100,6 +105,9 @@
 
           <div class="ai standalone" id="dAiDone" hidden></div>
 
+          <h3>Stock</h3>
+          <ul class="stock-lines" id="dStock"></ul>
+
           <h3>Details</h3>
           <dl class="facts" id="dFacts"></dl>
 
@@ -111,6 +119,24 @@
         </div>
       </aside>
     </div>
+
+    <section class="panel inventory" id="viewInventory" aria-label="Inventory" hidden>
+      <div class="panel-head">
+        <div>
+          <h2 class="panel-title">Inventory</h2>
+          <p class="muted small">Orders reserve stock; failed or cancelled orders put it back; shipping uses it up. At the reorder level, a restock process orders more.</p>
+        </div>
+        <button type="button" id="addProduct">Add product</button>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>SKU</th><th>Product</th><th class="num">In stock</th><th class="num">Reserved</th><th class="num">Reorder at</th><th class="num">Reorder qty</th><th>Status</th><th></th></tr>
+          </thead>
+          <tbody id="productRows"></tbody>
+        </table>
+      </div>
+    </section>
 
     <p class="hint">Orders can also start from the webhook: <code id="webhookUrl"></code></p>
   </main>
@@ -174,6 +200,40 @@
       </div>
     </form>
   </dialog>
+
+  <dialog id="productDialog" aria-labelledby="productDialogTitle">
+    <form id="productForm" novalidate>
+      <div class="dialog-head">
+        <h2 id="productDialogTitle">Product</h2>
+        <button type="button" class="icon" id="closeProduct" aria-label="Close">×</button>
+      </div>
+      <div class="grid">
+        <label>SKU
+          <input name="sku" required maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9-]*" placeholder="e.g. SKU-9">
+        </label>
+        <label>Name
+          <input name="name" required maxlength="120">
+        </label>
+        <label>In stock (units)
+          <input type="number" name="stock" min="0" max="1000000" required>
+        </label>
+        <label>Reorder at (units)
+          <input type="number" name="reorderLevel" min="0" max="1000000" required>
+        </label>
+        <label>Reorder quantity
+          <input type="number" name="reorderQuantity" min="0" max="1000000" required>
+        </label>
+      </div>
+      <p class="note">When stock falls to the reorder level, a restock process orders the reorder quantity from the supplier. Reorder quantity 0 means discontinued.</p>
+      <ul class="form-errors" id="productErrors" hidden></ul>
+      <div class="dialog-actions">
+        <button type="button" id="cancelProduct">Cancel</button>
+        <button type="submit" class="primary" id="saveProduct">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <datalist id="skuList"></datalist>
 
   <div class="toasts" id="toasts" aria-live="polite"></div>
 </body>
