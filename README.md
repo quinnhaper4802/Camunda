@@ -1,48 +1,62 @@
 # Camunda 8 order demo (Spring Boot)
 
-A complete, runnable Camunda 8.8 sample: an order fulfillment process with job workers, a DMN decision, a user task with a form, a BPMN error, a message, a timer, retries/incidents and automated process tests.
+A complete, runnable Camunda 8.8 sample: an order fulfillment process with job workers, DMN, a user task with a form, connectors (REST, inbound webhook, AI agent), multi-instance, a call activity, an event subprocess, compensation, escalation, an order database, a secured REST API, Docker Compose and automated tests.
 
 ```
-(Order received) → [Check stock] → <In stock?> ─no→ [Notify: out of stock] → (Cancelled)
-                                        │yes
-                                        ▼
-                     [Decide if approval is needed]  ← DMN table
-                                        │
-                              <Needs approval?> ─yes→ [Approve order] (user task) → <Approved?> ─no→ [Notify: rejected] → (Rejected)
-                                        │no                                              │yes
-                                        ▼                                                ▼
-                                  [Charge card] ──(Card declined error)──→ [Notify: payment failed] → (Cancelled)
-                                        │
-                                  [Ship order]  (retries, incident on outage)
-                                        │
-                       [Wait for delivery confirmation]  ← message "DeliveryConfirmed"
-                          │                  └──(10 min timer)──→ [Notify: delayed] → (Escalated)
-                          ▼
-                  [Notify: completed] → (Order completed)
+(Order received: API or webhook) → [Register order] → [Reserve stock] ×N (multi-instance, one per item)
+  → [Check reservations] → <In stock?> ─no→ [Notify: out of stock] → (Cancelled: no stock)
+                               │yes
+                     [Decide if approval is needed]  ← DMN
+                               │
+                      <Needs approval?> ─yes→ [AI risk review] (AI agent connector, Claude)
+                               │no                 └─(AI unavailable)→ [Mark AI review unavailable]
+                               │                   ▼
+                               │            [Approve order] (user task, shows the AI review) ─rejected→ (Rejected)
+                               ▼                   │approved
+                         [Charge card] ─(card declined)→ [Notify: payment failed] → (Payment failed)
+                               │   └ compensation: [Refund payment]
+                    [Convert amount to USD] (REST connector) ─(rate unavailable)→ continue without it
+                               │
+                    [Ship and deliver] (call activity → shipping-process)
+                               │   └─(DELIVERY_LATE escalation, non-interrupting)→ [Notify: delayed]
+                    [Notify: completed] → (Completed)
+
+  Event subprocess "Customer cancels order" (message CancelOrder, interrupting):
+    → [Undo completed work] (compensation throw → refunds the card if it was charged) → [Notify: cancelled]
+
+shipping-process: [Ship order] (retries, incident on outage) → [Wait for delivery confirmation] (message)
+                     └─(10 min timer, non-interrupting)→ (throw DELIVERY_LATE escalation)
 ```
 
-## What each Camunda feature looks like in code
+## What each feature looks like in code
 
 | Feature | Where |
 |---|---|
-| BPMN process (service, business rule, user, receive tasks, gateways, boundary events) | `src/main/resources/camunda/order-process.bpmn` |
-| DMN decision table (hit policy FIRST) | `src/main/resources/camunda/order-approval.dmn` |
-| User task form (shown in Tasklist) | `src/main/resources/camunda/approve-order.form` |
-| Auto-deploy on startup (`@Deployment`) | `OrderApplication.java` |
-| Worker with typed variables (`@VariablesAsType`) | `workers/InventoryWorker.java` |
-| Worker with single variables + **BPMN error** (`CamundaError.bpmnError`) | `workers/PaymentWorker.java` |
-| Manual complete/fail with **retries and backoff** (`autoComplete = false`) | `workers/ShippingWorker.java` |
-| One worker for many tasks via **task headers** (`@CustomHeaders`) | `workers/NotificationWorker.java` |
-| Start instances + **publish messages** with `CamundaClient` | `api/OrderController.java` |
-| Process tests (user task, message, timer, error) | `src/test/java/.../OrderProcessTest.java` |
+| Main process, all BPMN patterns | `src/main/resources/camunda/order-process.bpmn` |
+| Child process (call activity, timer, escalation) | `src/main/resources/camunda/shipping-process.bpmn` |
+| DMN decision table | `src/main/resources/camunda/order-approval.dmn` |
+| User task form (shows the AI review) | `src/main/resources/camunda/approve-order.form` |
+| Multi-instance task + script task (FEEL) | `Task_ReserveStock`, `Task_CheckReservations` in the BPMN; `workers/InventoryWorker.java` |
+| Inbound webhook connector (start event) | `StartEvent_OrderReceived` in the BPMN |
+| REST connector calling a public API (frankfurter.dev) | `Task_GetUsdAmount` in the BPMN |
+| AI agent connector (Anthropic Claude) | `Task_AiRiskReview` in the BPMN |
+| Event subprocess + compensation (refund) | `EventSubProcess_CancelOrder`, `Task_RefundPayment`; `workers/PaymentWorker.java` |
+| BPMN error from a worker (`CamundaError.bpmnError`) | `workers/PaymentWorker.java` |
+| Retries with backoff, then incident (`autoComplete = false`) | `workers/ShippingWorker.java` |
+| One worker for many tasks via task headers | `workers/NotificationWorker.java` |
+| Start instances, publish messages, query status (search API) | `process/OrderProcessService.java` |
+| Order database (JPA + H2), idempotent writes | `order/OrderService.java`, `order/OrderEntity.java` |
+| REST API, validation, error responses (ProblemDetail) | `api/OrderController.java`, `api/ApiExceptionHandler.java` |
+| API security (HTTP Basic) | `config/SecurityConfig.java` |
 
 ## Prerequisites
 
-- **Java 21** (JDK), for example: `winget install EclipseAdoptium.Temurin.21.JDK`
-- **Maven 3.9+** (or open the project in IntelliJ IDEA, which bundles Maven)
-- **Camunda 8 Run 8.8** (local Camunda: engine, Operate, Tasklist). Download it from the Camunda website (Self-Managed → Camunda 8 Run) and unzip it.
+- **Java 21**, for example `winget install EclipseAdoptium.Temurin.21.JDK`
+- **Maven 3.9+** (or IntelliJ IDEA, which bundles Maven)
+- **Camunda 8 Run 8.8** (engine, Operate, Tasklist, connectors). Download it from the Camunda website (Self-Managed → Camunda 8 Run) and unzip it.
 - Optional: **Camunda Desktop Modeler** to view and edit the `.bpmn`, `.dmn` and `.form` files
-- Only for `mvn test`: **Docker Desktop** (the tests start Camunda in a container)
+- Optional: **Docker Desktop**, for the process tests and for Docker Compose
+- Optional: an **Anthropic API key**, for the AI risk review (without it, risky orders go to manual review)
 
 ## Run it
 
@@ -52,83 +66,136 @@ A complete, runnable Camunda 8.8 sample: an order fulfillment process with job w
    .\scripts\camunda.ps1 start     # also: status, stop
    ```
 
-   The helper expects Camunda 8 Run in `%USERPROFILE%\tools\camunda8-run-8.8.49\c8run-8.8.49`. Pass `-C8RunDir <folder>` or set `C8RUN_HOME` if yours is elsewhere. You can also run `.\c8run.exe start` inside the Camunda 8 Run folder itself.
+   The helper expects Camunda 8 Run in `%USERPROFILE%\tools\camunda8-run-8.8.49\c8run-8.8.49`. Pass `-C8RunDir <folder>` or set `C8RUN_HOME` if yours is elsewhere.
 
    - Operate: http://localhost:8080/operate (login `demo` / `demo`)
-   - Tasklist: http://localhost:8080/tasklist
-   - REST API: http://localhost:8080/v2, gRPC: localhost:26500
+   - Tasklist: http://localhost:8080/tasklist (login `demo` / `demo`)
 
-2. Start this app (in this folder). It deploys the process, decision and form, then starts the workers on port **8081**:
+2. Start this app. It deploys the processes, decision and form, then starts the workers on port **8081**:
 
    ```powershell
    mvn spring-boot:run
    ```
 
-3. Place an order:
+3. Place an order (the API uses HTTP Basic auth, default `api` / `api-secret`):
 
    ```powershell
+   $cred = New-Object PSCredential("api", (ConvertTo-SecureString "api-secret" -AsPlainText -Force))
    $body = @{ customerEmail = "anna@example.com"; amount = 250; items = @(@{ sku = "SKU-1"; quantity = 2 }) } | ConvertTo-Json
-   $order = Invoke-RestMethod -Method Post -Uri http://localhost:8081/orders -ContentType "application/json" -Body $body
+   $order = Invoke-RestMethod -Method Post -Uri http://localhost:8081/orders -Credential $cred -ContentType "application/json" -Body $body
    $order
    ```
 
-   The instance runs through stock check, decision, payment and shipping, then waits for the delivery message. Watch it in Operate.
-
-4. Confirm delivery (within 10 minutes, otherwise the timer escalates):
+4. Look at the order and its live process status, then confirm delivery:
 
    ```powershell
-   Invoke-RestMethod -Method Post -Uri "http://localhost:8081/orders/$($order.orderId)/delivery-confirmed"
+   Invoke-RestMethod -Uri "http://localhost:8081/orders/$($order.orderId)" -Credential $cred | ConvertTo-Json -Depth 5
+   Invoke-RestMethod -Method Post -Uri "http://localhost:8081/orders/$($order.orderId)/delivery-confirmed" -Credential $cred
    ```
+
+## REST API
+
+| Method and path | What it does | Responses |
+|---|---|---|
+| `POST /orders` | Validates the order, saves it, starts `order-process` | 201 (Location header), 400 with field errors |
+| `GET /orders?limit=20` | Latest orders from the database (limit 1-200) | 200, 400 |
+| `GET /orders/{id}` | The order record plus live process status (active steps, incidents) from Camunda | 200, 404 |
+| `POST /orders/{id}/delivery-confirmed` | Publishes the `DeliveryConfirmed` message | 202, 404, 409 if the order already ended |
+| `POST /orders/{id}/cancel` | Publishes `CancelOrder`: cancels and refunds if already charged | 202, 404, 409 if the order already ended |
+| `GET /actuator/health` | Health check (no login needed) | 200 |
+
+Errors use the standard `application/problem+json` format. If Camunda can't be reached, the API answers 502.
+
+Request body of `POST /orders`: `customerEmail` (required), `amount` (required, > 0), `items` (1-50 of `{sku, quantity}`), optional `customerTier` (`STANDARD` or `VIP`), `paymentMethod`, `simulateShippingOutage`.
+
+## Start an order from the webhook
+
+The start event is also an inbound webhook connector. Camunda 8 Run's connectors listen on port 8086:
+
+```powershell
+$body = @{ customerEmail = "anna@example.com"; amount = 75; items = @(@{ sku = "SKU-1"; quantity = 1 }) } | ConvertTo-Json
+Invoke-RestMethod -Method Post -Uri http://localhost:8086/inbound/new-order -ContentType "application/json" -Body $body
+```
+
+You can send your own `orderId`; otherwise the process creates one starting with `WH-`. The order is stored with source `webhook`. The webhook has no authentication in this demo: turn on HMAC or basic auth in the start event's properties before exposing it.
+
+## AI risk review (optional)
+
+Orders that need approval (over 1000, not VIP) first go to an **AI agent connector**: Claude reads the order and answers with a recommendation (`APPROVE`, `REJECT` or `REVIEW`), a risk score and a reason. The approver sees this in the Tasklist form and still decides. If the AI can't run (no key, API error), the process marks the review as unavailable and continues to manual approval, so orders never get stuck.
+
+To turn it on, get an API key from the Claude Console (https://platform.claude.com), then set it as an environment variable **before** starting Camunda 8 Run, because the connectors read their secrets at startup:
+
+```powershell
+[Environment]::SetEnvironmentVariable("ANTHROPIC_API_KEY", "<your key>", "User")
+```
+
+Open a new terminal, then restart Camunda (`.\scripts\camunda.ps1 stop`, then `start`). The key stays in the connectors runtime; the BPMN only references `{{secrets.ANTHROPIC_API_KEY}}`. The model is `claude-opus-5-5` by default; set `APP_AI_MODEL` to change it.
 
 ## Try the other paths
 
-Fastest: send one order per scenario with the script (add `-ConfirmDelivery` to also finish the happy path):
+Send one order per scenario (add `-ConfirmDelivery` to also finish the happy path):
 
 ```powershell
 .\scripts\run-scenarios.ps1 -ConfirmDelivery
 ```
 
-Or change the request body of step 3 yourself:
-
 | Scenario | Body changes | What happens |
 |---|---|---|
-| Out of stock | `items = @(@{ sku = "OOS-1"; quantity = 1 })` | Ends at "Order cancelled (no stock)" |
-| Manager approval | `amount = 5000` | A task waits in **Tasklist**: claim it, tick "Approve", complete |
+| Several items | `items = @(@{sku="SKU-1";quantity=1}, @{sku="SKU-2";quantity=3})` | One "Reserve stock" job per item (multi-instance) |
+| Out of stock | any SKU starting with `OOS-` | Ends at "Order cancelled (no stock)" with the missing SKUs |
+| Approval + AI review | `amount = 5000` | AI review, then a task in **Tasklist**: claim it, tick "Approve", complete |
 | VIP skips approval | `amount = 5000; customerTier = "VIP"` | DMN returns `needsApproval = false` |
 | Card declined | `paymentMethod = "DECLINED-CARD"` | BPMN error → "payment failed" path (no incident) |
-| Technical failure | `simulateShippingOutage = $true` | 3 failed attempts, 5 s apart → **incident in Operate**. Fix: set the variable to `false` in Operate, then Retry |
-| Delivery timeout | Don't call step 4 | After 10 minutes → "Delivery escalated" |
+| Customer cancels | `POST /orders/{id}/cancel` | Event subprocess; card refunded by compensation if it was charged |
+| Technical failure | `simulateShippingOutage = $true` | 3 failed attempts, 5 s apart → **incident in Operate** (shipping-process). Fix: set the variable to `false` in Operate, then Retry |
+| Late delivery | Don't confirm delivery | After 10 minutes the child process escalates; the customer is told about the delay and the order keeps waiting |
 
-The same calls with curl:
+## Check everything end to end
 
-```bash
-curl -X POST http://localhost:8081/orders -H "Content-Type: application/json" \
-  -d '{"customerEmail":"anna@example.com","amount":250,"items":[{"sku":"SKU-1","quantity":2}]}'
+With Camunda 8 Run and the app running, this script runs every scenario (API errors, multi-instance, REST connector, approval, cancellation with and without refund, card declined, incident, webhook) and checks the results:
 
-curl -X POST http://localhost:8081/orders/ORD-XXXXXXXX/delivery-confirmed
+```powershell
+.\scripts\verify-e2e.ps1
 ```
 
-## Run the tests
+It only creates new orders and takes about a minute.
 
-Docker Desktop must be running:
+## Run the tests
 
 ```powershell
 mvn test
 ```
 
-The tests cover the happy path, out of stock, approval rejected, VIP, declined card and the delivery timer (the test moves the engine clock forward instead of waiting).
+- `OrderApiTest`: the REST API with security, validation and error responses (no Camunda needed)
+- `OrderServiceTest`: the order database logic against in-memory H2
+- `OrderProcessTest`: both processes against a real Camunda engine in Docker (Camunda Process Test), with the connectors mocked. **Skipped automatically when Docker isn't running.**
+
+## Run everything with Docker Compose
+
+```powershell
+docker compose up --build
+```
+
+This starts Elasticsearch, Camunda (engine, Operate, Tasklist), connectors and this app. Stop Camunda 8 Run first, because both use ports 26500, 9600 and 8086. URLs: app http://localhost:8081, Operate http://localhost:8088/operate (`demo` / `demo`), webhook http://localhost:8086/inbound/new-order. Set `ANTHROPIC_API_KEY` and `APP_API_PASSWORD` in your shell first if you want them. This setup is for local development; use Camunda's Helm charts for production.
 
 ## Configuration
 
-`src/main/resources/application.yaml` points to Camunda 8 Run (`http://localhost:8080` REST, `http://localhost:26500` gRPC, no auth). For other setups:
+All settings are in `src/main/resources/application.yaml` and can be overridden with environment variables:
 
-- **Docker Compose distribution**: REST is usually on `http://localhost:8088`.
-- **API auth turned on** (basic): set `camunda.client.auth.method: basic` with username and password.
-- **Camunda SaaS**: set `camunda.client.mode: saas` and the client credentials from the Console (`camunda.client.auth.client-id`, `client-secret`, and `camunda.client.cloud.cluster-id`, `region`).
+| Variable | Default | Meaning |
+|---|---|---|
+| `APP_API_USERNAME`, `APP_API_PASSWORD` | `api`, `api-secret` | Login for the REST API. **Change the password** outside local demos (the app logs a warning while the default is in use). |
+| `CAMUNDA_REST_ADDRESS`, `CAMUNDA_GRPC_ADDRESS` | `http://localhost:8080`, `http://localhost:26500` | Where Camunda runs |
+| `ORDERS_DB_URL` | H2 file in `%USERPROFILE%\.camunda8-order-demo` | Order database (any JDBC URL works with the right driver) |
+| `APP_AI_MODEL` | `claude-opus-5-5` | Claude model for the AI review |
+
+For Camunda SaaS, set `camunda.client.mode: saas` and the client credentials from the Console.
 
 ## Good practices this sample follows
 
 - **Business errors are BPMN errors** (modeled and visible in the diagram); **technical errors are retried** and become incidents.
-- **Workers are idempotent-minded**: a job can run more than once (timeouts, retries), so real payment and shipping calls should use an idempotency key such as `orderId`.
-- **Workers return only what they changed** (small variable payloads).
-- **Correlation by business key** (`orderId`), and the message TTL covers the case where the message arrives before the instance waits.
+- **Workers are idempotent**: a job can run more than once, so payment and refund reuse an earlier result for the same `orderId`, and the database uses optimistic locking.
+- **External calls degrade gracefully**: the REST and AI connectors retry, then raise a BPMN error that the process handles instead of getting stuck.
+- **Compensation instead of manual cleanup**: cancelling after payment refunds automatically.
+- **Correlation by business key** (`orderId`), and message TTLs cover messages that arrive early.
+- **Secrets stay out of the process**: the AI key is a connector secret, not a process variable.

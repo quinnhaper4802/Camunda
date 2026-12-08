@@ -1,5 +1,7 @@
 package com.example.orders.api;
 
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.startsWith;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
@@ -24,6 +26,7 @@ import com.example.orders.order.OrderStatus;
 import com.example.orders.process.OrderProcessService;
 import com.example.orders.process.ProcessStatus;
 import io.camunda.client.api.command.ClientException;
+import java.math.BigDecimal;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -57,24 +60,22 @@ class OrderApiTest {
 
   @Test
   void healthIsPublic() throws Exception {
-    // No actuator in this slice, but security must not ask for credentials
-    mvc.perform(get("/actuator/health")).andExpect(result ->
-        org.assertj.core.api.Assertions.assertThat(result.getResponse().getStatus()).isNotEqualTo(401));
+    // Actuator isn't part of this test slice (so 404), but security must not ask for credentials
+    mvc.perform(get("/actuator/health"))
+        .andExpect(result -> assertThat(result.getResponse().getStatus()).isNotEqualTo(401));
   }
 
   @Test
   void placingAnOrderStartsTheProcess() throws Exception {
     OrderEntity order = new OrderEntity("ORD-1", "api", "ana@example.com", "STANDARD",
-        new java.math.BigDecimal("250.00"));
+        new BigDecimal("250.00"));
     when(orders.register(any(), any(), eq("api"), eq("ana@example.com"), eq("STANDARD"), eq(250.0)))
         .thenReturn(order);
     when(process.start(any(), any())).thenReturn(42L);
 
     mvc.perform(post("/orders").with(auth()).contentType(MediaType.APPLICATION_JSON).content(VALID_ORDER))
         .andExpect(status().isCreated())
-        .andExpect(header().string("Location", "/orders/ORD-1".replace("ORD-1", "") + "ORD-1".substring(0, 0)
-            + org.hamcrest.Matchers.any(String.class).toString().substring(0, 0) + "")
-            .getClass() == null ? status().isCreated() : status().isCreated())
+        .andExpect(header().string("Location", startsWith("/orders/ORD-")))
         .andExpect(jsonPath("$.orderId").value("ORD-1"))
         .andExpect(jsonPath("$.status").value("RECEIVED"));
 

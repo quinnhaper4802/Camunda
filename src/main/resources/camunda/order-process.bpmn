@@ -130,7 +130,7 @@
           <zeebe:header key="elementTemplateId" value="io.camunda.connectors.agenticai.aiagent.v1" />
           <zeebe:header key="resultExpression" value="={aiReview: {&#10;  recommendation: response.responseJson.recommendation,&#10;  riskScore: response.responseJson.riskScore,&#10;  reason: response.responseJson.reason&#10;}}" />
           <!-- retry once, then give up gracefully: the manager reviews without AI -->
-          <zeebe:header key="errorExpression" value="=if error = null then null else if job.retries &gt; 1 then null else bpmnError(&#34;AI_UNAVAILABLE&#34;, error.message)" />
+          <zeebe:header key="errorExpression" value="=if error = null then null else if job.retries &gt; 1 and error.type != &#34;io.camunda.connector.api.error.ConnectorInputException&#34; then null else bpmnError(&#34;AI_UNAVAILABLE&#34;, error.message)" />
           <zeebe:header key="retryBackoff" value="PT5S" />
         </zeebe:taskHeaders>
       </bpmn:extensionElements>
@@ -252,7 +252,7 @@
           <zeebe:header key="elementTemplateId" value="io.camunda.connectors.HttpJson.v2" />
           <zeebe:header key="resultExpression" value="={amountUsd: response.body.rates.USD, exchangeRateDate: response.body.date}" />
           <!-- retry with backoff, and only on the last attempt turn the failure into a BPMN error -->
-          <zeebe:header key="errorExpression" value="=if error = null then null else if job.retries &gt; 1 then null else bpmnError(&#34;RATE_UNAVAILABLE&#34;, error.message)" />
+          <zeebe:header key="errorExpression" value="=if error = null then null else if job.retries &gt; 1 and error.type != &#34;io.camunda.connector.api.error.ConnectorInputException&#34; then null else bpmnError(&#34;RATE_UNAVAILABLE&#34;, error.message)" />
           <zeebe:header key="retryBackoff" value="PT5S" />
         </zeebe:taskHeaders>
       </bpmn:extensionElements>
