@@ -4,6 +4,8 @@ import com.example.orders.inventory.NotReorderableException;
 import com.example.orders.inventory.ProductNotFoundException;
 import com.example.orders.order.OrderConflictException;
 import com.example.orders.order.OrderNotFoundException;
+import com.example.orders.returns.ReturnConflictException;
+import com.example.orders.returns.ReturnNotFoundException;
 import io.camunda.client.api.command.ClientException;
 import jakarta.validation.ConstraintViolationException;
 import java.util.LinkedHashMap;
@@ -48,6 +50,16 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
     return problem(HttpStatus.CONFLICT, "Order state conflict", e.getMessage());
   }
 
+  @ExceptionHandler(ReturnNotFoundException.class)
+  ProblemDetail returnNotFound(ReturnNotFoundException e) {
+    return problem(HttpStatus.NOT_FOUND, "Return not found", e.getMessage());
+  }
+
+  @ExceptionHandler(ReturnConflictException.class)
+  ProblemDetail returnConflict(ReturnConflictException e) {
+    return problem(HttpStatus.CONFLICT, "Return not possible", e.getMessage());
+  }
+
   @ExceptionHandler(ConstraintViolationException.class)
   ProblemDetail invalidParameter(ConstraintViolationException e) {
     return problem(HttpStatus.BAD_REQUEST, "Invalid request", e.getMessage());
@@ -68,7 +80,7 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
     Map<String, String> errors = new LinkedHashMap<>();
     e.getBindingResult().getFieldErrors()
         .forEach(fe -> errors.putIfAbsent(fe.getField(), fe.getDefaultMessage()));
-    ProblemDetail body = problem(HttpStatus.BAD_REQUEST, "Invalid order", "Some fields are invalid.");
+    ProblemDetail body = problem(HttpStatus.BAD_REQUEST, "Invalid request", "Some fields are invalid.");
     body.setProperty("errors", errors);
     return ResponseEntity.badRequest().body(body);
   }

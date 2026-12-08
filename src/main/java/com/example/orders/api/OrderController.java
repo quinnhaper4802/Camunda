@@ -8,10 +8,13 @@ import com.example.orders.order.OrderEntity;
 import com.example.orders.order.OrderService;
 import com.example.orders.process.OrderProcessService;
 import com.example.orders.process.ProcessStatus;
+import com.example.orders.returns.ReturnService;
+import com.example.orders.returns.ReturnView;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import java.net.URI;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -31,7 +34,7 @@ import org.springframework.web.bind.annotation.RestController;
  * <ul>
  *   <li>POST /orders: place an order (starts order-process)</li>
  *   <li>GET /orders: latest orders from the database</li>
- *   <li>GET /orders/{id}: order record, stock reservations and live process status from Camunda</li>
+ *   <li>GET /orders/{id}: order record, stock reservations, returns and live process status from Camunda</li>
  *   <li>POST /orders/{id}/delivery-confirmed: the warehouse confirms delivery (message)</li>
  *   <li>POST /orders/{id}/cancel: the customer cancels (message → event subprocess + refund)</li>
  *   <li>POST /orders/{id}/approval: the approver decides (completes the user task)</li>
@@ -45,11 +48,14 @@ public class OrderController {
   private final OrderService orders;
   private final OrderProcessService process;
   private final InventoryService inventory;
+  private final ReturnService returns;
 
-  public OrderController(OrderService orders, OrderProcessService process, InventoryService inventory) {
+  public OrderController(OrderService orders, OrderProcessService process, InventoryService inventory,
+      ReturnService returns) {
     this.orders = orders;
     this.process = process;
     this.inventory = inventory;
+    this.returns = returns;
   }
 
   @PostMapping
@@ -76,8 +82,13 @@ public class OrderController {
   public Map<String, Object> getOrder(@PathVariable String orderId) {
     OrderEntity order = orders.get(orderId);
     ProcessStatus status = process.status(order.getProcessInstanceKey());
-    return Map.of("order", OrderView.of(order), "process", status,
-        "reservations", inventory.reservations(orderId));
+    Map<String, Object> body = new HashMap<>();
+    body.put("order", OrderView.of(order));
+    body.put("process", status);
+    body.put("reservations", inventory.reservations(orderId));
+    body.put("returns", returns.forOrder(orderId).stream().map(ReturnView::of).toList());
+    body.put("returnWindowEndsAt", returns.windowEnd(order)); // null unless delivered
+    return body;
   }
 
   @PostMapping("/{orderId}/delivery-confirmed")

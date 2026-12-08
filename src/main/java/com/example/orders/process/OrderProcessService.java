@@ -101,24 +101,40 @@ public class OrderProcessService {
     if (processInstanceKey == null) {
       throw new OrderConflictException("The order has no process instance yet.");
     }
-    long taskKey = camunda.newUserTaskSearchRequest()
-        .filter(f -> f.processInstanceKey(processInstanceKey)
-            .elementId(APPROVAL_TASK)
-            .state(UserTaskState.CREATED))
-        .send().join().items().stream()
-        .findFirst()
-        .orElseThrow(() -> new OrderConflictException(
-            "The order is not waiting for approval (or Camunda's search data hasn't caught up yet)."))
-        .getUserTaskKey();
-
     Map<String, Object> variables = new HashMap<>();
     variables.put("approved", approved);
     variables.put("approvalComment", comment == null ? "" : comment);
-    camunda.newCompleteUserTaskCommand(taskKey).variables(variables).send().join();
+    if (!completeOpenUserTask(processInstanceKey, APPROVAL_TASK, variables)) {
+      throw new OrderConflictException(
+          "The order is not waiting for approval (or Camunda's search data hasn't caught up yet).");
+    }
+  }
+
+  /**
+   * Completes the open user task with this element id in the process instance, as a person
+   * would in Tasklist. Returns false if no such task is open.
+   */
+  public boolean completeOpenUserTask(long processInstanceKey, String elementId, Map<String, Object> variables) {
+    var task = camunda.newUserTaskSearchRequest()
+        .filter(f -> f.processInstanceKey(processInstanceKey)
+            .elementId(elementId)
+            .state(UserTaskState.CREATED))
+        .send().join().items().stream()
+        .findFirst();
+    if (task.isEmpty()) {
+      return false;
+    }
+    camunda.newCompleteUserTaskCommand(task.get().getUserTaskKey()).variables(variables).send().join();
+    return true;
   }
 
   /** Current state, active steps and open incidents of the order and its child processes. */
   public ProcessStatus status(Long processInstanceKey) {
+    return status(processInstanceKey, true);
+  }
+
+  /** Same, for any process instance; withAiReview also reads the order's "aiReview" variable. */
+  public ProcessStatus status(Long processInstanceKey, boolean withAiReview) {
     if (processInstanceKey == null) {
       return ProcessStatus.unavailable("The process instance has not been registered yet.");
     }
@@ -154,7 +170,7 @@ public class OrderProcessService {
 
       return new ProcessStatus(true, String.valueOf(root.getState()),
           Boolean.TRUE.equals(root.getHasIncident()) || !incidents.isEmpty(),
-          steps, incidents, aiReview(processInstanceKey), null);
+          steps, incidents, withAiReview ? aiReview(processInstanceKey) : null, null);
     } catch (ClientException e) {
       // e.g. 404 right after start: the search data hasn't caught up with the engine yet
       return ProcessStatus.unavailable("Camunda could not return the status yet: " + e.getMessage());

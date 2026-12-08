@@ -1,10 +1,20 @@
 package com.example.orders.order;
 
+import jakarta.persistence.LockModeType;
 import java.util.List;
+import java.util.Optional;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 
 public interface OrderRepository extends JpaRepository<OrderEntity, String> {
 
   List<OrderEntity> findAllByOrderByCreatedAtDesc(Pageable pageable);
+
+  /** Reads an order and locks its row until the transaction ends (SELECT ... FOR UPDATE). */
+  @Lock(LockModeType.PESSIMISTIC_WRITE)
+  @Query("select o from OrderEntity o where o.orderId = :orderId")
+  Optional<OrderEntity> findForUpdate(@Param("orderId") String orderId);
 }

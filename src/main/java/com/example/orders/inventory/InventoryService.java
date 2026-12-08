@@ -88,6 +88,23 @@ public class InventoryService {
     return held.size();
   }
 
+  /**
+   * A returned order passed inspection: its shipped (committed) items go back on the shelf.
+   * Not idempotent on its own; the caller (ReturnService) guards it with the return's
+   * "restocked" flag in the same transaction. Returns the quantity added per SKU.
+   */
+  @Transactional
+  public Map<String, Integer> returnToStock(String orderId) {
+    Map<String, Integer> added = new java.util.LinkedHashMap<>();
+    for (StockReservationEntity r : reservations.findByOrderIdAndStatus(orderId, Status.COMMITTED)) {
+      products.findForUpdate(r.getSku()).ifPresent(p -> {
+        p.setStock(p.getStock() + r.getQuantity());
+        added.merge(r.getSku(), r.getQuantity(), Integer::sum);
+      });
+    }
+    return added;
+  }
+
   /** Called by the restock process: what to order. Throws if the product can't be reordered. */
   @Transactional
   public PurchaseOrder purchaseOrderFor(String sku) {

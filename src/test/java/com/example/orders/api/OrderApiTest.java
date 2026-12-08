@@ -27,6 +27,7 @@ import com.example.orders.order.OrderService;
 import com.example.orders.order.OrderStatus;
 import com.example.orders.process.OrderProcessService;
 import com.example.orders.process.ProcessStatus;
+import com.example.orders.returns.ReturnService;
 import io.camunda.client.api.command.ClientException;
 import java.math.BigDecimal;
 import java.util.List;
@@ -54,6 +55,7 @@ class OrderApiTest {
   @MockitoBean private OrderService orders;
   @MockitoBean private OrderProcessService process;
   @MockitoBean private InventoryService inventory;
+  @MockitoBean private ReturnService returns;
 
   @Test
   void requestsWithoutCredentialsAreRejected() throws Exception {
@@ -127,7 +129,8 @@ class OrderApiTest {
     mvc.perform(get("/orders/ORD-2").with(auth()))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.order.orderId").value("ORD-2"))
-        .andExpect(jsonPath("$.process.state").value("ACTIVE"));
+        .andExpect(jsonPath("$.process.state").value("ACTIVE"))
+        .andExpect(jsonPath("$.returns").isArray());
   }
 
   @Test

@@ -20,13 +20,14 @@ public record OrderView(
     String lastNotification,
     Long processInstanceKey,
     Instant createdAt,
-    Instant updatedAt) {
+    Instant updatedAt,
+    Instant completedAt) {
 
   static OrderView of(OrderEntity order) {
     return new OrderView(order.getOrderId(), order.getStatus(), order.getSource(),
         order.getCustomerEmail(), order.getCustomerTier(), order.getAmount(), order.getAmountUsd(),
         order.getTransactionId(), order.getRefundId(), order.getTrackingNumber(),
         order.getLastNotification(), order.getProcessInstanceKey(), order.getCreatedAt(),
-        order.getUpdatedAt());
+        order.getUpdatedAt(), order.getCompletedAt());
   }
 }

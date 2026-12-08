@@ -22,6 +22,7 @@ import com.example.orders.order.OrderEntity;
 import com.example.orders.order.OrderService;
 import com.example.orders.order.OrderStatus;
 import com.example.orders.process.OrderProcessService;
+import com.example.orders.returns.ReturnService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -41,6 +42,7 @@ class DashboardTest {
   @MockitoBean private OrderService orders;
   @MockitoBean private OrderProcessService process;
   @MockitoBean private InventoryService inventory;
+  @MockitoBean private ReturnService returns;
 
   @Test
   void dashboardAsksTheBrowserToLogIn() throws Exception {

@@ -1,0 +1,43 @@
+{
+  "executionPlatform": "Camunda Cloud",
+  "executionPlatformVersion": "8.8.0",
+  "exporter": {
+    "name": "Camunda Modeler",
+    "version": "5.40.0"
+  },
+  "schemaVersion": 16,
+  "id": "inspect-return",
+  "type": "default",
+  "components": [
+    {
+      "id": "Field_Summary",
+      "type": "text",
+      "text": "## Inspect return {{returnId}}\n\nOrder **{{orderId}}** from {{customerEmail}}, refund amount **{{amount}} EUR**\n\nCustomer's reason: **{{reason}}**\n\n{{customerComment}}"
+    },
+    {
+      "id": "Field_Condition",
+      "type": "select",
+      "key": "condition",
+      "label": "Condition of the item",
+      "validate": { "required": true },
+      "values": [
+        { "label": "As new (can be resold)", "value": "AS_NEW" },
+        { "label": "Used but fine (can be resold)", "value": "USED" },
+        { "label": "Damaged (cannot be resold)", "value": "DAMAGED" }
+      ]
+    },
+    {
+      "id": "Field_Accepted",
+      "type": "checkbox",
+      "key": "accepted",
+      "label": "Accept the return and refund the customer",
+      "defaultValue": true
+    },
+    {
+      "id": "Field_InspectionNote",
+      "type": "textarea",
+      "key": "inspectionNote",
+      "label": "Note (optional, shown to the customer if rejected)"
+    }
+  ]
+}

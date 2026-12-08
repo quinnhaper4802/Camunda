@@ -1,6 +1,6 @@
 # Camunda 8 order demo (Spring Boot)
 
-A complete, runnable Camunda 8.8 sample: an order fulfillment process with job workers, DMN, a user task with a form, connectors (REST, inbound webhook, AI agent), multi-instance, a call activity, an event subprocess, compensation, escalation, an order database, real inventory with automatic restocking, a secured REST API, a web dashboard, Docker Compose and automated tests.
+A complete, runnable Camunda 8.8 sample: an order fulfillment process with job workers, DMN, a user task with a form, connectors (REST, inbound webhook, AI agent), multi-instance, a call activity, an event subprocess, compensation, escalation, an order database, real inventory with automatic restocking, customer returns with a warehouse inspection, a secured REST API, a web dashboard, Docker Compose and automated tests.
 
 ```
 (Order received: API or webhook) → [Register order] → [Reserve stock] ×N (multi-instance, one per item)
@@ -30,6 +30,14 @@ shipping-process: [Ship order] (uses up the reserved stock; retries, incident on
 
 restock-process:  (message "LowStock", key = SKU) → [Create purchase order] → (supplier delivery timer) → [Add delivered stock]
                      └─(NOT_REORDERABLE error)→ (Not reordered: discontinued)
+
+return-process:   (return requested) → [Create return label] → [Notify: label] → <event-based gateway>
+                     ├─(message "ReturnItemReceived", key = returnId)→ [Inspect returned item] (user task)
+                     │      ├─ accepted → [Refund customer] → <resellable?> ─ yes → [Put item back in stock]
+                     │      │                                                └ no (damaged) ──────────┐
+                     │      │                                             [Notify: refunded] ←───────┘
+                     │      └─ rejected → [Notify: rejected]
+                     └─(shipping deadline timer, 14 days)→ [Notify: expired]
 ```
 
 ## What each feature looks like in code
@@ -39,6 +47,8 @@ restock-process:  (message "LowStock", key = SKU) → [Create purchase order] �
 | Main process, all BPMN patterns | `src/main/resources/camunda/order-process.bpmn` |
 | Child process (call activity, timer, escalation) | `src/main/resources/camunda/shipping-process.bpmn` |
 | Restock process (message start event with correlation key) | `src/main/resources/camunda/restock-process.bpmn`; `workers/RestockWorker.java`, `inventory/RestockTrigger.java` |
+| Return process (event-based gateway: message vs. timer, user task, gateway on form data) | `src/main/resources/camunda/return-process.bpmn`, `inspect-return.form`; `workers/ReturnWorker.java` |
+| Return rules (only delivered orders, return window, one open return per order) | `returns/ReturnService.java` |
 | DMN decision table | `src/main/resources/camunda/order-approval.dmn` |
 | User task form (shows the AI review) | `src/main/resources/camunda/approve-order.form` |
 | Multi-instance task + script task (FEEL) | `Task_ReserveStock`, `Task_CheckReservations` in the BPMN; `workers/InventoryWorker.java` |
@@ -56,7 +66,7 @@ restock-process:  (message "LowStock", key = SKU) → [Create purchase order] �
 | REST API, validation, error responses (ProblemDetail) | `api/OrderController.java`, `api/ApiExceptionHandler.java` |
 | API security (HTTP Basic) + cross-site request protection | `config/SecurityConfig.java`, `config/SameOriginFilter.java` |
 | Web dashboard (plain HTML/CSS/JS, no build step) | `src/main/resources/static/`, `api/DashboardController.java` |
-| Complete a user task from your own app (approval) | `process/OrderProcessService.java` (`decideApproval`) |
+| Complete a user task from your own app (approval, return inspection) | `process/OrderProcessService.java` (`completeOpenUserTask`), `process/ReturnProcessService.java` |
 
 ## Prerequisites
 
@@ -112,6 +122,7 @@ Open **http://localhost:8081/** and log in when the browser asks (`api` / `api-s
 - open an order to see where it is in the process (including the shipping child process), its incidents, and the AI risk review
 - **approve or reject** orders waiting for approval, with a comment (the same as Tasklist, without leaving the page)
 - confirm delivery, cancel an order, or jump to the instance in Operate
+- **request a return** for a delivered order, then follow it in the **Returns** tab: record that the parcel arrived, and inspect it (condition, accept and refund, or reject)
 
 The dashboard uses the same REST API as everyone else. Because the browser remembers your login, the app rejects requests that change data when they come from another website (CSRF protection); scripts and API clients aren't affected. To log out, close the browser.
 
@@ -127,6 +138,17 @@ Stock lives in the app's database (`products` and `stock_reservations` tables). 
 
 In the dashboard, the **Inventory** tab lists stock, reserved units and status (In stock, Low, Out of stock, Restocking, Discontinued). You can start a restock, edit stock and reorder settings, or add products. Each order's details show its stock lines (Reserved, Shipped, Released or Unavailable).
 
+## Returns
+
+A delivered (completed) order can be returned within the **return window** (14 days after delivery by default). The whole order is returned. Requesting a return starts **return-process**:
+
+1. **Return label:** the app creates a label and sends it to the customer. Status: Awaiting item.
+2. **Wait for the parcel or the deadline** (event-based gateway): whichever comes first wins. When the warehouse records that the parcel arrived (the `ReturnItemReceived` message, correlated by return id), the process moves on. If nothing arrives before the shipping deadline (14 days by default), the return expires and the customer is told. An expired return can be requested again while the window is still open.
+3. **Inspect returned item** (user task with the `inspect-return` form, in Tasklist or the dashboard): the warehouse picks the condition (as new, used, damaged), accepts or rejects, and can add a note.
+4. **Accepted:** the order amount is refunded. Items in sellable condition go back in stock; damaged items don't. **Rejected:** no refund, and the customer gets the note.
+
+An order has at most one return (unless the earlier one expired). Refund and restock are idempotent: a retried job never refunds or restocks twice. Return statuses: Requested, Awaiting item, Inspecting, Refunded, Rejected, Expired.
+
 ## REST API
 
 | Method and path | What it does | Responses |
@@ -139,6 +161,12 @@ In the dashboard, the **Inventory** tab lists stock, reserved units and status (
 | `POST /orders/{id}/approval` | Body `{"approved": true, "comment": "..."}`: completes the "Approve order" user task | 202, 400, 404, 409 if not waiting for approval |
 | `GET /orders/{id}` → `reservations` | Stock lines of the order: SKU, quantity, status and reason | |
 | `GET /orders/{id}` → `process.aiReview` | The AI risk review result (recommendation, risk score, reason) once the step ran | |
+| `GET /orders/{id}` → `returns`, `returnWindowEndsAt` | The order's returns, and when its return window ends (null unless delivered) | |
+| `POST /orders/{id}/returns` | Body `{"reason": "CHANGED_MIND", "comment": "..."}` (reason: `CHANGED_MIND`, `DAMAGED`, `WRONG_ITEM`, `NOT_AS_DESCRIBED`, `OTHER`): starts `return-process` | 201 (Location header), 400, 404, 409 if not delivered, window closed or already returned |
+| `GET /returns?limit=20` | Latest returns (limit 1-200) | 200, 400 |
+| `GET /returns/{id}` | The return record plus live process status | 200, 404 |
+| `POST /returns/{id}/item-received` | The parcel arrived: publishes `ReturnItemReceived` | 202, 404, 409 if not awaiting the item |
+| `POST /returns/{id}/inspection` | Body `{"accepted": true, "condition": "AS_NEW", "note": "..."}` (condition: `AS_NEW`, `USED`, `DAMAGED`): completes the inspection user task | 202, 400, 404, 409 if not waiting for inspection |
 | `GET /inventory` | All products with stock, reserved units, reorder settings and status | 200 |
 | `GET /inventory/{sku}` | One product | 200, 404 |
 | `PUT /inventory/{sku}` | Body `{"name", "stock", "reorderLevel", "reorderQuantity"}`: create a product or correct it | 200, 400 |
@@ -189,17 +217,18 @@ Send one order per scenario (add `-ConfirmDelivery` to also finish the happy pat
 | Card declined | `paymentMethod = "DECLINED-CARD"` | BPMN error → "payment failed" path (no incident) |
 | Customer cancels | `POST /orders/{id}/cancel` | Event subprocess; card refunded by compensation if it was charged |
 | Technical failure | `simulateShippingOutage = $true` | 3 failed attempts, 5 s apart → **incident in Operate** (shipping-process). Fix: set the variable to `false` in Operate, then Retry |
+| Return | Order delivered, then **Request return** in the dashboard | Label sent; "Item arrived at warehouse", then inspect: refund + restock, refund only (damaged) or rejected |
 | Late delivery | Don't confirm delivery | After 10 minutes the child process escalates; the customer is told about the delay and the order keeps waiting |
 
 ## Check everything end to end
 
-With Camunda 8 Run and the app running, this script runs every scenario (API errors, dashboard login, cross-site protection, multi-instance, REST connector, approval through the API, cancellation with and without refund, card declined, incident, webhook, stock reserve/release/use-up, no overselling, automatic restock) and checks the results:
+With Camunda 8 Run and the app running, this script runs every scenario (API errors, dashboard login, cross-site protection, multi-instance, REST connector, approval through the API, cancellation with and without refund, card declined, incident, webhook, stock reserve/release/use-up, no overselling, automatic restock, returns with refund, restock, damage and rejection) and checks the results:
 
 ```powershell
 .\scripts\verify-e2e.ps1
 ```
 
-It only creates new orders and its own test products, and takes about 2 minutes.
+It only creates new orders and its own test products, and takes about 2-3 minutes. To also check that a return expires, start the app with a short deadline (`$env:APP_RETURN_SHIPPING_DEADLINE = "45s"`) and run the script with `-ReturnExpirySeconds 45`.
 
 ## Run the tests
 
@@ -212,7 +241,9 @@ mvn test
 - `OrderServiceTest`: the order database logic against in-memory H2
 - `InventoryServiceTest`: reserving, releasing, using up stock, reorder level, idempotent deliveries (H2)
 - `InventoryApiTest`: the inventory API with validation, restock, 404 and 409
-- `OrderProcessTest`: all three processes against a real Camunda engine in Docker (Camunda Process Test), with the connectors mocked. **Skipped automatically when Docker isn't running.**
+- `ReturnServiceTest`: return rules (delivered only, window, one return per order) and idempotent refund and restock (H2)
+- `ReturnApiTest`: the returns API with validation, 404, 409 and the calls into Camunda
+- `OrderProcessTest`: all four processes against a real Camunda engine in Docker (Camunda Process Test), with the connectors mocked. **Skipped automatically when Docker isn't running.**
 
 ## Run everything with Docker Compose
 
@@ -234,6 +265,8 @@ All settings are in `src/main/resources/application.yaml` and can be overridden 
 | `APP_AI_MODEL` | `claude-opus-5-5` | Claude model for the AI review |
 | `APP_OPERATE_URL`, `APP_TASKLIST_URL`, `APP_WEBHOOK_URL` | Camunda 8 Run addresses | Links shown in the dashboard |
 | `APP_SUPPLIER_LEAD_TIME` | `20s` | How long the simulated supplier takes to deliver a restock |
+| `APP_RETURN_WINDOW` | `14d` | How long after delivery a return can be requested |
+| `APP_RETURN_SHIPPING_DEADLINE` | `14d` | How long the customer then has to send the item back before the return expires |
 
 For Camunda SaaS, set `camunda.client.mode: saas` and the client credentials from the Console.
 

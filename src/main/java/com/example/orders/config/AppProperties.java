@@ -9,7 +9,7 @@ import org.springframework.validation.annotation.Validated;
 /** Settings under "app." in application.yaml (overridable with environment variables). */
 @Validated
 @ConfigurationProperties(prefix = "app")
-public record AppProperties(Security security, Ai ai, Ui ui, Inventory inventory) {
+public record AppProperties(Security security, Ai ai, Ui ui, Inventory inventory, Returns returns) {
 
   /** Credentials for this app's own REST API. */
   public record Security(@NotBlank String username, @NotBlank String password) {}
@@ -17,9 +17,15 @@ public record AppProperties(Security security, Ai ai, Ui ui, Inventory inventory
   /** Anthropic model used by the "AI risk review" step. */
   public record Ai(@NotBlank String model) {}
 
-  /** Links shown in the web dashboard (they differ between Camunda 8 Run and Docker Compose). */
   /** How long the simulated supplier takes to deliver a restock (restock-process timer). */
   public record Inventory(@NotNull Duration supplierLeadTime) {}
 
+  /**
+   * Returns: how long after delivery a return can be requested, and how long the customer then
+   * has to send the item back (the return-process deadline timer).
+   */
+  public record Returns(@NotNull Duration window, @NotNull Duration shippingDeadline) {}
+
+  /** Links shown in the web dashboard (they differ between Camunda 8 Run and Docker Compose). */
   public record Ui(@NotBlank String operateUrl, @NotBlank String tasklistUrl, @NotBlank String webhookUrl) {}
 }

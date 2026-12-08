@@ -20,6 +20,7 @@
     <div class="views" role="tablist" aria-label="Views">
       <button type="button" class="view-tab active" data-view="orders" role="tab" aria-selected="true">Orders</button>
       <button type="button" class="view-tab" data-view="inventory" role="tab" aria-selected="false">Inventory</button>
+      <button type="button" class="view-tab" data-view="returns" role="tab" aria-selected="false">Returns</button>
     </div>
     <nav class="toplinks">
       <span class="live" id="live" title="Refreshes every 3 seconds"><span class="dot"></span><span id="liveText">Connecting…</span></span>
@@ -37,6 +38,7 @@
       <div class="tile"><span class="tile-label">Not completed</span><span class="tile-value bad" id="tileFailed">–</span></div>
       <div class="tile"><span class="tile-label">Revenue (completed)</span><span class="tile-value" id="tileRevenue">–</span></div>
       <button type="button" class="tile tile-button" id="tileLowStock" title="Show inventory"><span class="tile-label">Low or out of stock</span><span class="tile-value warn" id="tileLowStockValue">–</span></button>
+      <button type="button" class="tile tile-button" id="tileReturns" title="Show returns"><span class="tile-label">Open returns</span><span class="tile-value" id="tileReturnsValue">–</span></button>
     </section>
 
     <div class="layout" id="viewOrders">
@@ -111,9 +113,16 @@
           <h3>Details</h3>
           <dl class="facts" id="dFacts"></dl>
 
+          <div id="dReturnsBox" hidden>
+            <h3>Returns</h3>
+            <ul class="stock-lines" id="dReturns"></ul>
+            <p class="note" id="dReturnWindow"></p>
+          </div>
+
           <div class="actions">
             <button type="button" id="btnDeliver">Confirm delivery</button>
             <button class="danger-outline" type="button" id="btnCancel">Cancel order</button>
+            <button type="button" id="btnRequestReturn" hidden>Request return</button>
             <a class="button-link" id="dOperate" href="#" target="_blank" rel="noopener">Open in Operate ↗</a>
           </div>
         </div>
@@ -137,6 +146,80 @@
         </table>
       </div>
     </section>
+
+    <div class="layout" id="viewReturns" hidden>
+      <section class="panel returns" aria-label="Returns">
+        <div class="panel-head">
+          <div>
+            <h2 class="panel-title">Returns</h2>
+            <p class="muted small">Delivered orders can be returned within the return window. The warehouse inspects each parcel; accepted returns are refunded and resellable items go back in stock.</p>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Return</th><th>Order</th><th>Reason</th><th class="num">Refund</th><th>Status</th><th>Requested</th></tr>
+            </thead>
+            <tbody id="returnRows"></tbody>
+          </table>
+          <div class="empty" id="returnsEmpty" hidden>
+            <p>No returns yet. Open a completed order and choose “Request return”.</p>
+          </div>
+        </div>
+      </section>
+
+      <aside class="panel detail" id="returnDetail" aria-label="Return details">
+        <div class="placeholder" id="rPlaceholder">
+          <p>Select a return to see where it is and to record the warehouse steps.</p>
+        </div>
+        <div id="rBody" hidden>
+          <div class="detail-head">
+            <div>
+              <h2 id="rReturnId"></h2>
+              <p class="muted" id="rMeta"></p>
+            </div>
+            <span class="badge" id="rStatus"></span>
+          </div>
+
+          <div class="callout info" id="rAwaiting" hidden>
+            <h3>Waiting for the parcel</h3>
+            <p>The customer has the return label. When the parcel arrives at the warehouse, record it here.</p>
+            <div class="actions">
+              <button class="primary" type="button" id="btnItemReceived">Item arrived at warehouse</button>
+            </div>
+          </div>
+
+          <div class="callout warn" id="rInspect" hidden>
+            <h3>Inspect the returned item</h3>
+            <label for="rCondition">Condition</label>
+            <select id="rCondition">
+              <option value="AS_NEW">As new: back in stock</option>
+              <option value="USED">Used but sellable: back in stock</option>
+              <option value="DAMAGED">Damaged: not resellable</option>
+            </select>
+            <label for="rNote">Note (optional, shown to the customer if rejected)</label>
+            <textarea id="rNote" rows="2" maxlength="500" placeholder="What you found"></textarea>
+            <div class="actions">
+              <button class="ok-btn" type="button" id="btnAcceptReturn">Accept and refund</button>
+              <button class="danger" type="button" id="btnRejectReturn">Reject return</button>
+            </div>
+          </div>
+
+          <div class="callout bad" id="rIncidents" hidden></div>
+
+          <h3>Where it is now</h3>
+          <ul class="steps" id="rSteps"></ul>
+
+          <h3>Details</h3>
+          <dl class="facts" id="rFacts"></dl>
+
+          <div class="actions">
+            <button type="button" id="btnOpenOrder">Open order</button>
+            <a class="button-link" id="rOperate" href="#" target="_blank" rel="noopener">Open in Operate ↗</a>
+          </div>
+        </div>
+      </aside>
+    </div>
 
     <p class="hint">Orders can also start from the webhook: <code id="webhookUrl"></code></p>
   </main>
@@ -229,6 +312,36 @@
       <div class="dialog-actions">
         <button type="button" id="cancelProduct">Cancel</button>
         <button type="submit" class="primary" id="saveProduct">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="returnDialog" aria-labelledby="returnDialogTitle">
+    <form id="returnForm" novalidate>
+      <div class="dialog-head">
+        <h2 id="returnDialogTitle">Request return</h2>
+        <button type="button" class="icon" id="closeReturn" aria-label="Close">×</button>
+      </div>
+      <p class="muted" id="returnDialogInfo"></p>
+      <div class="grid one">
+        <label>Reason
+          <select name="reason" required>
+            <option value="CHANGED_MIND">Changed my mind</option>
+            <option value="DAMAGED">Arrived damaged</option>
+            <option value="WRONG_ITEM">Wrong item</option>
+            <option value="NOT_AS_DESCRIBED">Not as described</option>
+            <option value="OTHER">Other</option>
+          </select>
+        </label>
+        <label>Comment (optional)
+          <textarea name="comment" rows="3" maxlength="500" placeholder="Anything the warehouse should know"></textarea>
+        </label>
+      </div>
+      <p class="note">Starts the return process: the customer gets a return label and has a deadline to send the item back. The whole order is returned and refunded if the inspection accepts it.</p>
+      <ul class="form-errors" id="returnErrors" hidden></ul>
+      <div class="dialog-actions">
+        <button type="button" id="cancelReturn">Cancel</button>
+        <button type="submit" class="primary" id="submitReturn">Request return</button>
       </div>
     </form>
   </dialog>

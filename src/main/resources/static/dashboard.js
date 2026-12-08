@@ -1,4 +1,4 @@
-// Order desk: a small dashboard on top of this app's REST API (/orders).
+// Order desk: a small dashboard on top of this app's REST API (/orders, /inventory, /returns).
 // No framework and no build step. The browser handles the login (HTTP Basic) and sends it
 // with every request to this origin, so fetch() needs no credentials here.
 "use strict";
@@ -31,6 +31,24 @@ const RESERVATION_STATUS = {
   RELEASED: { label: "Released", tone: "" },
   UNAVAILABLE: { label: "Unavailable", tone: "bad" },
 };
+const RETURN_STATUS = {
+  REQUESTED: { label: "Requested", tone: "" },
+  AWAITING_ITEM: { label: "Awaiting item", tone: "info" },
+  INSPECTING: { label: "Inspecting", tone: "warn" },
+  REFUNDED: { label: "Refunded", tone: "ok" },
+  REJECTED: { label: "Rejected", tone: "bad" },
+  EXPIRED: { label: "Expired", tone: "" },
+};
+const RETURN_FINAL = new Set(["REFUNDED", "REJECTED", "EXPIRED"]);
+const REASONS = {
+  CHANGED_MIND: "Changed mind",
+  DAMAGED: "Arrived damaged",
+  WRONG_ITEM: "Wrong item",
+  NOT_AS_DESCRIBED: "Not as described",
+  OTHER: "Other",
+};
+const CONDITIONS = { AS_NEW: "As new", USED: "Used", DAMAGED: "Damaged" };
+const INSPECT_STEP = "UserTask_InspectReturn";
 const APPROVAL_STEP = "UserTask_ApproveOrder";
 const DELIVERY_STEP = "ReceiveTask_AwaitDelivery";
 
@@ -44,12 +62,17 @@ const PRESETS = {
   outage: { amount: 60, outage: true, items: [["SKU-1", 1]] },
 };
 
-const state = { orders: [], products: [], view: "orders", filter: "all", search: "", selectedId: null, detail: null, config: null, busy: false, editingSku: null };
+const state = {
+  orders: [], products: [], returns: [], view: "orders", filter: "all", search: "",
+  selectedId: null, detail: null, returnId: null, returnDetail: null,
+  config: null, busy: false, editingSku: null,
+};
 
 const $ = (id) => document.getElementById(id);
 const eur = new Intl.NumberFormat("en", { style: "currency", currency: "EUR" });
 const usd = new Intl.NumberFormat("en", { style: "currency", currency: "USD" });
 const relative = new Intl.RelativeTimeFormat("en", { numeric: "auto" });
+const dateTime = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short" });
 
 function escapeHtml(value) {
   return String(value ?? "").replace(/[&<>"']/g, (c) =>
@@ -110,14 +133,18 @@ async function refresh() {
   if (state.busy) return;
   state.busy = true;
   try {
-    [state.orders, state.products] = await Promise.all([api("/orders?limit=200"), api("/inventory")]);
+    [state.orders, state.products, state.returns] = await Promise.all(
+      [api("/orders?limit=200"), api("/inventory"), api("/returns?limit=200")]);
     renderTiles();
     renderTable();
     renderInventory();
-    if (state.selectedId) {
-      state.detail = await api(`/orders/${encodeURIComponent(state.selectedId)}`);
-      renderDetail();
-    }
+    renderReturns();
+    const [detail, returnDetail] = await Promise.all([
+      state.selectedId ? api(`/orders/${encodeURIComponent(state.selectedId)}`) : null,
+      state.returnId ? api(`/returns/${encodeURIComponent(state.returnId)}`) : null,
+    ]);
+    if (detail && detail.order.orderId === state.selectedId) { state.detail = detail; renderDetail(); }
+    if (returnDetail && returnDetail.return.returnId === state.returnId) { state.returnDetail = returnDetail; renderReturnDetail(); }
     setLive(true, "Live · updated " + new Date().toLocaleTimeString());
   } catch (e) {
     setLive(false, e.status === 401 ? "Login needed: reload the page" : "App not reachable");
@@ -143,6 +170,7 @@ function renderTiles() {
   const revenue = o.filter((x) => x.status === "COMPLETED").reduce((sum, x) => sum + Number(x.amount || 0), 0);
   $("tileRevenue").textContent = eur.format(revenue);
   $("tileLowStockValue").textContent = state.products.filter((p) => p.status === "LOW" || p.status === "OUT_OF_STOCK" || p.status === "RESTOCKING").length;
+  $("tileReturnsValue").textContent = state.returns.filter((r) => !RETURN_FINAL.has(r.status)).length;
 }
 
 // ---------- Views ----------
@@ -156,6 +184,7 @@ function showView(view) {
   });
   $("viewOrders").hidden = view !== "orders";
   $("viewInventory").hidden = view !== "inventory";
+  $("viewReturns").hidden = view !== "returns";
 }
 
 // ---------- Inventory ----------
@@ -329,6 +358,8 @@ function renderDetail() {
   ].filter(([, v]) => v);
   $("dFacts").innerHTML = facts.map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd>`).join("");
 
+  renderOrderReturns(order);
+
   // Actions
   const final = FINAL.has(order.status);
   $("btnDeliver").disabled = !has(DELIVERY_STEP);
@@ -338,6 +369,33 @@ function renderDetail() {
   const operate = state.config && order.processInstanceKey;
   $("dOperate").hidden = !operate;
   if (operate) $("dOperate").href = `${state.config.operateUrl}/processes/${order.processInstanceKey}`;
+}
+
+/** The order's returns, and whether a new one can be requested (mirrors the server's rules). */
+function renderOrderReturns(order) {
+  const returns = state.detail.returns || [];
+  const windowEnd = state.detail.returnWindowEndsAt ? new Date(state.detail.returnWindowEndsAt) : null;
+  const delivered = order.status === "COMPLETED";
+  $("dReturnsBox").hidden = !delivered && returns.length === 0;
+  $("dReturns").innerHTML = returns.length
+    ? returns.map((r) => `
+      <li class="has-link"><button type="button" class="return-link" data-return="${escapeHtml(r.returnId)}">
+        <span class="order-id">${escapeHtml(r.returnId)}</span>
+        <span class="why">${escapeHtml(REASONS[r.reason] || r.reason)}</span>${badge(r.status, RETURN_STATUS)}
+      </button></li>`).join("")
+    : `<li class="muted">No returns</li>`;
+
+  const windowOpen = windowEnd && windowEnd > new Date();
+  const blocking = returns.find((r) => r.status !== "EXPIRED");
+  $("dReturnWindow").textContent = !delivered ? ""
+    : windowOpen ? `Return window open until ${dateTime.format(windowEnd)}.`
+    : windowEnd ? `Return window closed on ${dateTime.format(windowEnd)}.` : "";
+
+  const button = $("btnRequestReturn");
+  button.hidden = !delivered;
+  button.disabled = !windowOpen || !!blocking;
+  button.title = blocking ? `Already has return ${blocking.returnId}`
+    : !windowOpen ? "The return window has closed" : "Starts the return process";
 }
 
 function renderAi(review, waitingApproval) {
@@ -389,6 +447,139 @@ function decide(approved) {
     () => api(`/orders/${encodeURIComponent(id)}/approval`, { method: "POST", body: { approved, comment: $("dComment").value.trim() } }),
     approved ? `${id} approved: payment and shipping start now` : `${id} rejected: the customer is told`)
     .then(() => { $("dComment").value = ""; });
+}
+
+// ---------- Returns ----------
+
+function renderReturns() {
+  $("returnsEmpty").hidden = state.returns.length > 0;
+  $("returnRows").innerHTML = state.returns.map((r) => `
+    <tr data-return="${escapeHtml(r.returnId)}" tabindex="0" class="${r.returnId === state.returnId ? "selected" : ""}">
+      <td><span class="order-id">${escapeHtml(r.returnId)}</span></td>
+      <td><span class="order-id">${escapeHtml(r.orderId)}</span></td>
+      <td>${escapeHtml(REASONS[r.reason] || r.reason)}</td>
+      <td class="num">${r.refundAmount != null ? eur.format(r.refundAmount) : "–"}</td>
+      <td>${badge(r.status, RETURN_STATUS)}</td>
+      <td title="${escapeHtml(r.createdAt)}">${escapeHtml(ago(r.createdAt))}</td>
+    </tr>`).join("");
+}
+
+function selectReturn(returnId) {
+  showView("returns");
+  if (state.returnId !== returnId) {
+    $("rNote").value = "";
+    $("rCondition").value = "AS_NEW";
+  }
+  state.returnId = returnId;
+  state.returnDetail = null;
+  renderReturns();
+  $("rPlaceholder").hidden = true;
+  $("rBody").hidden = false;
+  $("rReturnId").textContent = returnId;
+  $("rMeta").textContent = "Loading…";
+  api(`/returns/${encodeURIComponent(returnId)}`)
+    .then((d) => { if (state.returnId === returnId) { state.returnDetail = d; renderReturnDetail(); } })
+    .catch((e) => toast(e.message, true));
+}
+
+function renderReturnDetail() {
+  const { return: ret, process } = state.returnDetail;
+  const steps = process.activeSteps || [];
+  const has = (id) => steps.some((s) => s.elementId === id);
+
+  $("rReturnId").textContent = ret.returnId;
+  $("rStatus").outerHTML = badge(ret.status, RETURN_STATUS).replace("<span ", '<span id="rStatus" ');
+  $("rMeta").textContent = `For order ${ret.orderId} · requested ${ago(ret.createdAt)}` +
+    (ret.processInstanceKey ? ` · instance ${ret.processInstanceKey}` : "");
+
+  $("rAwaiting").hidden = ret.status !== "AWAITING_ITEM";
+  $("rInspect").hidden = !(ret.status === "INSPECTING" && has(INSPECT_STEP));
+
+  const incidents = process.incidents || [];
+  $("rIncidents").hidden = incidents.length === 0;
+  $("rIncidents").innerHTML = incidents.map((i) => `
+    <strong>Incident in ${escapeHtml(i.process)} at ${escapeHtml(i.elementId)}</strong>
+    <p>${escapeHtml(i.errorMessage || i.errorType)}</p>`).join("") +
+    (incidents.length ? `<p>Fix the cause, then retry it in Operate.</p>` : "");
+
+  let stepsHtml;
+  if (!process.available) {
+    stepsHtml = `<li class="done"><span class="pulse"></span>${escapeHtml(process.note || "Status not available yet")}</li>`;
+  } else if (steps.length) {
+    stepsHtml = steps.map((s) => `
+      <li><span class="pulse"></span>${escapeHtml(s.elementName || s.elementId)}
+      <span class="proc">${escapeHtml(s.process)}</span></li>`).join("");
+  } else {
+    const text = process.state === "COMPLETED" ? "Process finished" : process.state === "TERMINATED" ? "Process stopped" : "Between steps…";
+    stepsHtml = `<li class="done"><span class="pulse"></span>${escapeHtml(text)}</li>`;
+  }
+  $("rSteps").innerHTML = stepsHtml;
+
+  const facts = [
+    ["Order", ret.orderId],
+    ["Reason", REASONS[ret.reason] || ret.reason],
+    ["Comment", ret.customerComment],
+    ["Return label", ret.returnLabel],
+    ["Condition", CONDITIONS[ret.condition] || ret.condition],
+    ["Inspection note", ret.inspectionNote],
+    ["Refund", ret.refundId ? `${eur.format(ret.refundAmount)} (${ret.refundId})` : null],
+    ["Back in stock", ret.status === "REFUNDED" || ret.restocked ? (ret.restocked ? "Yes" : "No (not resellable)") : null],
+    ["Last message", ret.lastNotification],
+    ["Updated", ago(ret.updatedAt)],
+  ].filter(([, v]) => v);
+  $("rFacts").innerHTML = facts.map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd>`).join("");
+
+  const operate = state.config && ret.processInstanceKey;
+  $("rOperate").hidden = !operate;
+  if (operate) $("rOperate").href = `${state.config.operateUrl}/processes/${ret.processInstanceKey}`;
+}
+
+function openReturnDialog() {
+  const order = state.detail && state.detail.order;
+  if (!order) return;
+  const form = $("returnForm");
+  form.reason.value = "CHANGED_MIND";
+  form.comment.value = "";
+  $("returnDialogInfo").textContent = `Order ${order.orderId} · ${eur.format(order.amount)} · ${order.customerEmail}`;
+  $("returnErrors").hidden = true;
+  $("returnDialog").showModal();
+  form.reason.focus();
+}
+
+async function submitReturn(event) {
+  event.preventDefault();
+  const orderId = state.selectedId;
+  const form = $("returnForm");
+  const button = $("submitReturn");
+  button.disabled = true;
+  try {
+    const ret = await api(`/orders/${encodeURIComponent(orderId)}/returns`, {
+      method: "POST", body: { reason: form.reason.value, comment: form.comment.value.trim() },
+    });
+    $("returnDialog").close();
+    toast(`Return ${ret.returnId} requested: a return label is on its way to the customer`);
+    await refresh();
+    selectReturn(ret.returnId);
+  } catch (e) {
+    showErrors("returnErrors", e.data && e.data.errors
+      ? Object.entries(e.data.errors).map(([f, m]) => `${f}: ${m}`) : [e.message]);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function inspectReturn(accepted) {
+  const id = state.returnId;
+  const condition = $("rCondition").value;
+  const button = accepted ? $("btnAcceptReturn") : $("btnRejectReturn");
+  runAction(button, accepted ? "Refunding…" : "Rejecting…",
+    () => api(`/returns/${encodeURIComponent(id)}/inspection`, {
+      method: "POST", body: { accepted, condition, note: $("rNote").value.trim() },
+    }),
+    accepted
+      ? `${id} accepted: refund${condition === "DAMAGED" ? " (item not restocked: damaged)" : " and restock"} start now`
+      : `${id} rejected: the customer is told`)
+    .then(() => { $("rNote").value = ""; });
 }
 
 // ---------- New order dialog ----------
@@ -513,6 +704,37 @@ function init() {
     if (restockBtn) restockProduct(restockBtn, restockBtn.dataset.restock);
     const editBtn = e.target.closest("button[data-edit]");
     if (editBtn) openProductDialog(editBtn.dataset.edit);
+  });
+
+  $("tileReturns").addEventListener("click", () => showView("returns"));
+  $("returnRows").addEventListener("click", (e) => {
+    const row = e.target.closest("tr[data-return]");
+    if (row) selectReturn(row.dataset.return);
+  });
+  $("returnRows").addEventListener("keydown", (e) => {
+    const row = e.target.closest("tr[data-return]");
+    if (row && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); selectReturn(row.dataset.return); }
+  });
+  $("dReturns").addEventListener("click", (e) => {
+    const link = e.target.closest("button[data-return]");
+    if (link) selectReturn(link.dataset.return);
+  });
+  $("btnRequestReturn").addEventListener("click", openReturnDialog);
+  $("closeReturn").addEventListener("click", () => $("returnDialog").close());
+  $("cancelReturn").addEventListener("click", () => $("returnDialog").close());
+  $("returnForm").addEventListener("submit", submitReturn);
+  $("btnItemReceived").addEventListener("click", () => {
+    const id = state.returnId;
+    runAction($("btnItemReceived"), "Recording…",
+      () => api(`/returns/${encodeURIComponent(id)}/item-received`, { method: "POST" }),
+      `Parcel of ${id} received: inspection task created`);
+  });
+  $("btnAcceptReturn").addEventListener("click", () => inspectReturn(true));
+  $("btnRejectReturn").addEventListener("click", () => inspectReturn(false));
+  $("btnOpenOrder").addEventListener("click", () => {
+    if (!state.returnDetail) return;
+    showView("orders");
+    select(state.returnDetail.return.orderId);
   });
 
   $("btnApprove").addEventListener("click", () => decide(true));

@@ -1,0 +1,311 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+                  xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+                  xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
+                  xmlns:zeebe="http://camunda.org/schema/zeebe/1.0"
+                  xmlns:modeler="http://camunda.org/schema/modeler/1.0"
+                  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                  id="Definitions_Return"
+                  targetNamespace="http://example.com/orders"
+                  exporter="Camunda Modeler" exporterVersion="5.40.0"
+                  modeler:executionPlatform="Camunda Cloud" modeler:executionPlatformVersion="8.8.0">
+
+  <!--
+    Return of a delivered order. Started by the app (POST /orders/{id}/returns) within the
+    return window after delivery.
+
+    Patterns shown: an event-based gateway (whichever happens first: the parcel arrives, or the
+    deadline passes), a message correlated by returnId, a user task (inspection in Tasklist or
+    the dashboard), and gateways on the inspection result.
+  -->
+  <bpmn:process id="return-process" name="Return order" isExecutable="true">
+
+    <bpmn:startEvent id="StartEvent_ReturnRequested" name="Return requested">
+      <bpmn:outgoing>Flow_Start_Label</bpmn:outgoing>
+    </bpmn:startEvent>
+
+    <bpmn:serviceTask id="Task_CreateReturnLabel" name="Create return label">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="create-return-label" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_Start_Label</bpmn:incoming>
+      <bpmn:outgoing>Flow_Label_Notify</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:serviceTask id="Task_NotifyLabel" name="Send label to customer">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="notify-return" retries="3" />
+        <zeebe:taskHeaders>
+          <zeebe:header key="template" value="RETURN_LABEL" />
+        </zeebe:taskHeaders>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_Label_Notify</bpmn:incoming>
+      <bpmn:outgoing>Flow_Notify_Wait</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <!-- ===== Event-based gateway: the parcel arrives OR the deadline passes ===== -->
+    <bpmn:eventBasedGateway id="Gateway_WaitForItem" name="Wait for parcel or deadline">
+      <bpmn:incoming>Flow_Notify_Wait</bpmn:incoming>
+      <bpmn:outgoing>Flow_Wait_Received</bpmn:outgoing>
+      <bpmn:outgoing>Flow_Wait_Deadline</bpmn:outgoing>
+    </bpmn:eventBasedGateway>
+
+    <bpmn:intermediateCatchEvent id="Catch_ItemReceived" name="Item arrived at warehouse">
+      <bpmn:incoming>Flow_Wait_Received</bpmn:incoming>
+      <bpmn:outgoing>Flow_Received_Inspect</bpmn:outgoing>
+      <bpmn:messageEventDefinition id="MessageEventDefinition_ItemReceived" messageRef="Message_ReturnItemReceived" />
+    </bpmn:intermediateCatchEvent>
+
+    <bpmn:intermediateCatchEvent id="Timer_ReturnDeadline" name="Return deadline passed">
+      <bpmn:incoming>Flow_Wait_Deadline</bpmn:incoming>
+      <bpmn:outgoing>Flow_Deadline_NotifyExpired</bpmn:outgoing>
+      <bpmn:timerEventDefinition id="TimerEventDefinition_ReturnDeadline">
+        <!-- set by the app when the return starts (app.returns.shipping-deadline, default 14 days) -->
+        <bpmn:timeDuration xsi:type="bpmn:tFormalExpression">=returnShippingDeadline</bpmn:timeDuration>
+      </bpmn:timerEventDefinition>
+    </bpmn:intermediateCatchEvent>
+
+    <bpmn:serviceTask id="Task_NotifyExpired" name="Notify customer: return expired">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="notify-return" retries="3" />
+        <zeebe:taskHeaders>
+          <zeebe:header key="template" value="RETURN_EXPIRED" />
+        </zeebe:taskHeaders>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_Deadline_NotifyExpired</bpmn:incoming>
+      <bpmn:outgoing>Flow_NotifyExpired_End</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:endEvent id="End_Expired" name="Return expired">
+      <bpmn:incoming>Flow_NotifyExpired_End</bpmn:incoming>
+    </bpmn:endEvent>
+
+    <!-- ===== Inspection by the warehouse ===== -->
+    <bpmn:userTask id="UserTask_InspectReturn" name="Inspect returned item">
+      <bpmn:extensionElements>
+        <zeebe:userTask />
+        <zeebe:formDefinition formId="inspect-return" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_Received_Inspect</bpmn:incoming>
+      <bpmn:outgoing>Flow_Inspect_Accepted</bpmn:outgoing>
+    </bpmn:userTask>
+
+    <bpmn:exclusiveGateway id="Gateway_Accepted" name="Return accepted?" default="Flow_Accepted_No">
+      <bpmn:incoming>Flow_Inspect_Accepted</bpmn:incoming>
+      <bpmn:outgoing>Flow_Accepted_Yes</bpmn:outgoing>
+      <bpmn:outgoing>Flow_Accepted_No</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+
+    <bpmn:serviceTask id="Task_NotifyRejected" name="Notify customer: return rejected">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="notify-return" retries="3" />
+        <zeebe:taskHeaders>
+          <zeebe:header key="template" value="RETURN_REJECTED" />
+        </zeebe:taskHeaders>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_Accepted_No</bpmn:incoming>
+      <bpmn:outgoing>Flow_NotifyRejected_End</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:endEvent id="End_Rejected" name="Return rejected">
+      <bpmn:incoming>Flow_NotifyRejected_End</bpmn:incoming>
+    </bpmn:endEvent>
+
+    <bpmn:serviceTask id="Task_RefundReturn" name="Refund customer">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="refund-return" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_Accepted_Yes</bpmn:incoming>
+      <bpmn:outgoing>Flow_Refund_Resellable</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:exclusiveGateway id="Gateway_Resellable" name="Can be resold?" default="Flow_Resellable_No">
+      <bpmn:incoming>Flow_Refund_Resellable</bpmn:incoming>
+      <bpmn:outgoing>Flow_Resellable_Yes</bpmn:outgoing>
+      <bpmn:outgoing>Flow_Resellable_No</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+
+    <bpmn:serviceTask id="Task_ReturnToStock" name="Put items back in stock">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="return-to-stock" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_Resellable_Yes</bpmn:incoming>
+      <bpmn:outgoing>Flow_ReturnToStock_Join</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:exclusiveGateway id="Gateway_JoinStock">
+      <bpmn:incoming>Flow_ReturnToStock_Join</bpmn:incoming>
+      <bpmn:incoming>Flow_Resellable_No</bpmn:incoming>
+      <bpmn:outgoing>Flow_Join_NotifyRefunded</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+
+    <bpmn:serviceTask id="Task_NotifyRefunded" name="Notify customer: refunded">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="notify-return" retries="3" />
+        <zeebe:taskHeaders>
+          <zeebe:header key="template" value="RETURN_REFUNDED" />
+        </zeebe:taskHeaders>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_Join_NotifyRefunded</bpmn:incoming>
+      <bpmn:outgoing>Flow_NotifyRefunded_End</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:endEvent id="End_Refunded" name="Return refunded">
+      <bpmn:incoming>Flow_NotifyRefunded_End</bpmn:incoming>
+    </bpmn:endEvent>
+
+    <!-- ===== Sequence flows ===== -->
+    <bpmn:sequenceFlow id="Flow_Start_Label" sourceRef="StartEvent_ReturnRequested" targetRef="Task_CreateReturnLabel" />
+    <bpmn:sequenceFlow id="Flow_Label_Notify" sourceRef="Task_CreateReturnLabel" targetRef="Task_NotifyLabel" />
+    <bpmn:sequenceFlow id="Flow_Notify_Wait" sourceRef="Task_NotifyLabel" targetRef="Gateway_WaitForItem" />
+    <bpmn:sequenceFlow id="Flow_Wait_Received" sourceRef="Gateway_WaitForItem" targetRef="Catch_ItemReceived" />
+    <bpmn:sequenceFlow id="Flow_Wait_Deadline" sourceRef="Gateway_WaitForItem" targetRef="Timer_ReturnDeadline" />
+    <bpmn:sequenceFlow id="Flow_Deadline_NotifyExpired" sourceRef="Timer_ReturnDeadline" targetRef="Task_NotifyExpired" />
+    <bpmn:sequenceFlow id="Flow_NotifyExpired_End" sourceRef="Task_NotifyExpired" targetRef="End_Expired" />
+    <bpmn:sequenceFlow id="Flow_Received_Inspect" sourceRef="Catch_ItemReceived" targetRef="UserTask_InspectReturn" />
+    <bpmn:sequenceFlow id="Flow_Inspect_Accepted" sourceRef="UserTask_InspectReturn" targetRef="Gateway_Accepted" />
+    <bpmn:sequenceFlow id="Flow_Accepted_Yes" name="yes" sourceRef="Gateway_Accepted" targetRef="Task_RefundReturn">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=accepted = true</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_Accepted_No" name="no" sourceRef="Gateway_Accepted" targetRef="Task_NotifyRejected" />
+    <bpmn:sequenceFlow id="Flow_NotifyRejected_End" sourceRef="Task_NotifyRejected" targetRef="End_Rejected" />
+    <bpmn:sequenceFlow id="Flow_Refund_Resellable" sourceRef="Task_RefundReturn" targetRef="Gateway_Resellable" />
+    <bpmn:sequenceFlow id="Flow_Resellable_Yes" name="yes" sourceRef="Gateway_Resellable" targetRef="Task_ReturnToStock">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=condition != "DAMAGED"</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_Resellable_No" name="damaged" sourceRef="Gateway_Resellable" targetRef="Gateway_JoinStock" />
+    <bpmn:sequenceFlow id="Flow_ReturnToStock_Join" sourceRef="Task_ReturnToStock" targetRef="Gateway_JoinStock" />
+    <bpmn:sequenceFlow id="Flow_Join_NotifyRefunded" sourceRef="Gateway_JoinStock" targetRef="Task_NotifyRefunded" />
+    <bpmn:sequenceFlow id="Flow_NotifyRefunded_End" sourceRef="Task_NotifyRefunded" targetRef="End_Refunded" />
+  </bpmn:process>
+
+  <bpmn:message id="Message_ReturnItemReceived" name="ReturnItemReceived">
+    <bpmn:extensionElements>
+      <zeebe:subscription correlationKey="=returnId" />
+    </bpmn:extensionElements>
+  </bpmn:message>
+
+  <bpmndi:BPMNDiagram id="BPMNDiagram_Return">
+    <bpmndi:BPMNPlane id="BPMNPlane_Return" bpmnElement="return-process">
+      <bpmndi:BPMNShape id="StartEvent_ReturnRequested_di" bpmnElement="StartEvent_ReturnRequested">
+        <dc:Bounds x="152" y="182" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="127" y="225" width="86" height="14" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_CreateReturnLabel_di" bpmnElement="Task_CreateReturnLabel">
+        <dc:Bounds x="240" y="160" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_NotifyLabel_di" bpmnElement="Task_NotifyLabel">
+        <dc:Bounds x="390" y="160" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Gateway_WaitForItem_di" bpmnElement="Gateway_WaitForItem">
+        <dc:Bounds x="545" y="175" width="50" height="50" />
+        <bpmndi:BPMNLabel><dc:Bounds x="522" y="145" width="96" height="14" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Catch_ItemReceived_di" bpmnElement="Catch_ItemReceived">
+        <dc:Bounds x="652" y="182" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="628" y="225" width="84" height="27" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Timer_ReturnDeadline_di" bpmnElement="Timer_ReturnDeadline">
+        <dc:Bounds x="652" y="502" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="628" y="545" width="84" height="27" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_NotifyExpired_di" bpmnElement="Task_NotifyExpired">
+        <dc:Bounds x="740" y="480" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="End_Expired_di" bpmnElement="End_Expired">
+        <dc:Bounds x="892" y="502" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="873" y="545" width="74" height="14" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="UserTask_InspectReturn_di" bpmnElement="UserTask_InspectReturn">
+        <dc:Bounds x="740" y="160" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Gateway_Accepted_di" bpmnElement="Gateway_Accepted" isMarkerVisible="true">
+        <dc:Bounds x="895" y="175" width="50" height="50" />
+        <bpmndi:BPMNLabel><dc:Bounds x="876" y="145" width="88" height="14" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_NotifyRejected_di" bpmnElement="Task_NotifyRejected">
+        <dc:Bounds x="870" y="320" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="End_Rejected_di" bpmnElement="End_Rejected">
+        <dc:Bounds x="1022" y="342" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="1001" y="385" width="78" height="14" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_RefundReturn_di" bpmnElement="Task_RefundReturn">
+        <dc:Bounds x="1000" y="160" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Gateway_Resellable_di" bpmnElement="Gateway_Resellable" isMarkerVisible="true">
+        <dc:Bounds x="1155" y="175" width="50" height="50" />
+        <bpmndi:BPMNLabel><dc:Bounds x="1142" y="145" width="76" height="14" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_ReturnToStock_di" bpmnElement="Task_ReturnToStock">
+        <dc:Bounds x="1260" y="160" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Gateway_JoinStock_di" bpmnElement="Gateway_JoinStock" isMarkerVisible="true">
+        <dc:Bounds x="1415" y="175" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_NotifyRefunded_di" bpmnElement="Task_NotifyRefunded">
+        <dc:Bounds x="1520" y="160" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="End_Refunded_di" bpmnElement="End_Refunded">
+        <dc:Bounds x="1672" y="182" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="1650" y="225" width="80" height="14" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+
+      <bpmndi:BPMNEdge id="Flow_Start_Label_di" bpmnElement="Flow_Start_Label">
+        <di:waypoint x="188" y="200" /><di:waypoint x="240" y="200" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Label_Notify_di" bpmnElement="Flow_Label_Notify">
+        <di:waypoint x="340" y="200" /><di:waypoint x="390" y="200" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Notify_Wait_di" bpmnElement="Flow_Notify_Wait">
+        <di:waypoint x="490" y="200" /><di:waypoint x="545" y="200" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Wait_Received_di" bpmnElement="Flow_Wait_Received">
+        <di:waypoint x="595" y="200" /><di:waypoint x="652" y="200" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Wait_Deadline_di" bpmnElement="Flow_Wait_Deadline">
+        <di:waypoint x="570" y="225" /><di:waypoint x="570" y="520" /><di:waypoint x="652" y="520" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Deadline_NotifyExpired_di" bpmnElement="Flow_Deadline_NotifyExpired">
+        <di:waypoint x="688" y="520" /><di:waypoint x="740" y="520" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_NotifyExpired_End_di" bpmnElement="Flow_NotifyExpired_End">
+        <di:waypoint x="840" y="520" /><di:waypoint x="892" y="520" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Received_Inspect_di" bpmnElement="Flow_Received_Inspect">
+        <di:waypoint x="688" y="200" /><di:waypoint x="740" y="200" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Inspect_Accepted_di" bpmnElement="Flow_Inspect_Accepted">
+        <di:waypoint x="840" y="200" /><di:waypoint x="895" y="200" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Accepted_Yes_di" bpmnElement="Flow_Accepted_Yes">
+        <di:waypoint x="945" y="200" /><di:waypoint x="1000" y="200" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Accepted_No_di" bpmnElement="Flow_Accepted_No">
+        <di:waypoint x="920" y="225" /><di:waypoint x="920" y="320" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_NotifyRejected_End_di" bpmnElement="Flow_NotifyRejected_End">
+        <di:waypoint x="970" y="360" /><di:waypoint x="1022" y="360" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Refund_Resellable_di" bpmnElement="Flow_Refund_Resellable">
+        <di:waypoint x="1100" y="200" /><di:waypoint x="1155" y="200" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Resellable_Yes_di" bpmnElement="Flow_Resellable_Yes">
+        <di:waypoint x="1205" y="200" /><di:waypoint x="1260" y="200" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Resellable_No_di" bpmnElement="Flow_Resellable_No">
+        <di:waypoint x="1180" y="225" /><di:waypoint x="1180" y="290" /><di:waypoint x="1440" y="290" /><di:waypoint x="1440" y="225" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_ReturnToStock_Join_di" bpmnElement="Flow_ReturnToStock_Join">
+        <di:waypoint x="1360" y="200" /><di:waypoint x="1415" y="200" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Join_NotifyRefunded_di" bpmnElement="Flow_Join_NotifyRefunded">
+        <di:waypoint x="1465" y="200" /><di:waypoint x="1520" y="200" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_NotifyRefunded_End_di" bpmnElement="Flow_NotifyRefunded_End">
+        <di:waypoint x="1620" y="200" /><di:waypoint x="1672" y="200" />
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

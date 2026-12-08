@@ -47,6 +47,9 @@ public class OrderEntity {
   private String trackingNumber;
   private String lastNotification;
 
+  /** When the order was delivered (status COMPLETED); starts the return window. */
+  private Instant completedAt;
+
   @Column(nullable = false)
   private Instant createdAt;
 
@@ -94,6 +97,7 @@ public class OrderEntity {
   public String getLastNotification() { return lastNotification; }
   public Instant getCreatedAt() { return createdAt; }
   public Instant getUpdatedAt() { return updatedAt; }
+  public Instant getCompletedAt() { return completedAt; }
 
   void setProcessInstanceKey(Long processInstanceKey) { this.processInstanceKey = processInstanceKey; }
   void setAmountUsd(BigDecimal amountUsd) { this.amountUsd = amountUsd; }
@@ -102,4 +106,5 @@ public class OrderEntity {
   void setRefundId(String refundId) { this.refundId = refundId; }
   void setTrackingNumber(String trackingNumber) { this.trackingNumber = trackingNumber; }
   void setLastNotification(String lastNotification) { this.lastNotification = lastNotification; }
+  void setCompletedAt(Instant completedAt) { this.completedAt = completedAt; }
 }

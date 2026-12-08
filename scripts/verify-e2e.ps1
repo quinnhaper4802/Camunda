@@ -6,15 +6,18 @@
   Usage (from the project folder; Camunda 8 Run and the app must be running):
     .\scripts\verify-e2e.ps1
     .\scripts\verify-e2e.ps1 -Password my-api-password
+    .\scripts\verify-e2e.ps1 -ReturnExpirySeconds 45   # app started with APP_RETURN_SHIPPING_DEADLINE=45s
 
-  Takes about 2 minutes (the AI review retries and the shipping outage retries use backoffs).
+  Takes about 2-3 minutes (the AI review retries and the shipping outage retries use backoffs).
 #>
 param(
   [string]$BaseUrl = "http://localhost:8081",
   [string]$WebhookUrl = "http://localhost:8086/inbound/new-order",
   [string]$User = "api",
   [string]$Password = $(if ($env:APP_API_PASSWORD) { $env:APP_API_PASSWORD } else { "api-secret" }),
-  [int]$TimeoutSeconds = 60
+  [int]$TimeoutSeconds = 60,
+  # Set to the app's APP_RETURN_SHIPPING_DEADLINE (in seconds) to also check that an unsent return expires
+  [int]$ReturnExpirySeconds = 0
 )
 
 $ErrorActionPreference = "Stop"
@@ -203,7 +206,78 @@ Check "supplier delivered once: stock 2 -> 12 (got $($p.stock))" ($p.stock -eq 1
 Check "409 when restocking a discontinued product" ((Get-StatusCode POST "$BaseUrl/inventory/$skuA/restock") -eq 409)
 Check "404 when restocking an unknown product" ((Get-StatusCode POST "$BaseUrl/inventory/NOPE-$suffix/restock") -eq 404)
 
-Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB"
+Write-Host "`n11. Returns (return-process: label, wait for parcel or deadline, inspection user task, refund + restock)"
+function Get-Return($returnId) { Invoke-RestMethod -Uri "$BaseUrl/returns/$returnId" -Headers $auth }
+function Wait-Return($returnId, [scriptblock]$condition, [int]$seconds = $TimeoutSeconds) {
+  $deadline = (Get-Date).AddSeconds($seconds)
+  do {
+    try { $r = Get-Return $returnId; if (& $condition $r) { return $r } } catch { }
+    Start-Sleep -Milliseconds 1000
+  } while ((Get-Date) -lt $deadline)
+  return $r
+}
+function Request-Return($orderId, $reason) {
+  $json = @{ reason = $reason; comment = "e2e" } | ConvertTo-Json
+  (Invoke-RestMethod -Method Post -Uri "$BaseUrl/orders/$orderId/returns" -Headers $auth -ContentType "application/json" -Body $json).returnId
+}
+function Send-Inspection($returnId, $accepted, $condition, $note) {
+  $json = @{ accepted = $accepted; condition = $condition; note = $note } | ConvertTo-Json
+  Invoke-RestMethod -Method Post -Uri "$BaseUrl/returns/$returnId/inspection" -Headers $auth -ContentType "application/json" -Body $json | Out-Null
+}
+function Receive-AndInspect($returnId, $accepted, $condition, $note) {
+  Wait-Return $returnId { param($r) $r.return.status -eq "AWAITING_ITEM" } | Out-Null
+  Invoke-RestMethod -Method Post -Uri "$BaseUrl/returns/$returnId/item-received" -Headers $auth | Out-Null
+  Wait-Return $returnId { param($r) @($r.process.activeSteps | Where-Object { $_.elementId -eq "UserTask_InspectReturn" }).Count -gt 0 } | Out-Null
+  Send-Inspection $returnId $accepted $condition $note
+}
+
+$skuR = "E2E-R-$suffix"
+Save-Product $skuR "E2E product (returns)" 10 0 0 | Out-Null
+Check "409 when returning an order that isn't delivered" ((Get-StatusCode POST "$BaseUrl/orders/$ship/returns" '{"reason":"CHANGED_MIND"}') -eq 409)
+Check "400 for an unknown return reason" ((Get-StatusCode POST "$BaseUrl/orders/$ship/returns" '{"reason":"BORED"}') -eq 400)
+Check "404 for an unknown return" ((Get-StatusCode GET "$BaseUrl/returns/RET-NOPE") -eq 404)
+
+$retOrders = @(1..4 | ForEach-Object { New-Order @{ customerEmail = $email; amount = 40; items = @(@{ sku = $skuR; quantity = $(if ($_ -eq 1) { 2 } else { 1 }) }) } })
+foreach ($id in $retOrders) { Wait-Order $id { param($o) Has-Step $o "ReceiveTask_AwaitDelivery" } | Out-Null; Post-Action $id "delivery-confirmed" }
+foreach ($id in $retOrders) { Wait-Order $id { param($o) $o.order.status -eq "COMPLETED" } | Out-Null }
+$o = Get-Order $retOrders[0]
+Check "delivered order shows its return window" ($o.order.status -eq "COMPLETED" -and $o.returnWindowEndsAt -and @($o.returns).Count -eq 0)
+Check "four delivered orders used 5 units (10 -> 5)" ((Get-Product $skuR).stock -eq 5)
+
+$retAccept = Request-Return $retOrders[0] "CHANGED_MIND"
+$retReject = Request-Return $retOrders[1] "NOT_AS_DESCRIBED"
+$retDamaged = Request-Return $retOrders[2] "DAMAGED"
+Check "return requested ($retAccept), a second one for the same order is refused (409)" ($retAccept -and (Get-StatusCode POST "$BaseUrl/orders/$($retOrders[0])/returns" '{"reason":"OTHER"}') -eq 409)
+$r = Wait-Return $retAccept { param($r) $r.return.status -eq "AWAITING_ITEM" }
+Check "label created and sent -> AWAITING_ITEM ($($r.return.returnLabel))" ($r.return.status -eq "AWAITING_ITEM" -and $r.return.returnLabel -like "RL-*")
+Check "inspection before the parcel arrived is refused (409)" ((Get-StatusCode POST "$BaseUrl/returns/$retAccept/inspection" '{"accepted":true,"condition":"AS_NEW"}') -eq 409)
+
+Receive-AndInspect $retAccept $true "AS_NEW" ""
+Check "second 'item received' is refused (409)" ((Get-StatusCode POST "$BaseUrl/returns/$retAccept/item-received") -eq 409)
+$r = Wait-Return $retAccept { param($r) $r.return.status -eq "REFUNDED" -and $r.process.state -eq "COMPLETED" }
+Check "accepted return refunded 40 EUR and finished" ($r.return.status -eq "REFUNDED" -and [double]$r.return.refundAmount -eq 40 -and $r.return.refundId -like "RF-*" -and $r.process.state -eq "COMPLETED")
+Check "returned items back in stock (5 -> 7)" ($r.return.restocked -and (Get-Product $skuR).stock -eq 7)
+
+Receive-AndInspect $retReject $false "USED" "Worn, not as described"
+$r = Wait-Return $retReject { param($r) $r.return.status -eq "REJECTED" }
+Check "rejected return: no refund, note kept" ($r.return.status -eq "REJECTED" -and -not $r.return.refundId -and $r.return.inspectionNote -eq "Worn, not as described")
+
+Receive-AndInspect $retDamaged $true "DAMAGED" "Cracked"
+$r = Wait-Return $retDamaged { param($r) $r.return.status -eq "REFUNDED" }
+Check "damaged return refunded but not restocked (stock stays 7)" ($r.return.status -eq "REFUNDED" -and -not $r.return.restocked -and $r.return.condition -eq "DAMAGED" -and (Get-Product $skuR).stock -eq 7)
+$o = Get-Order $retOrders[0]
+Check "order detail lists its return" (@($o.returns).Count -eq 1 -and $o.returns[0].returnId -eq $retAccept)
+
+if ($ReturnExpirySeconds -gt 0) {
+  $retExpire = Request-Return $retOrders[3] "OTHER"
+  $r = Wait-Return $retExpire { param($r) $r.return.status -eq "EXPIRED" } ($ReturnExpirySeconds + $TimeoutSeconds)
+  Check "return expires when the parcel doesn't arrive in time" ($r.return.status -eq "EXPIRED" -and $r.process.state -eq "COMPLETED")
+  Check "an expired return can be requested again (201)" ((Get-StatusCode POST "$BaseUrl/orders/$($retOrders[3])/returns" '{"reason":"OTHER"}') -eq 201)
+} else {
+  Write-Host "  SKIP  return expiry (run with -ReturnExpirySeconds and a short APP_RETURN_SHIPPING_DEADLINE)"
+}
+
+Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."
 if ($script:failures -gt 0) { Write-Host "`n$($script:failures) check(s) FAILED" -ForegroundColor Red; exit 1 }
 Write-Host "`nAll checks passed" -ForegroundColor Green

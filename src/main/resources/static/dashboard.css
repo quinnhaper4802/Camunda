@@ -121,7 +121,7 @@ button.icon { border: none; background: none; font-size: 22px; line-height: 1; p
 main { max-width: 1480px; margin: 0 auto; padding: 22px 28px 40px; }
 
 /* Summary tiles */
-.tiles { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 14px; margin-bottom: 18px; }
+.tiles { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 14px; margin-bottom: 18px; }
 .tile { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px 16px; box-shadow: var(--shadow); display: flex; flex-direction: column; gap: 4px; }
 .tile-label { color: var(--muted); font-size: 12.5px; }
 .tile-value { font-size: 24px; font-weight: 650; font-variant-numeric: tabular-nums; }
@@ -179,6 +179,10 @@ td .sub { display: block; color: var(--muted); font-size: 12px; }
 .stock-lines .qty { font-variant-numeric: tabular-nums; color: var(--muted); }
 .stock-lines .badge { margin-left: auto; }
 .stock-lines .why { color: var(--muted); font-size: 12px; }
+.stock-lines li.has-link { padding: 0; }
+.return-link { display: flex; align-items: center; gap: 10px; width: 100%; border: none; background: none; padding: 7px 10px; border-radius: 8px; text-align: left; font: inherit; color: inherit; }
+.return-link .badge { margin-left: auto; }
+.grid.one { grid-template-columns: 1fr; }
 
 /* Status badges */
 .badge { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 600; white-space: nowrap; background: var(--neutral-bg); color: var(--muted); }
@@ -199,6 +203,9 @@ td .sub { display: block; color: var(--muted); font-size: 12px; }
 .callout.warn h3 { color: var(--warn); }
 .callout.bad { background: var(--bad-bg); border-color: color-mix(in srgb, var(--bad) 30%, transparent); color: var(--bad); }
 .callout.bad p { margin: 4px 0 0; color: var(--text); font-size: 13px; word-break: break-word; }
+.callout.info { background: var(--info-bg); border-color: color-mix(in srgb, var(--info) 30%, transparent); }
+.callout.info h3 { color: var(--info); }
+.callout.info p { margin: 0; font-size: 13px; }
 .callout label { display: block; font-size: 12.5px; color: var(--muted); margin: 10px 0 4px; }
 
 .steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
@@ -246,7 +253,7 @@ dialog form { padding: 20px 22px; }
 @media (max-width: 1100px) {
   .layout { grid-template-columns: 1fr; }
   .detail { position: static; max-height: none; }
-  .tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .tiles { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .topbar { flex-wrap: wrap; }
 }
 @media (max-width: 640px) {

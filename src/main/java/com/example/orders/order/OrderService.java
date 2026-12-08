@@ -43,6 +43,15 @@ public class OrderService {
     return repository.findById(orderId).orElseThrow(() -> new OrderNotFoundException(orderId));
   }
 
+  /**
+   * Reads the order and locks its row until the caller's transaction ends. Used when opening a
+   * return, so two requests at the same time can't both open one.
+   */
+  @Transactional
+  public OrderEntity getForUpdate(String orderId) {
+    return repository.findForUpdate(orderId).orElseThrow(() -> new OrderNotFoundException(orderId));
+  }
+
   @Transactional(readOnly = true)
   public List<OrderEntity> latest(int limit) {
     return repository.findAllByOrderByCreatedAtDesc(PageRequest.of(0, limit));
@@ -93,6 +102,9 @@ public class OrderService {
       OrderStatus newStatus = OrderStatus.fromNotificationTemplate(template);
       if (newStatus != null) {
         order.setStatus(newStatus);
+        if (newStatus == OrderStatus.COMPLETED && order.getCompletedAt() == null) {
+          order.setCompletedAt(java.time.Instant.now());
+        }
       }
     });
   }

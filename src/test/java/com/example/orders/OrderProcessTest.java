@@ -11,6 +11,10 @@ import io.camunda.process.test.api.assertions.ProcessInstanceSelectors;
 import com.example.orders.order.OrderService;
 import com.example.orders.order.OrderStatus;
 import com.example.orders.process.OrderProcessService;
+import com.example.orders.process.ReturnProcessService;
+import com.example.orders.returns.ReturnEntity;
+import com.example.orders.returns.ReturnService;
+import com.example.orders.returns.ReturnStatus;
 import io.camunda.client.CamundaClient;
 import io.camunda.client.api.response.ProcessInstanceEvent;
 import io.camunda.process.test.api.CamundaProcessTestContext;
@@ -28,7 +32,8 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.testcontainers.DockerClientFactory;
 
 /**
- * End-to-end tests of order-process (and its shipping-process child) against a real Camunda
+ * End-to-end tests of order-process (with its shipping-process child), restock-process and
+ * return-process against a real Camunda
  * engine that Camunda Process Test starts in Docker (Testcontainers).
  *
  * <p>Skipped automatically when Docker isn't running. The app's own @JobWorker beans do the
@@ -50,6 +55,8 @@ class OrderProcessTest {
   @Autowired private OrderProcessService orderProcess;
   @Autowired private InventoryService inventory;
   @Autowired private RestockTrigger restockTrigger;
+  @Autowired private ReturnService returns;
+  @Autowired private ReturnProcessService returnProcess;
 
   static boolean dockerAvailable() {
     try {
@@ -293,6 +300,94 @@ class OrderProcessTest {
     assertThat(ProcessInstanceSelectors.byProcessId("restock-process"))
         .isCompleted()
         .hasCompletedElements("Boundary_NotReorderable", "End_NotReordered");
+  }
+
+  // ---------- Returns ----------
+
+  @Test
+  void acceptedReturnIsRefundedAndGoesBackInStock() {
+    String returnId = deliveredOrderWithReturn("ORD-30", "T-RET1");
+    Assertions.assertThat(inventory.product("T-RET1").stock()).isEqualTo(9);
+
+    returnProcess.itemReceived(returnId);
+    assertThat(ProcessInstanceSelectors.byProcessId("return-process")).hasActiveElements("UserTask_InspectReturn");
+    processTestContext.completeUserTask("UserTask_InspectReturn",
+        Map.of("accepted", true, "condition", "AS_NEW", "inspectionNote", ""));
+
+    assertThat(ProcessInstanceSelectors.byProcessId("return-process"))
+        .isCompleted()
+        .hasCompletedElements("Task_RefundReturn", "Task_ReturnToStock", "Task_NotifyRefunded", "End_Refunded")
+        .hasVariableNames("refundId", "refundAmount");
+    ReturnEntity done = returns.get(returnId);
+    Assertions.assertThat(done.getStatus()).isEqualTo(ReturnStatus.REFUNDED);
+    Assertions.assertThat(done.isRestocked()).isTrue();
+    Assertions.assertThat(inventory.product("T-RET1").stock()).isEqualTo(10);
+  }
+
+  @Test
+  void damagedReturnIsRefundedButNotRestocked() {
+    String returnId = deliveredOrderWithReturn("ORD-31", "T-RET2");
+
+    returnProcess.itemReceived(returnId);
+    assertThat(ProcessInstanceSelectors.byProcessId("return-process")).hasActiveElements("UserTask_InspectReturn");
+    processTestContext.completeUserTask("UserTask_InspectReturn",
+        Map.of("accepted", true, "condition", "DAMAGED", "inspectionNote", "Cracked case"));
+
+    assertThat(ProcessInstanceSelectors.byProcessId("return-process"))
+        .isCompleted()
+        .hasCompletedElements("Task_RefundReturn", "End_Refunded")
+        .hasNotActivatedElements("Task_ReturnToStock");
+    Assertions.assertThat(returns.get(returnId).getRefundId()).isNotNull();
+    Assertions.assertThat(inventory.product("T-RET2").stock()).isEqualTo(9);
+  }
+
+  @Test
+  void rejectedReturnIsNotRefunded() {
+    String returnId = deliveredOrderWithReturn("ORD-32", "T-RET3");
+
+    returnProcess.itemReceived(returnId);
+    assertThat(ProcessInstanceSelectors.byProcessId("return-process")).hasActiveElements("UserTask_InspectReturn");
+    processTestContext.completeUserTask("UserTask_InspectReturn",
+        Map.of("accepted", false, "condition", "USED", "inspectionNote", "Worn for weeks"));
+
+    assertThat(ProcessInstanceSelectors.byProcessId("return-process"))
+        .isCompleted()
+        .hasCompletedElements("Task_NotifyRejected", "End_Rejected")
+        .hasNotActivatedElements("Task_RefundReturn");
+    Assertions.assertThat(returns.get(returnId).getStatus()).isEqualTo(ReturnStatus.REJECTED);
+    Assertions.assertThat(returns.get(returnId).getInspectionNote()).isEqualTo("Worn for weeks");
+  }
+
+  @Test
+  void returnExpiresWhenTheItemIsNotSentBack() {
+    String returnId = deliveredOrderWithReturn("ORD-33", "T-RET4");
+
+    processTestContext.increaseTime(Duration.ofDays(15)); // deadline is 14 days
+
+    assertThat(ProcessInstanceSelectors.byProcessId("return-process"))
+        .isCompleted()
+        .hasCompletedElements("Timer_ReturnDeadline", "Task_NotifyExpired", "End_Expired")
+        .hasNotActivatedElements("UserTask_InspectReturn");
+    Assertions.assertThat(returns.get(returnId).getStatus()).isEqualTo(ReturnStatus.EXPIRED);
+  }
+
+  /** Delivers an order of one unit of a new SKU, then opens a return and waits for its label. */
+  private String deliveredOrderWithReturn(String orderId, String sku) {
+    inventory.save(sku, "Test product", 10, 0, 0);
+    ProcessInstanceEvent order = startOrder(orderId, 50.0, "VIP", "VISA", sku);
+    assertThat(order).hasActiveElements("CallActivity_ShipAndDeliver");
+    confirmDelivery(orderId);
+    assertThat(order).isCompleted().hasCompletedElements("End_Completed");
+
+    ReturnEntity ret = returns.open(orderId, "CHANGED_MIND", null);
+    long key = returnProcess.start(ret, orders.get(orderId));
+    returns.attachProcess(ret.getReturnId(), key);
+
+    assertThat(ProcessInstanceSelectors.byProcessId("return-process"))
+        .hasCompletedElements("Task_CreateReturnLabel", "Task_NotifyLabel")
+        .hasActiveElements("Gateway_WaitForItem");
+    Assertions.assertThat(returns.get(ret.getReturnId()).getStatus()).isEqualTo(ReturnStatus.AWAITING_ITEM);
+    return ret.getReturnId();
   }
 
   private ProcessInstanceEvent startOrder(
