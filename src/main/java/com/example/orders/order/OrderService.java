@@ -63,6 +63,29 @@ public class OrderService {
     return repository.findAllByOrderByCreatedAtDesc(PageRequest.of(0, limit));
   }
 
+  /** Counts and revenue over all orders, computed by the database. */
+  @Transactional(readOnly = true)
+  public OrderStats stats() {
+    java.util.Map<OrderStatus, Long> byStatus = new java.util.EnumMap<>(OrderStatus.class);
+    long total = 0, running = 0, completed = 0, failed = 0;
+    BigDecimal revenue = BigDecimal.ZERO;
+    for (Object[] row : repository.countAndSumByStatus()) {
+      OrderStatus status = (OrderStatus) row[0];
+      long count = ((Number) row[1]).longValue();
+      byStatus.put(status, count);
+      total += count;
+      if (status == OrderStatus.COMPLETED) {
+        completed += count;
+        revenue = revenue.add(row[2] == null ? BigDecimal.ZERO : new BigDecimal(row[2].toString()));
+      } else if (status.isFinal()) {
+        failed += count;
+      } else {
+        running += count;
+      }
+    }
+    return new OrderStats(total, running, completed, failed, revenue.setScale(2, java.math.RoundingMode.HALF_UP), byStatus);
+  }
+
   /** The payment of an earlier attempt, if any (idempotency key = orderId). */
   @Transactional(readOnly = true)
   public Optional<String> existingTransaction(String orderId) {

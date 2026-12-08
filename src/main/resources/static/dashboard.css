@@ -187,6 +187,7 @@ td .sub { display: block; color: var(--muted); font-size: 12px; }
 .deals .stock-lines { max-width: 560px; }
 .deals h3 .muted { text-transform: none; letter-spacing: 0; font-weight: 400; }
 .recalls .table-wrap { margin-top: 6px; }
+.list-note { padding: 8px 14px; margin: 0; }
 .recalls td button.link { font-family: inherit; font-size: inherit; }
 .recalls td > div + div { margin-top: 4px; }
 .promotions tbody tr { cursor: default; }

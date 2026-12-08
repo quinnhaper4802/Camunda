@@ -135,7 +135,7 @@ recall-process:   (recall requested) → [Quarantine shelf stock] → (throw sig
 
 Open **http://localhost:8081/** and log in when the browser asks (`api` / `api-secret`, or your `APP_API_PASSWORD`). The page refreshes every 3 seconds and lets you:
 
-- see all orders with status, amount in EUR and USD, source (API or webhook), and summary counts
+- see the latest 200 orders with status, amount in EUR and USD and source (API or webhook), and summary counts and revenue over all orders
 - filter by in progress, completed or not completed, and search
 - place a new order from a form, with one-click scenarios (happy path, out of stock, needs approval, VIP, card declined, shipping outage)
 - open an order to see where it is in the process (including the shipping child process), its incidents, and the AI risk review
@@ -209,6 +209,7 @@ An order has at most one return (unless the earlier one expired). Refund and res
 |---|---|---|
 | `POST /orders` | Validates the order, saves it, starts `order-process` | 201 (Location header), 400 with field errors (also for a recalled product, on `items`) |
 | `GET /orders?limit=20` | Latest orders from the database (limit 1-200) | 200, 400 |
+| `GET /orders/stats` | Counts per status, in progress, completed, not completed and revenue over **all** orders (computed by the database) | 200 |
 | `GET /orders/{id}` | The order record plus live process status (active steps, incidents) from Camunda | 200, 404 |
 | `POST /orders/{id}/delivery-confirmed` | Publishes the `DeliveryConfirmed` message | 202, 404, 409 if the order already ended |
 | `POST /orders/{id}/cancel` | Publishes `CancelOrder`: cancels and refunds if already charged | 202, 404, 409 if the order already ended |

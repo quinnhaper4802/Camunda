@@ -13,6 +13,10 @@ public interface OrderRepository extends JpaRepository<OrderEntity, String> {
 
   List<OrderEntity> findAllByOrderByCreatedAtDesc(Pageable pageable);
 
+  /** Rows of [status, number of orders, sum of what they pay (total after discounts, else amount)]. */
+  @Query("select o.status, count(o), sum(coalesce(o.total, o.amount)) from OrderEntity o group by o.status")
+  List<Object[]> countAndSumByStatus();
+
   @Query("select o.orderId from OrderEntity o where o.recalledSku = :sku order by o.createdAt")
   List<String> findOrderIdsStoppedByRecall(@Param("sku") String sku);
 

@@ -371,6 +371,12 @@ Check "409 when restocking a recalled product" ((Get-StatusCode POST "$BaseUrl/i
 Check "409 when putting stock back on a recalled product" ((Get-StatusCode PUT "$BaseUrl/inventory/$skuX" (@{ name = "x"; stock = 5; reorderLevel = 0; reorderQuantity = 0 } | ConvertTo-Json)) -eq 409)
 Post-Action $recOther "cancel" # tidy up: not part of the recall
 
+Write-Host "`n14. Dashboard totals count every order in the database, not just the latest 200"
+$stats = Invoke-RestMethod -Uri "$BaseUrl/orders/stats" -Headers $auth
+$listed = @(Invoke-RestMethod -Uri "$BaseUrl/orders?limit=200" -Headers $auth).Count
+Check "stats add up: $($stats.total) = $($stats.running) running + $($stats.completed) completed + $($stats.failed) not completed" ($stats.total -eq ($stats.running + $stats.completed + $stats.failed) -and $stats.total -ge $listed)
+Check "stats include this run's orders (completed >= 1, revenue > 0)" ($stats.completed -ge 1 -and [double]$stats.revenue -gt 0)
+
 Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId)"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."
 if ($script:failures -gt 0) { Write-Host "`n$($script:failures) check(s) FAILED" -ForegroundColor Red; exit 1 }

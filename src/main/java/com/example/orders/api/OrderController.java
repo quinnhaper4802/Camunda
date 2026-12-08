@@ -37,6 +37,7 @@ import org.springframework.web.bind.annotation.RestController;
  * <ul>
  *   <li>POST /orders: place an order (starts order-process)</li>
  *   <li>GET /orders: latest orders from the database</li>
+ *   <li>GET /orders/stats: counts per status and revenue over all orders</li>
  *   <li>GET /orders/{id}: order record, stock reservations, returns and live process status from Camunda</li>
  *   <li>POST /orders/{id}/delivery-confirmed: the warehouse confirms delivery (message)</li>
  *   <li>POST /orders/{id}/cancel: the customer cancels (message → event subprocess + refund)</li>
@@ -95,6 +96,11 @@ public class OrderController {
   public List<OrderView> latestOrders(
       @RequestParam(defaultValue = "20") @Min(1) @Max(200) int limit) {
     return orders.latest(limit).stream().map(OrderView::of).toList();
+  }
+
+  @GetMapping("/stats")
+  public com.example.orders.order.OrderStats stats() {
+    return orders.stats();
   }
 
   @GetMapping("/{orderId}")

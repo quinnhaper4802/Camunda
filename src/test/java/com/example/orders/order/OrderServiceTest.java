@@ -57,6 +57,27 @@ class OrderServiceTest {
     }
   }
 
+  @Test
+  void statsCountEveryOrderAndTheRevenueOfCompletedOnes() {
+    service.register("ORD-S1", 1L, "api", "a@example.com", "STANDARD", 100.0);
+    service.recordPricing("ORD-S1", new BigDecimal("20.00"), new BigDecimal("80.00"), null, null, "");
+    service.recordNotification("ORD-S1", "ORDER_COMPLETED", null);
+    service.register("ORD-S2", 2L, "api", "b@example.com", "STANDARD", 50.0); // not priced yet
+    service.recordNotification("ORD-S2", "ORDER_COMPLETED", null);
+    service.register("ORD-S3", 3L, "api", "c@example.com", "STANDARD", 70.0);
+    service.recordNotification("ORD-S3", "PAYMENT_FAILED", null);
+    service.register("ORD-S4", 4L, "api", "d@example.com", "STANDARD", 30.0); // still running
+
+    OrderStats stats = service.stats();
+
+    assertThat(stats.total()).isEqualTo(4);
+    assertThat(stats.completed()).isEqualTo(2);
+    assertThat(stats.failed()).isEqualTo(1);
+    assertThat(stats.running()).isEqualTo(1);
+    assertThat(stats.revenue()).isEqualByComparingTo("130.00"); // 80 after discount + 50
+    assertThat(stats.byStatus()).containsEntry(OrderStatus.PAYMENT_FAILED, 1L);
+  }
+
   private static void await(CountDownLatch latch) {
     try {
       latch.await();

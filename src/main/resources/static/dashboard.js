@@ -4,6 +4,7 @@
 "use strict";
 
 const REFRESH_MS = 3000;
+const ORDER_LIMIT = 200; // the list shows the latest orders; the tiles count all of them
 const FINAL = new Set(["COMPLETED", "CANCELLED_NO_STOCK", "REJECTED", "PAYMENT_FAILED", "CANCELLED"]);
 const FAILED = new Set(["CANCELLED_NO_STOCK", "REJECTED", "PAYMENT_FAILED", "CANCELLED"]);
 const STATUS = {
@@ -77,7 +78,7 @@ const PRESETS = {
 };
 
 const state = {
-  orders: [], products: [], returns: [], codes: [], recalls: [], recallSku: null, editingCode: null, view: "orders", filter: "all", search: "",
+  orders: [], stats: null, products: [], returns: [], codes: [], recalls: [], recallSku: null, editingCode: null, view: "orders", filter: "all", search: "",
   selectedId: null, detail: null, returnId: null, returnDetail: null,
   config: null, busy: false, editingSku: null,
 };
@@ -147,8 +148,9 @@ async function refresh() {
   if (state.busy) return;
   state.busy = true;
   try {
-    [state.orders, state.products, state.returns, state.codes, state.recalls] = await Promise.all(
-      [api("/orders?limit=200"), api("/inventory"), api("/returns?limit=200"), api("/promo-codes"), api("/recalls")]);
+    [state.orders, state.stats, state.products, state.returns, state.codes, state.recalls] = await Promise.all(
+      [api(`/orders?limit=${ORDER_LIMIT}`), api("/orders/stats"), api("/inventory"), api("/returns?limit=200"),
+        api("/promo-codes"), api("/recalls")]);
     renderTiles();
     renderTable();
     renderInventory();
@@ -178,13 +180,13 @@ function groupOf(status) {
 }
 
 function renderTiles() {
-  const o = state.orders;
-  $("tileTotal").textContent = o.length;
-  $("tileRunning").textContent = o.filter((x) => groupOf(x.status) === "running").length;
-  $("tileCompleted").textContent = o.filter((x) => x.status === "COMPLETED").length;
-  $("tileFailed").textContent = o.filter((x) => FAILED.has(x.status)).length;
-  const revenue = o.filter((x) => x.status === "COMPLETED").reduce((sum, x) => sum + Number(toPay(x) || 0), 0);
-  $("tileRevenue").textContent = eur.format(revenue);
+  // Totals over all orders come from the database (GET /orders/stats), not from the loaded list
+  const s = state.stats;
+  $("tileTotal").textContent = s.total;
+  $("tileRunning").textContent = s.running;
+  $("tileCompleted").textContent = s.completed;
+  $("tileFailed").textContent = s.failed;
+  $("tileRevenue").textContent = eur.format(s.revenue);
   $("tileLowStockValue").textContent = state.products.filter((p) => p.status === "LOW" || p.status === "OUT_OF_STOCK" || p.status === "RESTOCKING").length;
   $("tileReturnsValue").textContent = state.returns.filter((r) => !RETURN_FINAL.has(r.status)).length;
 }
@@ -367,6 +369,11 @@ function renderTable() {
     (!term || [o.orderId, o.customerEmail, o.source, o.status].some((v) => String(v || "").toLowerCase().includes(term))));
 
   $("emptyState").hidden = state.orders.length > 0;
+  const more = state.stats && state.stats.total > state.orders.length;
+  $("listNote").hidden = !more;
+  if (more) {
+    $("listNote").textContent = `Showing the latest ${state.orders.length} of ${state.stats.total} orders; filters and search apply to these.`;
+  }
   $("orderRows").innerHTML = rows.map((o) => `
     <tr data-id="${escapeHtml(o.orderId)}" tabindex="0" class="${o.orderId === state.selectedId ? "selected" : ""}">
       <td><span class="order-id">${escapeHtml(o.orderId)}</span></td>

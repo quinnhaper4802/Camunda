@@ -136,6 +136,17 @@ class OrderApiTest {
   }
 
   @Test
+  void statsComeFromTheDatabase() throws Exception {
+    when(orders.stats()).thenReturn(new com.example.orders.order.OrderStats(250, 10, 200, 40,
+        new java.math.BigDecimal("12345.60"), java.util.Map.of(OrderStatus.COMPLETED, 200L)));
+    mvc.perform(get("/orders/stats").with(auth()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.total").value(250))
+        .andExpect(jsonPath("$.revenue").value(12345.60))
+        .andExpect(jsonPath("$.byStatus.COMPLETED").value(200));
+  }
+
+  @Test
   void limitOutOfRangeReturns400() throws Exception {
     mvc.perform(get("/orders").param("limit", "500").with(auth())).andExpect(status().isBadRequest());
   }
