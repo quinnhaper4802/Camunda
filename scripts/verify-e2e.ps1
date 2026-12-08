@@ -368,6 +368,7 @@ $ret = Wait-Return $notice.returnId { param($x) $x.return.status -eq "REFUNDED" 
 $p = Get-Product $skuX
 Check "recall return refunded in full; units quarantined, not resold (7 -> 9)" ($ret.return.status -eq "REFUNDED" -and [double]$ret.return.refundAmount -eq 40 -and $p.stock -eq 0 -and $p.quarantined -eq 9)
 Check "409 when restocking a recalled product" ((Get-StatusCode POST "$BaseUrl/inventory/$skuX/restock") -eq 409)
+Check "409 when putting stock back on a recalled product" ((Get-StatusCode PUT "$BaseUrl/inventory/$skuX" (@{ name = "x"; stock = 5; reorderLevel = 0; reorderQuantity = 0 } | ConvertTo-Json)) -eq 409)
 Post-Action $recOther "cancel" # tidy up: not part of the recall
 
 Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId)"

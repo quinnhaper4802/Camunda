@@ -182,7 +182,7 @@ Promo codes live in the database and are managed in the dashboard's **Promotions
 
 A recall shows a **signal**. A message goes to one waiting process instance, matched by its correlation key. A signal goes to **every** instance that waits for it, and the sender doesn't need to know who they are.
 
-Recalling a product (`POST /inventory/{sku}/recall` with a reason, or **Recall** in the dashboard's Inventory tab) marks it as recalled at once: it can't be ordered (400) or restocked (409) any more. Then **recall-process** runs:
+Recalling a product (`POST /inventory/{sku}/recall` with a reason, or **Recall** in the dashboard's Inventory tab) marks it as recalled at once: it can't be ordered (400) or restocked (409) any more, and its stock and reorder settings are frozen (409 on `PUT /inventory/{sku}`; renaming still works). Then **recall-process** runs:
 
 1. **Quarantine shelf stock:** the units on the shelf are taken out of sale. From now on, units that come back (released by a stopped order, returned by a customer, or a supplier delivery that was already on its way) also go to quarantine, never back on the shelf.
 2. **Stop running orders:** a signal throw event broadcasts `ProductRecalled` with the SKU and the reason. Every running order-process instance receives it in a **non-interrupting** event subprocess, so orders without the SKU just carry on. An order that contains the SKU copies the recall details to its own variables (the signal's variables only exist inside the event subprocess) and throws the BPMN error `ORDER_RECALLED`. That starts an **interrupting** error event subprocess, which ends the order wherever it was (waiting for approval, being shipped, and so on). It runs the same compensation as a cancel (refund if charged, release stock, give the promo code back) and tells the customer. The order ends as Cancelled, with `recalledSku` set.
@@ -227,7 +227,7 @@ An order has at most one return (unless the earlier one expired). Refund and res
 | `PUT /promo-codes/{code}` | Body `{"description", "type": "PERCENT" or "FIXED", "value", "minOrderAmount", "validUntil", "maxRedemptions", "active"}`: create or change a code (uses so far are kept) | 200, 400 |
 | `GET /inventory` | All products with stock, reserved units, reorder settings and status | 200 |
 | `GET /inventory/{sku}` | One product | 200, 404 |
-| `PUT /inventory/{sku}` | Body `{"name", "stock", "reorderLevel", "reorderQuantity"}`: create a product or correct it | 200, 400 |
+| `PUT /inventory/{sku}` | Body `{"name", "stock", "reorderLevel", "reorderQuantity"}`: create a product or correct it | 200, 400, 409 if recalled and stock or reorder settings change |
 | `POST /inventory/{sku}/restock` | Starts restock-process now (`LowStock` message) | 202, 404, 409 if discontinued or recalled |
 | `POST /inventory/{sku}/recall` | Body `{"reason": "..."}`: recalls the product and starts `recall-process` | 202 (Location header), 400, 404, 409 if already recalled, 502 |
 | `GET /recalls` | All recalls, newest first, with stopped orders, quarantined units and notices | 200 |

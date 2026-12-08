@@ -128,4 +128,18 @@ class InventoryServiceTest {
     assertThat(inventory.product("MOUSE").quarantined()).isEqualTo(22);
     assertThat(inventory.product("MOUSE").status()).isEqualTo("RECALLED");
   }
+
+  @Test
+  void recalledProductKeepsItsStockFrozen() {
+    inventory.markRecalled("MOUSE");
+    inventory.quarantineShelfStock("MOUSE");
+
+    assertThatThrownBy(() -> inventory.save("MOUSE", "Mouse", 5, 3, 20))
+        .isInstanceOf(ProductRecalledException.class);
+    assertThatThrownBy(() -> inventory.save("MOUSE", "Mouse", 0, 3, 99))
+        .isInstanceOf(ProductRecalledException.class);
+    assertThat(inventory.save("MOUSE", "Mouse (recalled)", 0, 3, 20).name()).isEqualTo("Mouse (recalled)");
+    assertThat(inventory.product("MOUSE").stock()).isZero();
+    assertThat(inventory.product("MOUSE").quarantined()).isEqualTo(10);
+  }
 }

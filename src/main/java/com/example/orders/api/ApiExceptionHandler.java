@@ -2,6 +2,7 @@ package com.example.orders.api;
 
 import com.example.orders.inventory.NotReorderableException;
 import com.example.orders.inventory.ProductNotFoundException;
+import com.example.orders.inventory.ProductRecalledException;
 import com.example.orders.order.OrderConflictException;
 import com.example.orders.order.OrderNotFoundException;
 import com.example.orders.promotions.InvalidPromoCodeException;
@@ -48,6 +49,11 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
   @ExceptionHandler(NotReorderableException.class)
   ProblemDetail notReorderable(NotReorderableException e) {
     return problem(HttpStatus.CONFLICT, "Product can't be restocked", e.getMessage());
+  }
+
+  @ExceptionHandler(ProductRecalledException.class)
+  ProblemDetail productRecalled(ProductRecalledException e) {
+    return problem(HttpStatus.CONFLICT, "Product recalled", e.getMessage());
   }
 
   @ExceptionHandler(OrderConflictException.class)

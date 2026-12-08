@@ -69,6 +69,16 @@ class InventoryApiTest {
   }
 
   @Test
+  void changingTheStockOfARecalledProductReturns409() throws Exception {
+    when(inventory.save("SKU-1", "Mouse", 8, 10, 50))
+        .thenThrow(new com.example.orders.inventory.ProductRecalledException("SKU-1"));
+    mvc.perform(put("/inventory/SKU-1").with(auth()).contentType(MediaType.APPLICATION_JSON)
+            .content("{\"name\": \"Mouse\", \"stock\": 8, \"reorderLevel\": 10, \"reorderQuantity\": 50}"))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.title").value("Product recalled"));
+  }
+
+  @Test
   void invalidProductReturns400() throws Exception {
     mvc.perform(put("/inventory/SKU-1").with(auth()).contentType(MediaType.APPLICATION_JSON)
             .content("{\"name\": \"\", \"stock\": -1, \"reorderLevel\": 0, \"reorderQuantity\": 0}"))

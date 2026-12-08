@@ -204,6 +204,13 @@ function showView(view) {
   $("viewPromotions").hidden = view !== "promotions";
 }
 
+/** "Total paid" only once the card was charged; an order that ended before that paid nothing. */
+function amountLabel(order) {
+  if (order.total == null) return "Amount";
+  if (order.transactionId) return order.refundId ? "Total paid (refunded)" : "Total paid";
+  return FINAL.has(order.status) ? "Total (not charged)" : "Total";
+}
+
 /** What the customer pays: the total after discounts, or the amount if not priced yet. */
 function toPay(order) {
   return order.total != null ? order.total : order.amount;
@@ -310,9 +317,13 @@ function openProductDialog(sku) {
   form.stock.value = product ? product.stock : 50;
   form.reorderLevel.value = product ? product.reorderLevel : 10;
   form.reorderQuantity.value = product ? product.reorderQuantity : 40;
+  const recalled = !!product && product.status === "RECALLED";
+  [form.stock, form.reorderLevel, form.reorderQuantity].forEach((input) => { input.readOnly = recalled; });
+  $("productNote").hidden = recalled;
+  $("productRecalledNote").hidden = !recalled;
   $("productErrors").hidden = true;
   $("productDialog").showModal();
-  (product ? form.stock : form.sku).focus();
+  (recalled ? form.name : product ? form.stock : form.sku).focus();
 }
 
 async function saveProduct(event) {
@@ -363,7 +374,7 @@ function renderTable() {
       <td class="num" title="${o.discount > 0 ? escapeHtml(`Ordered ${eur.format(o.amount)}, discount ${eur.format(o.discount)}`) : ""}">${eur.format(toPay(o))}${o.discount > 0
         ? `<span class="sub saving">−${eur.format(o.discount)}</span>`
         : o.amountUsd != null ? `<span class="sub">${usd.format(o.amountUsd)}</span>` : ""}</td>
-      <td>${badge(o.status)}</td>
+      <td>${badge(o.status)}${o.recalledSku ? `<span class="sub">Recall of ${escapeHtml(o.recalledSku)}</span>` : ""}</td>
       <td>${escapeHtml(o.source)}</td>
       <td title="${escapeHtml(o.createdAt)}">${escapeHtml(ago(o.createdAt))}</td>
     </tr>`).join("");
@@ -437,7 +448,7 @@ function renderDetail() {
     ["Ordered", order.total != null && order.discount > 0 ? eur.format(order.amount) : null],
     ["Discounts", order.discount > 0 ? `−${eur.format(order.discount)}: ${(order.promotions || []).join(", ")}` : null],
     ["Promo code", order.promoCode ? `${order.promoCode} (${order.promoCodeStatus === "APPLIED" ? "applied" : order.promoCodeStatus})` : null],
-    [order.total != null ? "Total paid" : "Amount", eur.format(toPay(order)) + (order.amountUsd != null ? ` (${usd.format(order.amountUsd)})` : "")],
+    [amountLabel(order), eur.format(toPay(order)) + (order.amountUsd != null ? ` (${usd.format(order.amountUsd)})` : "")],
     ["Payment", order.transactionId],
     ["Refund", order.refundId],
     ["Recalled product", order.recalledSku ? `${order.recalledSku}: order stopped by the recall` : null],

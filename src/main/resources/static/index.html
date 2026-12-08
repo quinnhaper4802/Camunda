@@ -354,7 +354,8 @@
           <input type="number" name="reorderQuantity" min="0" max="1000000" required>
         </label>
       </div>
-      <p class="note">When stock falls to the reorder level, a restock process orders the reorder quantity from the supplier. Reorder quantity 0 means discontinued.</p>
+      <p class="note" id="productNote">When stock falls to the reorder level, a restock process orders the reorder quantity from the supplier. Reorder quantity 0 means discontinued.</p>
+      <p class="note" id="productRecalledNote" hidden>This product was recalled: its units are in quarantine, so stock and reorder settings can't be changed. You can still rename it.</p>
       <ul class="form-errors" id="productErrors" hidden></ul>
       <div class="dialog-actions">
         <button type="button" id="cancelProduct">Cancel</button>

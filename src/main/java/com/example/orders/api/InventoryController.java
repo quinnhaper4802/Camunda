@@ -27,7 +27,8 @@ import org.springframework.web.bind.annotation.RestController;
  * <ul>
  *   <li>GET /inventory: all products with stock, reserved units and status</li>
  *   <li>GET /inventory/{sku}: one product</li>
- *   <li>PUT /inventory/{sku}: create a product or correct its stock and reorder settings</li>
+ *   <li>PUT /inventory/{sku}: create a product or correct its stock and reorder settings
+ *       (409 for a recalled product, except a name change)</li>
  *   <li>POST /inventory/{sku}/restock: start restock-process now (LowStock message)</li>
  * </ul>
  */

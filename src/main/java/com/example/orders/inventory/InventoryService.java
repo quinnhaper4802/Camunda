@@ -215,12 +215,22 @@ public class InventoryService {
     products.findById(sku).ifPresent(p -> p.setRestockRequested(false));
   }
 
-  /** Creates or updates a product (stock correction, new product, reorder settings). */
+  /**
+   * Creates or updates a product (stock correction, new product, reorder settings).
+   *
+   * @throws ProductRecalledException if the product was recalled and stock or reorder settings change
+   */
   @Transactional
   public ProductView save(String sku, String name, int stock, int reorderLevel, int reorderQuantity) {
     ProductEntity product = products.findForUpdate(sku).orElse(null);
     if (product == null) {
       product = products.save(new ProductEntity(sku, name, stock, reorderLevel, reorderQuantity));
+    } else if (product.isRecalled()) {
+      if (stock != product.getStock() || reorderLevel != product.getReorderLevel()
+          || reorderQuantity != product.getReorderQuantity()) {
+        throw new ProductRecalledException(sku);
+      }
+      product.setName(name);
     } else {
       product.setName(name);
       product.setStock(stock);
