@@ -4,10 +4,17 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
 import org.springframework.context.annotation.Import;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 
 /** Order database logic against an in-memory H2 database. */
 @DataJpaTest
@@ -15,6 +22,48 @@ import org.springframework.context.annotation.Import;
 class OrderServiceTest {
 
   @Autowired private OrderService service;
+  @Autowired private OrderRepository repository;
+
+  /**
+   * POST /orders saves the process instance key while the "register-order" job saves it too.
+   * Both writes at the same moment must succeed (no optimistic locking failure, no retry).
+   */
+  @Test
+  @Transactional(propagation = Propagation.NOT_SUPPORTED) // real commits, like the app
+  void apiAndWorkerCanRegisterTheSameOrderAtTheSameTime() throws Exception {
+    List<String> ids = new ArrayList<>();
+    try {
+      for (int round = 0; round < 25; round++) {
+        String id = "ORD-RACE-" + round;
+        ids.add(id);
+        service.register(id, null, "api", "ana@example.com", "STANDARD", 10.0);
+
+        CountDownLatch start = new CountDownLatch(1);
+        CompletableFuture<?> api = CompletableFuture.runAsync(() -> {
+          await(start);
+          service.register(id, 7L, "api", "ana@example.com", "STANDARD", 10.0);
+        });
+        CompletableFuture<?> worker = CompletableFuture.runAsync(() -> {
+          await(start);
+          service.register(id, 7L, "api", "ana@example.com", "STANDARD", 10.0);
+        });
+        start.countDown();
+        CompletableFuture.allOf(api, worker).get(10, TimeUnit.SECONDS); // throws if either failed
+
+        assertThat(service.get(id).getProcessInstanceKey()).isEqualTo(7L);
+      }
+    } finally {
+      repository.deleteAllById(ids);
+    }
+  }
+
+  private static void await(CountDownLatch latch) {
+    try {
+      latch.await();
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+    }
+  }
 
   @Test
   void registerIsIdempotentAndFillsInTheProcessInstanceKeyOnce() {

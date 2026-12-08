@@ -26,11 +26,17 @@ public class OrderService {
     this.repository = repository;
   }
 
-  /** Creates the order if it doesn't exist yet, otherwise only fills in the process instance key. */
+  /**
+   * Creates the order if it doesn't exist yet, otherwise only fills in the process instance key.
+   *
+   * <p>POST /orders and the "register-order" job both call this for the same order at about the
+   * same moment. The row lock makes the second caller wait and then see the key already set, so
+   * it changes nothing instead of failing on the version check.
+   */
   @Transactional
   public OrderEntity register(String orderId, Long processInstanceKey, String source,
       String customerEmail, String customerTier, Double amount) {
-    OrderEntity order = repository.findById(orderId).orElseGet(() -> repository.save(
+    OrderEntity order = repository.findForUpdate(orderId).orElseGet(() -> repository.save(
         new OrderEntity(orderId, source, customerEmail, customerTier, money(amount))));
     if (processInstanceKey != null && order.getProcessInstanceKey() == null) {
       order.setProcessInstanceKey(processInstanceKey);
