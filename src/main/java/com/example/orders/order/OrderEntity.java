@@ -86,6 +86,19 @@ public class OrderEntity {
 
   private Instant backorderUntil;
 
+  /**
+   * Manual approval: when it is due, which group may decide ("approvers", later "managers"),
+   * how many reminders were sent, and when it was handed over. All null if no approval was needed.
+   */
+  private Instant approvalDueAt;
+
+  @Column(length = 40)
+  private String approvalGroup;
+
+  private Integer approvalReminders;
+
+  private Instant approvalEscalatedAt;
+
   /** When the order was delivered (status COMPLETED); starts the return window. */
   private Instant completedAt;
 
@@ -153,6 +166,10 @@ public class OrderEntity {
   }
 
   public boolean isWaitingForStock() { return backorderSkus != null; }
+  public Instant getApprovalDueAt() { return approvalDueAt; }
+  public String getApprovalGroup() { return approvalGroup; }
+  public int getApprovalReminders() { return approvalReminders == null ? 0 : approvalReminders; }
+  public Instant getApprovalEscalatedAt() { return approvalEscalatedAt; }
   public Instant getCreatedAt() { return createdAt; }
   public Instant getUpdatedAt() { return updatedAt; }
   public Instant getCompletedAt() { return completedAt; }
@@ -174,6 +191,15 @@ public class OrderEntity {
     this.backorderSkus = skus == null || skus.isEmpty() ? null : "," + String.join(",", skus) + ",";
   }
   void setBackorderUntil(Instant backorderUntil) { this.backorderUntil = backorderUntil; }
+  void setApproval(Instant dueAt, String group) {
+    this.approvalDueAt = dueAt;
+    this.approvalGroup = group;
+  }
+  void addApprovalReminder() { this.approvalReminders = getApprovalReminders() + 1; }
+  void setApprovalEscalated(String group, Instant at) {
+    this.approvalGroup = group;
+    this.approvalEscalatedAt = at;
+  }
 
   void setPricing(BigDecimal discount, BigDecimal total, String promoCode, String promoCodeStatus,
       String promotions) {

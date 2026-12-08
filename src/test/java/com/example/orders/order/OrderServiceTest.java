@@ -163,6 +163,31 @@ class OrderServiceTest {
     assertThat(service.waitingFor("B")).isEmpty();
   }
 
+  // ---------- Approval deadlines ----------
+
+  @Test
+  void approvalDeadlineRemindersAndHandOverAreRecorded() {
+    service.register("ORD-AP", null, "api", "ana@example.com", "STANDARD", 5000.0);
+    assertThat(service.get("ORD-AP").getApprovalDueAt()).isNull();
+    assertThat(service.get("ORD-AP").getApprovalReminders()).isZero();
+
+    service.recordApprovalOpened("ORD-AP", java.time.Instant.parse("2026-12-08T10:05:00.123Z"), "approvers");
+    assertThat(service.get("ORD-AP").getApprovalDueAt()).isEqualTo(java.time.Instant.parse("2026-12-08T10:05:00Z"));
+    assertThat(service.get("ORD-AP").getApprovalGroup()).isEqualTo("approvers");
+
+    assertThat(service.recordApprovalReminder("ORD-AP")).isEqualTo("approvers");
+    service.recordApprovalEscalated("ORD-AP", "managers");
+    assertThat(service.recordApprovalReminder("ORD-AP")).isEqualTo("managers"); // reminders follow the hand-over
+
+    OrderEntity order = service.get("ORD-AP");
+    assertThat(order.getApprovalReminders()).isEqualTo(2);
+    assertThat(order.getApprovalGroup()).isEqualTo("managers");
+    assertThat(order.getApprovalEscalatedAt()).isNotNull();
+    assertThat(order.getStatus()).isEqualTo(OrderStatus.RECEIVED); // deadlines don't change the status
+
+    assertThat(service.recordApprovalReminder("ORD-NOPE")).isNull(); // unknown orders are skipped
+  }
+
   @Test
   void backorderNotificationDoesNotChangeTheStatus() {
     service.register("ORD-BO2", null, "api", "ana@example.com", "STANDARD", 10.0);

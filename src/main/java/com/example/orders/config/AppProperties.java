@@ -12,7 +12,7 @@ import org.springframework.validation.annotation.Validated;
 @Validated
 @ConfigurationProperties(prefix = "app")
 public record AppProperties(Security security, Ai ai, Ui ui, Inventory inventory, Returns returns,
-    Backorders backorders, Quotes quotes) {
+    Backorders backorders, Quotes quotes, Approval approval) {
 
   /** Credentials for this app's own REST API. */
   public record Security(@NotBlank String username, @NotBlank String password) {}
@@ -40,6 +40,12 @@ public record AppProperties(Security security, Ai ai, Ui ui, Inventory inventory
    * waiting (1 to 3), and whether the simulated suppliers answer by themselves.
    */
   public record Quotes(@NotNull Duration deadline, @Min(1) @Max(3) int enough, boolean simulateSuppliers) {}
+
+  /**
+   * Manual approval: the approvers are reminded this often (up to 3 times), and the task is
+   * handed over to the managers if nobody decided after escalateAfter (also the task's due date).
+   */
+  public record Approval(@NotNull Duration remindEvery, @NotNull Duration escalateAfter) {}
 
   /** Links shown in the web dashboard (they differ between Camunda 8 Run and Docker Compose). */
   public record Ui(@NotBlank String operateUrl, @NotBlank String tasklistUrl, @NotBlank String webhookUrl) {}

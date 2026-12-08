@@ -60,6 +60,11 @@ app:
     enough: ${APP_QUOTES_ENOUGH:2}
     # The three suppliers are simulated; false = answer yourself with POST /quotes/{rfqId}/{supplier}
     simulate-suppliers: ${APP_SIMULATE_SUPPLIERS:true}
+  approval:
+    # "Approve order" reminds the group "approvers" this often (up to 3 times)...
+    remind-every: ${APP_APPROVAL_REMIND_EVERY:2m}
+    # ...and hands the task over to the group "managers" if nobody decided after this long
+    escalate-after: ${APP_APPROVAL_ESCALATE_AFTER:5m}
   ui:
     # Links shown in the web dashboard (http://localhost:8081/)
     operate-url: ${APP_OPERATE_URL:http://localhost:8080/operate}

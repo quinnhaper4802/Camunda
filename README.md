@@ -17,7 +17,9 @@ A complete, runnable Camunda 8.8 sample: an order fulfillment process with job w
                       <Needs approval?> ─yes→ [AI risk review] (AI agent connector, Claude)
                                │no                 └─(AI unavailable)→ [Mark AI review unavailable]
                                │                   ▼
-                               │            [Approve order] (user task, shows the AI review) ─rejected→ (undo) → (Rejected)
+                               │            [Approve order] (user task for "approvers", due date, shows the AI review) ─rejected→ (undo) → (Rejected)
+                               │                   ├─(every 2 min, max 3, non-interrupting)→ [Remind approvers]
+                               │                   ├─(after 5 min, non-interrupting)→ [Hand over to managers] (candidate group "managers", priority 90)
                                ▼                   │approved
                          [Pay with gift card] (takes what it can; nothing without a gift card)
                                │   └ compensation: [Give gift card balance back]
@@ -87,6 +89,7 @@ subscription-process (one long-running instance per subscription, a loop):
 | Child process (call activity, timer, escalation) | `src/main/resources/camunda/shipping-process.bpmn` |
 | Supplier quotes: parallel multi-instance subprocess with a completion condition (`numberOfCompletedInstances >= quotesNeeded`), a boundary timer as deadline, one message per instance (correlation key `rfqId:supplier`) | `SubProcess_Quotes`, `Timer_QuoteDeadline` in `restock-process.bpmn`; `workers/QuoteWorker.java`, `suppliers/SupplierPortal.java` |
 | DMN decides the rule, FEEL applies it: `supplier-choice` says FASTEST or CHEAPEST, a script task sorts the quotes with `sort(list, function)` | `src/main/resources/camunda/supplier-choice.dmn`, `Task_PickQuote` in `restock-process.bpmn` |
+| Approval deadlines: user task candidate group and due date (`zeebe:assignmentDefinition`, `zeebe:taskSchedule` with FEEL), an execution listener, non-interrupting boundary timers (a time cycle `R3/...` and a duration), changing an open user task from a worker (`newUpdateUserTaskCommand`) | `UserTask_ApproveOrder`, `Timer_RemindApprovers`, `Timer_ApprovalOverdue` in `order-process.bpmn`; `workers/ApprovalWorker.java` |
 | Restock process (message start event with correlation key) | `src/main/resources/camunda/restock-process.bpmn`; `workers/RestockWorker.java`, `inventory/RestockTrigger.java` |
 | Return process (event-based gateway: message vs. timer, user task, gateway on form data) | `src/main/resources/camunda/return-process.bpmn`, `inspect-return.form`; `workers/ReturnWorker.java` |
 | Return rules (only delivered orders, return window, one open return per order) | `returns/ReturnService.java` |
@@ -175,7 +178,7 @@ Open **http://localhost:8081/** and log in when the browser asks (`api` / `api-s
 - filter by in progress, completed, not completed or waiting for restock, and search
 - place a new order from a form, with one-click scenarios (happy path, out of stock, needs approval, VIP, card declined, shipping outage)
 - open an order to see where it is in the process (including the shipping child process), its incidents, and the AI risk review
-- **approve or reject** orders waiting for approval, with a comment (the same as Tasklist, without leaving the page)
+- **approve or reject** orders waiting for approval, with a comment (the same as Tasklist, without leaving the page). The approval box shows who may decide, by when, how many reminders went out, and turns red once the task was handed over to the managers
 - confirm delivery, cancel an order, or jump to the instance in Operate
 - see a **live price preview** while filling in the order form (automatic deals plus the promo code), and the discounts on every order
 - manage **promo codes** in the **Promotions & gift cards** tab (discount, minimum order, expiry, maximum uses)
@@ -211,6 +214,18 @@ An order with an item that's out of stock (or not in stock in that quantity) no 
 5. **Customers can still cancel** while waiting: the cancel event subprocess releases the held stock as usual.
 
 In the dashboard, a waiting order shows **Waiting for restock** under its status, the **Waiting for restock** filter lists them, the details show what it waits for and until when, and the Inventory tab shows how many orders wait for each product.
+
+## Approval deadlines
+
+A large order should not wait for approval forever. **Approve order** now has a deadline and keeps nagging until someone decides:
+
+1. The user task is offered to the **candidate group** `approvers` and gets a **due date** (`=now() + duration(approvalEscalateAfter)`, 5 minutes by default). Both show in Tasklist.
+2. An **execution listener** (event `start`, job type `approval-opened`) runs as the task opens and records the due date on the order. A listener works like a service task, but it isn't a box in the diagram.
+3. **Remind (up to 3x)** is a **non-interrupting boundary timer** with a **time cycle** (`="R3/" + approvalRemindEvery`, every 2 minutes). Each time it fires, a new token runs **Remind approvers** while the task stays open. A real system would e-mail the group; the demo logs it and counts the reminders.
+4. **Not decided in time** is a second non-interrupting timer (`=approvalEscalateAfter`). **Hand over to managers** finds the open task and **updates** it: candidate group `managers`, priority 90. It is the same task with the same form and data. Only who sees it in Tasklist changes. Reminders after that go to the managers.
+5. Whoever decides completes the task as before (Tasklist, the dashboard or `POST /orders/{id}/approval`). Completing it cancels the timers that haven't fired yet.
+
+The timings come from `register-order` as process variables (`approvalRemindEvery`, `approvalEscalateAfter`), so they also apply to orders that start from the webhook. Set `APP_APPROVAL_REMIND_EVERY` and `APP_APPROVAL_ESCALATE_AFTER` (for example `10s` and `30s`) to watch it happen in a minute. The order's JSON has `approvalDueAt`, `approvalGroup`, `approvalReminders` and `approvalEscalatedAt`.
 
 ## Supplier quotes
 
@@ -411,7 +426,7 @@ With Camunda 8 Run and the app running, this script runs every scenario (API err
 .\scripts\verify-e2e.ps1
 ```
 
-It only creates new orders, subscriptions, gift cards and its own test products and promo codes (named `E2E-...`), and takes about 4-5 minutes. To also check that a return expires, start the app with a short deadline (`$env:APP_RETURN_SHIPPING_DEADLINE = "45s"`) and run the script with `-ReturnExpirySeconds 45`. Likewise for a back-order that gives up: `$env:APP_BACKORDER_MAX_WAIT = "45s"` and `-BackorderGiveUpSeconds 45`.
+It only creates new orders, subscriptions, gift cards and its own test products and promo codes (named `E2E-...`), and takes about 4-5 minutes. To also check that a return expires, start the app with a short deadline (`$env:APP_RETURN_SHIPPING_DEADLINE = "45s"`) and run the script with `-ReturnExpirySeconds 45`. Likewise for a back-order that gives up: `$env:APP_BACKORDER_MAX_WAIT = "45s"` and `-BackorderGiveUpSeconds 45`. And for an approval that is handed over to the managers: `$env:APP_APPROVAL_ESCALATE_AFTER = "30s"` (and `$env:APP_APPROVAL_REMIND_EVERY = "10s"`) with `-ApprovalEscalationSeconds 30`.
 
 ## Run the tests
 
@@ -421,7 +436,7 @@ mvn test
 
 - `OrderApiTest`: the REST API with security, validation, approval and error responses (no Camunda needed)
 - `DashboardTest`: dashboard login, static files, config, and the cross-site request protection
-- `OrderServiceTest`: the order database logic against in-memory H2, including the back-order deadline that never moves
+- `OrderServiceTest`: the order database logic against in-memory H2, including the back-order deadline that never moves and the approval reminders and hand-over
 - `InventoryServiceTest`: reserving, releasing, using up stock, reorder level, idempotent deliveries, which products an order can wait for (H2)
 - `InventoryApiTest`: the inventory API with validation, restock, 404 and 409
 - `ReturnServiceTest`: return rules (delivered only, window, one return per order) and idempotent refund and restock (H2)
@@ -464,6 +479,8 @@ All settings are in `src/main/resources/application.yaml` and can be overridden 
 | `APP_RETURN_WINDOW` | `14d` | How long after delivery a return can be requested |
 | `APP_RETURN_SHIPPING_DEADLINE` | `14d` | How long the customer then has to send the item back before the return expires |
 | `APP_BACKORDER_MAX_WAIT` | `7d` | How long an order waits for out-of-stock items to be restocked before it is cancelled |
+| `APP_APPROVAL_REMIND_EVERY` | `2m` | How often "Approve order" reminds whoever may decide (up to 3 times) |
+| `APP_APPROVAL_ESCALATE_AFTER` | `5m` | When the approval is due; after that it is handed over to the group `managers` |
 
 For Camunda SaaS, set `camunda.client.mode: saas` and the client credentials from the Console.
 

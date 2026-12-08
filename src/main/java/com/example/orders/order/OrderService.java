@@ -183,6 +183,34 @@ public class OrderService {
     update(orderId, order -> order.setBackorder(null));
   }
 
+  /** "Approve order" was opened for this group and is due at dueAt. */
+  @Transactional
+  public void recordApprovalOpened(String orderId, Instant dueAt, String group) {
+    update(orderId, order -> order.setApproval(dueAt.truncatedTo(ChronoUnit.SECONDS), group));
+  }
+
+  /**
+   * A reminder went out.
+   *
+   * @return the group that was reminded (null if the order is not in the database)
+   */
+  @Transactional
+  public String recordApprovalReminder(String orderId) {
+    OrderEntity order = repository.findForUpdate(orderId).orElse(null);
+    if (order == null) {
+      LOG.warn("Order {} is not in the database; reminder not recorded", orderId);
+      return null;
+    }
+    order.addApprovalReminder();
+    return order.getApprovalGroup();
+  }
+
+  /** The approval was handed over to another group. */
+  @Transactional
+  public void recordApprovalEscalated(String orderId, String group) {
+    update(orderId, order -> order.setApprovalEscalated(group, Instant.now().truncatedTo(ChronoUnit.SECONDS)));
+  }
+
   /** Running orders that wait for this SKU. */
   @Transactional(readOnly = true)
   public List<String> waitingFor(String sku) {

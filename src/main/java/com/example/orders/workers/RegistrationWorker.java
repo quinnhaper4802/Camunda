@@ -1,5 +1,7 @@
 package com.example.orders.workers;
 
+import com.example.orders.config.AppProperties;
+import java.util.Map;
 import com.example.orders.model.OrderVariables;
 import com.example.orders.order.OrderService;
 import io.camunda.client.annotation.JobWorker;
@@ -22,18 +24,27 @@ public class RegistrationWorker {
   private static final Logger LOG = LoggerFactory.getLogger(RegistrationWorker.class);
 
   private final OrderService orders;
+  private final AppProperties properties;
 
-  public RegistrationWorker(OrderService orders) {
+  public RegistrationWorker(OrderService orders, AppProperties properties) {
     this.orders = orders;
+    this.properties = properties;
   }
 
+  /**
+   * Also returns the approval timings as process variables (ISO 8601 durations), so the timers
+   * on "Approve order" read them whichever way the order came in.
+   */
   @JobWorker(type = "register-order")
-  public void register(ActivatedJob job, @VariablesAsType OrderVariables order) {
+  public Map<String, Object> register(ActivatedJob job, @VariablesAsType OrderVariables order) {
     String source = order.orderSource() == null ? "unknown" : order.orderSource();
     orders.register(order.orderId(), job.getProcessInstanceKey(), source,
         order.customerEmail(), order.customerTier() == null ? "STANDARD" : order.customerTier(),
         order.amount());
     LOG.info("[register-order] order={} source={} instance={}",
         order.orderId(), source, job.getProcessInstanceKey());
+    return Map.of(
+        "approvalRemindEvery", properties.approval().remindEvery().toString(),
+        "approvalEscalateAfter", properties.approval().escalateAfter().toString());
   }
 }

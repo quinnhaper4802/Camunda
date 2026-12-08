@@ -185,6 +185,52 @@ class OrderProcessTest {
         .hasVariable("needsApproval", false);
   }
 
+  // ---------- Approval deadlines (defaults: remind every 2 min, hand over after 5 min) ----------
+
+  @Test
+  void undecidedApprovalRemindsTheApproversThenGoesToTheManagers() {
+    ProcessInstanceEvent instance = startOrder("ORD-AP1", 5000.0, "STANDARD", "VISA", "SKU-1");
+    assertThat(instance).hasActiveElements("UserTask_ApproveOrder");
+    Assertions.assertThat(orders.get("ORD-AP1").getApprovalGroup()).isEqualTo("approvers");
+    Assertions.assertThat(orders.get("ORD-AP1").getApprovalDueAt()).isNotNull();
+
+    processTestContext.increaseTime(Duration.ofMinutes(3)); // first reminder (after 2 min)
+    assertThat(instance)
+        .hasCompletedElements("Task_RemindApprovers")
+        .hasNotActivatedElements("Task_EscalateApproval")
+        .hasActiveElements("UserTask_ApproveOrder"); // non-interrupting: the task stays open
+
+    processTestContext.increaseTime(Duration.ofMinutes(3)); // past the 5-minute deadline
+    assertThat(instance).hasCompletedElements("Task_EscalateApproval", "End_HandedOver");
+
+    org.awaitility.Awaitility.await().untilAsserted(() -> {
+      var task = client.newUserTaskSearchRequest()
+          .filter(f -> f.processInstanceKey(instance.getProcessInstanceKey()).elementId("UserTask_ApproveOrder"))
+          .send().join().items().getFirst();
+      Assertions.assertThat(task.getCandidateGroups()).containsExactly("managers");
+      Assertions.assertThat(task.getPriority()).isEqualTo(90);
+    });
+    Assertions.assertThat(orders.get("ORD-AP1").getApprovalGroup()).isEqualTo("managers");
+    Assertions.assertThat(orders.get("ORD-AP1").getApprovalReminders()).isGreaterThanOrEqualTo(1);
+
+    // A manager decides: same task, same form
+    processTestContext.completeUserTask("UserTask_ApproveOrder", Map.of("approved", true));
+    assertThat(instance).hasActiveElements("CallActivity_ShipAndDeliver");
+  }
+
+  @Test
+  void approvalDecidedInTimeCancelsTheReminderAndTheHandOver() {
+    ProcessInstanceEvent instance = startOrder("ORD-AP2", 5000.0, "STANDARD", "VISA", "SKU-1");
+    assertThat(instance).hasActiveElements("UserTask_ApproveOrder");
+
+    processTestContext.completeUserTask("UserTask_ApproveOrder", Map.of("approved", true));
+    assertThat(instance).hasActiveElements("CallActivity_ShipAndDeliver");
+
+    processTestContext.increaseTime(Duration.ofMinutes(6)); // past every approval timer
+    assertThat(instance).hasNotActivatedElements("Task_RemindApprovers", "Task_EscalateApproval");
+    Assertions.assertThat(orders.get("ORD-AP2").getApprovalEscalatedAt()).isNull();
+  }
+
   @Test
   void declinedCardEndsInPaymentFailed() {
     ProcessInstanceEvent instance = startOrder("ORD-6", 80.0, "STANDARD", "DECLINED-CARD", "SKU-1");

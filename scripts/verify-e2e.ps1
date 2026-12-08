@@ -8,6 +8,7 @@
     .\scripts\verify-e2e.ps1 -Password my-api-password
     .\scripts\verify-e2e.ps1 -ReturnExpirySeconds 45   # app started with APP_RETURN_SHIPPING_DEADLINE=45s
     .\scripts\verify-e2e.ps1 -BackorderGiveUpSeconds 45   # app started with APP_BACKORDER_MAX_WAIT=45s
+    .\scripts\verify-e2e.ps1 -ApprovalEscalationSeconds 30   # app started with APP_APPROVAL_ESCALATE_AFTER=30s (and e.g. APP_APPROVAL_REMIND_EVERY=10s)
 
   Takes about 6 minutes (the AI review and shipping outage retries use backoffs; a subscription waits for its 30 s timer).
 #>
@@ -20,7 +21,9 @@ param(
   # Set to the app's APP_RETURN_SHIPPING_DEADLINE (in seconds) to also check that an unsent return expires
   [int]$ReturnExpirySeconds = 0,
   # Set to the app's APP_BACKORDER_MAX_WAIT (in seconds) to also check that a back-order gives up at its deadline
-  [int]$BackorderGiveUpSeconds = 0
+  [int]$BackorderGiveUpSeconds = 0,
+  # Set to the app's APP_APPROVAL_ESCALATE_AFTER (in seconds) to also check the reminders and the hand-over to managers
+  [int]$ApprovalEscalationSeconds = 0
 )
 
 $ErrorActionPreference = "Stop"
@@ -559,7 +562,38 @@ Check "Bolt's fast delivery woke the back-order and it shipped" (Has-Step $o "Re
 $p = Wait-Product $skuQ { param($p) $p.stock -ge 15 }
 Check "ACME delivered: stock 5 -> 15" ($p.stock -eq 15)
 
-Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW"
+Write-Host "`n19. Approval deadlines (candidate group, due date, non-interrupting timers: reminder cycle and hand-over)"
+function Approve-Order($orderId, $comment) {
+  $deadline = (Get-Date).AddSeconds(20)
+  do {  # the task search can lag a moment behind the engine (409 until then)
+    try {
+      Invoke-RestMethod -Method Post -Uri "$BaseUrl/orders/$orderId/approval" -Headers $auth -ContentType "application/json" `
+        -Body (@{ approved = $true; comment = $comment } | ConvertTo-Json) | Out-Null
+      return $true
+    } catch { Start-Sleep -Seconds 1 }
+  } until ((Get-Date) -gt $deadline)
+  return $false
+}
+$apOrder = New-Order @{ customerEmail = $email; amount = 5000; items = $item }
+$o = Wait-Order $apOrder { param($o) (Has-Step $o "UserTask_ApproveOrder") -and $o.order.approvalDueAt }
+Check "approval opened for the group 'approvers', due $($o.order.approvalDueAt) (execution listener)" ((Has-Step $o "UserTask_ApproveOrder") -and $o.order.approvalGroup -eq "approvers" -and $o.order.approvalDueAt)
+if ($ApprovalEscalationSeconds -gt 0) {
+  Write-Host "  waiting up to $($ApprovalEscalationSeconds + 30) s for the hand-over..."
+  $savedTimeout = $TimeoutSeconds; $TimeoutSeconds = $ApprovalEscalationSeconds + 30
+  $o = Wait-Order $apOrder { param($o) $o.order.approvalEscalatedAt }
+  $TimeoutSeconds = $savedTimeout
+  Check "not decided in time: handed over to 'managers' after $($o.order.approvalReminders) reminder(s), task still open" ($o.order.approvalGroup -eq "managers" -and $o.order.approvalReminders -ge 1 -and (Has-Step $o "UserTask_ApproveOrder"))
+  Check "a manager approves the same task" (Approve-Order $apOrder "approved by a manager (e2e)")
+} else {
+  Check "approved before the deadline" (Approve-Order $apOrder "approved in time (e2e)")
+}
+$o = Wait-Order $apOrder { param($o) Has-Step $o "ReceiveTask_AwaitDelivery" }
+Check "approved order ships; the approval timers ended with the task" ((Has-Step $o "ReceiveTask_AwaitDelivery") -and -not (Has-Step $o "Task_RemindApprovers") -and -not (Has-Step $o "Task_EscalateApproval"))
+if ($ApprovalEscalationSeconds -le 0) {
+  Check "no hand-over when decided in time" (-not $o.order.approvalEscalatedAt)
+}
+
+Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."
 if ($script:failures -gt 0) { Write-Host "`n$($script:failures) check(s) FAILED" -ForegroundColor Red; exit 1 }
 Write-Host "`nAll checks passed" -ForegroundColor Green

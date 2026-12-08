@@ -122,6 +122,16 @@ public class OrderProcessService {
    * to about 3 seconds before giving up.
    */
   public boolean completeOpenUserTask(long processInstanceKey, String elementId, Map<String, Object> variables) {
+    var taskKey = findOpenUserTask(processInstanceKey, elementId);
+    taskKey.ifPresent(key -> camunda.newCompleteUserTaskCommand(key).variables(variables).send().join());
+    return taskKey.isPresent();
+  }
+
+  /**
+   * The key of the open user task with this element id in the process instance, if there is one.
+   * Retried for up to about 3 seconds, because the search data lags a little behind the engine.
+   */
+  public java.util.Optional<Long> findOpenUserTask(long processInstanceKey, String elementId) {
     for (int attempt = 1; ; attempt++) {
       var task = camunda.newUserTaskSearchRequest()
           .filter(f -> f.processInstanceKey(processInstanceKey)
@@ -130,17 +140,16 @@ public class OrderProcessService {
           .send().join().items().stream()
           .findFirst();
       if (task.isPresent()) {
-        camunda.newCompleteUserTaskCommand(task.get().getUserTaskKey()).variables(variables).send().join();
-        return true;
+        return java.util.Optional.of(task.get().getUserTaskKey());
       }
       if (attempt == SEARCH_ATTEMPTS) {
-        return false;
+        return java.util.Optional.empty();
       }
       try {
         Thread.sleep(SEARCH_RETRY_DELAY_MS);
       } catch (InterruptedException e) {
         Thread.currentThread().interrupt();
-        return false;
+        return java.util.Optional.empty();
       }
     }
   }

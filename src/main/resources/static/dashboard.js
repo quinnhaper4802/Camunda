@@ -460,6 +460,30 @@ function select(orderId) {
 
 // ---------- Order detail ----------
 
+/** Approval deadlines: who may decide, by when, and what the timers did so far. */
+function remindersText(order) {
+  const n = order.approvalReminders || 0;
+  return n ? `${n} reminder${n === 1 ? "" : "s"} sent` : "";
+}
+
+function approvalDeadline(order) {
+  if (!order.approvalDueAt) return "";
+  const due = dateTime.format(new Date(order.approvalDueAt));
+  const parts = order.approvalEscalatedAt
+    ? [`Overdue since ${due}: handed over to the group "${order.approvalGroup}"`]
+    : [`Offered to the group "${order.approvalGroup}", due ${due}; handed over to the managers if nobody decides by then`];
+  if (remindersText(order)) parts.push(remindersText(order));
+  return parts.join(" · ");
+}
+
+function approvalHistory(order) {
+  const due = dateTime.format(new Date(order.approvalDueAt));
+  const text = order.approvalEscalatedAt
+    ? `Not decided by ${due}: handed over to the group "${order.approvalGroup}"`
+    : `Due ${due}`;
+  return remindersText(order) ? `${text} (${remindersText(order)})` : text;
+}
+
 function renderDetail() {
   const { order, process } = state.detail;
   const steps = process.activeSteps || [];
@@ -474,6 +498,10 @@ function renderDetail() {
   // Approval (user task) with the AI review
   $("dApproval").hidden = !waitingApproval;
   renderAi(process.aiReview, waitingApproval);
+  const deadline = waitingApproval ? approvalDeadline(order) : "";
+  $("dApprovalDue").hidden = !deadline;
+  $("dApprovalDue").textContent = deadline;
+  $("dApprovalDue").classList.toggle("overdue", Boolean(order.approvalEscalatedAt));
 
   // Incidents
   const incidents = process.incidents || [];
@@ -521,6 +549,7 @@ function renderDetail() {
     ["Back-order", waitingForStock(order)
       ? `Waiting for ${order.backorderSkus.join(", ")} until ${dateTime.format(new Date(order.backorderUntil))}; cancelled if not restocked by then`
       : order.backorderUntil ? (order.status === "CANCELLED_NO_STOCK" ? "Waited for a restock that did not come in time" : "Waited for a restock") : null],
+    ["Approval deadline", order.approvalDueAt && !waitingApproval ? approvalHistory(order) : null],
     ["Recalled product", order.recalledSku ? `${order.recalledSku}: order stopped by the recall` : null],
     ["Tracking", order.trackingNumber],
     ["Last message", order.lastNotification],
