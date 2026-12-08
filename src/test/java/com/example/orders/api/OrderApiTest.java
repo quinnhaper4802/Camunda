@@ -19,6 +19,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.example.orders.config.AppProperties;
 import com.example.orders.config.SecurityConfig;
+import com.example.orders.order.OrderConflictException;
 import com.example.orders.order.OrderEntity;
 import com.example.orders.order.OrderNotFoundException;
 import com.example.orders.order.OrderService;
@@ -119,7 +120,7 @@ class OrderApiTest {
     when(order.getProcessInstanceKey()).thenReturn(7L);
     when(orders.get("ORD-2")).thenReturn(order);
     when(process.status(7L)).thenReturn(
-        new ProcessStatus(true, "ACTIVE", false, List.of(), List.of(), null));
+        new ProcessStatus(true, "ACTIVE", false, List.of(), List.of(), null, null));
 
     mvc.perform(get("/orders/ORD-2").with(auth()))
         .andExpect(status().isOk())
@@ -159,6 +160,42 @@ class OrderApiTest {
     mvc.perform(post("/orders/ORD-5/delivery-confirmed").with(auth()))
         .andExpect(status().isBadGateway());
     verify(process, never()).status(anyLong());
+  }
+
+  @Test
+  void approvalCompletesTheUserTask() throws Exception {
+    OrderEntity order = mock(OrderEntity.class);
+    when(order.getStatus()).thenReturn(OrderStatus.RECEIVED);
+    when(order.getProcessInstanceKey()).thenReturn(5L);
+    when(orders.get("ORD-6")).thenReturn(order);
+
+    mvc.perform(post("/orders/ORD-6/approval").with(auth()).contentType(MediaType.APPLICATION_JSON)
+            .content("{\"approved\": true, \"comment\": \"Known customer\"}"))
+        .andExpect(status().isAccepted())
+        .andExpect(jsonPath("$.approved").value(true));
+    verify(process).decideApproval(5L, true, "Known customer");
+  }
+
+  @Test
+  void approvalWithoutDecisionReturns400() throws Exception {
+    mvc.perform(post("/orders/ORD-6/approval").with(auth()).contentType(MediaType.APPLICATION_JSON)
+            .content("{\"comment\": \"forgot the decision\"}"))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.errors.approved").exists());
+  }
+
+  @Test
+  void approvalWhenNoTaskIsOpenReturns409() throws Exception {
+    OrderEntity order = mock(OrderEntity.class);
+    when(order.getStatus()).thenReturn(OrderStatus.PAID);
+    when(order.getProcessInstanceKey()).thenReturn(8L);
+    when(orders.get("ORD-7")).thenReturn(order);
+    org.mockito.Mockito.doThrow(new OrderConflictException("not waiting for approval"))
+        .when(process).decideApproval(8L, false, null);
+
+    mvc.perform(post("/orders/ORD-7/approval").with(auth()).contentType(MediaType.APPLICATION_JSON)
+            .content("{\"approved\": false}"))
+        .andExpect(status().isConflict());
   }
 
   private static org.springframework.test.web.servlet.request.RequestPostProcessor auth() {

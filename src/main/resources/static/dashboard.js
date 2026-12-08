@@ -1,0 +1,413 @@
+// Order desk: a small dashboard on top of this app's REST API (/orders).
+// No framework and no build step. The browser handles the login (HTTP Basic) and sends it
+// with every request to this origin, so fetch() needs no credentials here.
+"use strict";
+
+const REFRESH_MS = 3000;
+const FINAL = new Set(["COMPLETED", "CANCELLED_NO_STOCK", "REJECTED", "PAYMENT_FAILED", "CANCELLED"]);
+const FAILED = new Set(["CANCELLED_NO_STOCK", "REJECTED", "PAYMENT_FAILED", "CANCELLED"]);
+const STATUS = {
+  RECEIVED: { label: "Received", tone: "" },
+  PAID: { label: "Paid", tone: "info" },
+  SHIPPED: { label: "Shipped", tone: "info" },
+  DELAYED: { label: "Delayed", tone: "warn" },
+  COMPLETED: { label: "Completed", tone: "ok" },
+  CANCELLED_NO_STOCK: { label: "No stock", tone: "bad" },
+  REJECTED: { label: "Rejected", tone: "bad" },
+  PAYMENT_FAILED: { label: "Payment failed", tone: "bad" },
+  CANCELLED: { label: "Cancelled", tone: "" },
+};
+const AI_TONE = { APPROVE: "ok", REJECT: "bad", REVIEW: "warn", UNAVAILABLE: "" };
+const APPROVAL_STEP = "UserTask_ApproveOrder";
+const DELIVERY_STEP = "ReceiveTask_AwaitDelivery";
+
+const PRESETS = {
+  happy: { amount: 250, items: [["SKU-1", 2]] },
+  multi: { amount: 420, items: [["SKU-1", 2], ["SKU-2", 1], ["SKU-3", 5]] },
+  oos: { amount: 100, items: [["SKU-1", 1], ["OOS-9", 1]] },
+  approval: { amount: 5000, items: [["SKU-7", 1]] },
+  vip: { amount: 5000, tier: "VIP", items: [["SKU-7", 1]] },
+  declined: { amount: 80, paymentMethod: "DECLINED-CARD", items: [["SKU-1", 1]] },
+  outage: { amount: 60, outage: true, items: [["SKU-1", 1]] },
+};
+
+const state = { orders: [], filter: "all", search: "", selectedId: null, detail: null, config: null, busy: false };
+
+const $ = (id) => document.getElementById(id);
+const eur = new Intl.NumberFormat("en", { style: "currency", currency: "EUR" });
+const usd = new Intl.NumberFormat("en", { style: "currency", currency: "USD" });
+const relative = new Intl.RelativeTimeFormat("en", { numeric: "auto" });
+
+function escapeHtml(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (c) =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+}
+
+function ago(iso) {
+  if (!iso) return "";
+  const seconds = Math.round((new Date(iso) - Date.now()) / 1000);
+  const abs = Math.abs(seconds);
+  if (abs < 60) return relative.format(seconds, "second");
+  if (abs < 3600) return relative.format(Math.round(seconds / 60), "minute");
+  if (abs < 86400) return relative.format(Math.round(seconds / 3600), "hour");
+  return relative.format(Math.round(seconds / 86400), "day");
+}
+
+function badge(status) {
+  const s = STATUS[status] || { label: status, tone: "" };
+  return `<span class="badge ${s.tone}">${escapeHtml(s.label)}</span>`;
+}
+
+function toast(message, isError = false) {
+  const el = document.createElement("div");
+  el.className = "toast" + (isError ? " error" : "");
+  el.textContent = message;
+  $("toasts").appendChild(el);
+  setTimeout(() => el.remove(), isError ? 7000 : 3500);
+}
+
+// ---------- API ----------
+
+async function api(path, options = {}) {
+  const init = { method: options.method || "GET", headers: { Accept: "application/json" } };
+  if (options.body !== undefined) {
+    init.headers["Content-Type"] = "application/json";
+    init.body = JSON.stringify(options.body);
+  }
+  // Resolve against location.origin, not the page URL: if the page was opened as
+  // http://user:pass@host/, Chrome refuses relative fetch URLs that inherit those credentials.
+  const response = await fetch(new URL(path, location.origin), init);
+  const text = await response.text();
+  const data = text ? JSON.parse(text) : null;
+  if (!response.ok) {
+    const error = new Error((data && (data.detail || data.title)) || `HTTP ${response.status}`);
+    error.status = response.status;
+    error.data = data;
+    throw error;
+  }
+  return data;
+}
+
+function setLive(ok, text) {
+  $("live").className = "live " + (ok ? "on" : "off");
+  $("liveText").textContent = text;
+}
+
+async function refresh() {
+  if (state.busy) return;
+  state.busy = true;
+  try {
+    state.orders = await api("/orders?limit=200");
+    renderTiles();
+    renderTable();
+    if (state.selectedId) {
+      state.detail = await api(`/orders/${encodeURIComponent(state.selectedId)}`);
+      renderDetail();
+    }
+    setLive(true, "Live · updated " + new Date().toLocaleTimeString());
+  } catch (e) {
+    setLive(false, e.status === 401 ? "Login needed: reload the page" : "App not reachable");
+  } finally {
+    state.busy = false;
+  }
+}
+
+// ---------- Orders list ----------
+
+function groupOf(status) {
+  if (status === "COMPLETED") return "completed";
+  if (FAILED.has(status)) return "failed";
+  return "running";
+}
+
+function renderTiles() {
+  const o = state.orders;
+  $("tileTotal").textContent = o.length;
+  $("tileRunning").textContent = o.filter((x) => groupOf(x.status) === "running").length;
+  $("tileCompleted").textContent = o.filter((x) => x.status === "COMPLETED").length;
+  $("tileFailed").textContent = o.filter((x) => FAILED.has(x.status)).length;
+  const revenue = o.filter((x) => x.status === "COMPLETED").reduce((sum, x) => sum + Number(x.amount || 0), 0);
+  $("tileRevenue").textContent = eur.format(revenue);
+}
+
+function renderTable() {
+  const term = state.search.trim().toLowerCase();
+  const rows = state.orders.filter((o) =>
+    (state.filter === "all" || groupOf(o.status) === state.filter) &&
+    (!term || [o.orderId, o.customerEmail, o.source, o.status].some((v) => String(v || "").toLowerCase().includes(term))));
+
+  $("emptyState").hidden = state.orders.length > 0;
+  $("orderRows").innerHTML = rows.map((o) => `
+    <tr data-id="${escapeHtml(o.orderId)}" tabindex="0" class="${o.orderId === state.selectedId ? "selected" : ""}">
+      <td><span class="order-id">${escapeHtml(o.orderId)}</span></td>
+      <td>${escapeHtml(o.customerEmail)}<span class="sub">${escapeHtml(o.customerTier)}</span></td>
+      <td class="num">${eur.format(o.amount)}${o.amountUsd != null ? `<span class="sub">${usd.format(o.amountUsd)}</span>` : ""}</td>
+      <td>${badge(o.status)}</td>
+      <td>${escapeHtml(o.source)}</td>
+      <td title="${escapeHtml(o.createdAt)}">${escapeHtml(ago(o.createdAt))}</td>
+    </tr>`).join("");
+}
+
+function select(orderId) {
+  state.selectedId = orderId;
+  state.detail = null;
+  $("dComment").value = "";
+  renderTable();
+  $("detailPlaceholder").hidden = true;
+  $("detailBody").hidden = false;
+  $("dOrderId").textContent = orderId;
+  $("dMeta").textContent = "Loading…";
+  api(`/orders/${encodeURIComponent(orderId)}`)
+    .then((d) => { if (state.selectedId === orderId) { state.detail = d; renderDetail(); } })
+    .catch((e) => toast(e.message, true));
+}
+
+// ---------- Order detail ----------
+
+function renderDetail() {
+  const { order, process } = state.detail;
+  const steps = process.activeSteps || [];
+  const has = (id) => steps.some((s) => s.elementId === id);
+  const waitingApproval = has(APPROVAL_STEP);
+
+  $("dOrderId").textContent = order.orderId;
+  $("dStatus").outerHTML = badge(order.status).replace("<span ", '<span id="dStatus" ');
+  $("dMeta").textContent = `Created ${ago(order.createdAt)} · via ${order.source}` +
+    (order.processInstanceKey ? ` · instance ${order.processInstanceKey}` : "");
+
+  // Approval (user task) with the AI review
+  $("dApproval").hidden = !waitingApproval;
+  renderAi(process.aiReview, waitingApproval);
+
+  // Incidents
+  const incidents = process.incidents || [];
+  $("dIncidents").hidden = incidents.length === 0;
+  $("dIncidents").innerHTML = incidents.map((i) => `
+    <strong>Incident in ${escapeHtml(i.process)} at ${escapeHtml(i.elementId)}</strong>
+    <p>${escapeHtml(i.errorMessage || i.errorType)}</p>`).join("") +
+    (incidents.length ? `<p>Fix the cause, then retry it in Operate.</p>` : "");
+
+  // Where it is now
+  let stepsHtml;
+  if (!process.available) {
+    stepsHtml = `<li class="done"><span class="pulse"></span>${escapeHtml(process.note || "Status not available yet")}</li>`;
+  } else if (steps.length) {
+    stepsHtml = steps.map((s) => `
+      <li><span class="pulse"></span>${escapeHtml(s.elementName || s.elementId)}
+      <span class="proc">${escapeHtml(s.process)}</span></li>`).join("");
+  } else {
+    const text = process.state === "COMPLETED" ? "Process finished" : process.state === "TERMINATED" ? "Process stopped" : "Between steps…";
+    stepsHtml = `<li class="done"><span class="pulse"></span>${escapeHtml(text)}</li>`;
+  }
+  $("dSteps").innerHTML = stepsHtml;
+
+  // Facts
+  const facts = [
+    ["Customer", order.customerEmail],
+    ["Tier", order.customerTier],
+    ["Amount", eur.format(order.amount) + (order.amountUsd != null ? ` (${usd.format(order.amountUsd)})` : "")],
+    ["Payment", order.transactionId],
+    ["Refund", order.refundId],
+    ["Tracking", order.trackingNumber],
+    ["Last message", order.lastNotification],
+    ["Updated", ago(order.updatedAt)],
+  ].filter(([, v]) => v);
+  $("dFacts").innerHTML = facts.map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd>`).join("");
+
+  // Actions
+  const final = FINAL.has(order.status);
+  $("btnDeliver").disabled = !has(DELIVERY_STEP);
+  $("btnDeliver").title = has(DELIVERY_STEP) ? "Publishes the DeliveryConfirmed message" : "Only while the order waits for delivery";
+  $("btnCancel").disabled = final;
+  $("btnCancel").title = final ? "The order has already ended" : "Publishes the CancelOrder message (refunds if charged)";
+  const operate = state.config && order.processInstanceKey;
+  $("dOperate").hidden = !operate;
+  if (operate) $("dOperate").href = `${state.config.operateUrl}/processes/${order.processInstanceKey}`;
+}
+
+function renderAi(review, waitingApproval) {
+  const box = $("dAi");
+  const done = $("dAiDone");
+  box.hidden = !(review && waitingApproval);
+  done.hidden = !(review && !waitingApproval);
+  if (!review) return;
+
+  const rec = review.recommendation || "UNAVAILABLE";
+  const recBadge = `<span class="badge ${AI_TONE[rec] ?? ""}">${escapeHtml(rec)}</span>`;
+  if (waitingApproval) {
+    $("dAiRec").outerHTML = recBadge.replace("<span ", '<span id="dAiRec" ');
+    const hasScore = typeof review.riskScore === "number";
+    $("dAiScoreRow").hidden = !hasScore;
+    if (hasScore) {
+      $("dAiScore").value = review.riskScore;
+      $("dAiScoreText").textContent = `Risk ${review.riskScore}/100`;
+    }
+    $("dAiReason").textContent = review.reason || "";
+  } else {
+    done.innerHTML = `<div class="ai-head"><span>AI risk review</span>${recBadge}</div>` +
+      (typeof review.riskScore === "number" ? `<div class="ai-score">Risk ${escapeHtml(review.riskScore)}/100</div>` : "") +
+      `<p>${escapeHtml(review.reason || "")}</p>`;
+  }
+}
+
+async function runAction(button, label, request, success) {
+  const original = button.textContent;
+  button.disabled = true;
+  button.textContent = label;
+  try {
+    await request();
+    toast(success);
+    setTimeout(refresh, 300);
+    setTimeout(refresh, 1500);
+  } catch (e) {
+    toast(e.message, true);
+  } finally {
+    button.textContent = original;
+    button.disabled = false;
+  }
+}
+
+function decide(approved) {
+  const id = state.selectedId;
+  const button = approved ? $("btnApprove") : $("btnReject");
+  runAction(button, approved ? "Approving…" : "Rejecting…",
+    () => api(`/orders/${encodeURIComponent(id)}/approval`, { method: "POST", body: { approved, comment: $("dComment").value.trim() } }),
+    approved ? `${id} approved: payment and shipping start now` : `${id} rejected: the customer is told`)
+    .then(() => { $("dComment").value = ""; });
+}
+
+// ---------- New order dialog ----------
+
+function addItemRow(sku = "", quantity = 1) {
+  const row = document.createElement("div");
+  row.className = "item-row";
+  row.innerHTML = `
+    <input name="sku" placeholder="SKU, e.g. SKU-1" maxlength="64" aria-label="SKU" value="${escapeHtml(sku)}">
+    <input name="quantity" type="number" min="1" max="1000" aria-label="Quantity" value="${escapeHtml(quantity)}">
+    <button type="button" class="icon" aria-label="Remove item">×</button>`;
+  row.querySelector("button").addEventListener("click", () => { row.remove(); updateRemoveButtons(); });
+  $("itemRows").appendChild(row);
+  updateRemoveButtons();
+}
+
+function updateRemoveButtons() {
+  const rows = $("itemRows").querySelectorAll(".item-row");
+  rows.forEach((r) => { r.querySelector("button").disabled = rows.length === 1; });
+}
+
+function applyPreset(name) {
+  const p = PRESETS[name];
+  const form = $("orderForm");
+  form.customerEmail.value = form.customerEmail.value || "anna@example.com";
+  form.customerTier.value = p.tier || "STANDARD";
+  form.amount.value = p.amount;
+  form.paymentMethod.value = p.paymentMethod || "VISA";
+  form.simulateShippingOutage.checked = !!p.outage;
+  $("itemRows").innerHTML = "";
+  p.items.forEach(([sku, q]) => addItemRow(sku, q));
+  document.querySelectorAll("#presets .chip").forEach((c) => c.classList.toggle("active", c.dataset.preset === name));
+}
+
+function openDialog() {
+  $("formErrors").hidden = true;
+  applyPreset("happy");
+  $("orderDialog").showModal();
+  $("orderForm").customerEmail.focus();
+}
+
+function showFormErrors(messages) {
+  $("formErrors").innerHTML = messages.map((m) => `<li>${escapeHtml(m)}</li>`).join("");
+  $("formErrors").hidden = messages.length === 0;
+}
+
+async function submitOrder(event) {
+  event.preventDefault();
+  const form = $("orderForm");
+  const items = [...$("itemRows").querySelectorAll(".item-row")].map((r) => ({
+    sku: r.querySelector('[name="sku"]').value.trim(),
+    quantity: Number(r.querySelector('[name="quantity"]').value),
+  }));
+  const body = {
+    customerEmail: form.customerEmail.value.trim(),
+    customerTier: form.customerTier.value,
+    amount: Number(form.amount.value),
+    paymentMethod: form.paymentMethod.value,
+    simulateShippingOutage: form.simulateShippingOutage.checked,
+    items,
+  };
+  const button = $("submitOrder");
+  button.disabled = true;
+  try {
+    const order = await api("/orders", { method: "POST", body });
+    $("orderDialog").close();
+    toast(`Order ${order.orderId} placed`);
+    await refresh();
+    select(order.orderId);
+  } catch (e) {
+    if (e.status === 400 && e.data && e.data.errors) {
+      showFormErrors(Object.entries(e.data.errors).map(([field, msg]) => `${field}: ${msg}`));
+    } else {
+      showFormErrors([e.message]);
+    }
+  } finally {
+    button.disabled = false;
+  }
+}
+
+// ---------- Wiring ----------
+
+function init() {
+  $("newOrderBtn").addEventListener("click", openDialog);
+  $("emptyNewOrder").addEventListener("click", openDialog);
+  $("closeDialog").addEventListener("click", () => $("orderDialog").close());
+  $("cancelDialog").addEventListener("click", () => $("orderDialog").close());
+  $("addItem").addEventListener("click", () => addItemRow());
+  $("orderForm").addEventListener("submit", submitOrder);
+  document.querySelectorAll("#presets .chip").forEach((c) => c.addEventListener("click", () => applyPreset(c.dataset.preset)));
+
+  $("filters").addEventListener("click", (e) => {
+    const chip = e.target.closest(".chip");
+    if (!chip) return;
+    state.filter = chip.dataset.filter;
+    document.querySelectorAll("#filters .chip").forEach((c) => c.classList.toggle("active", c === chip));
+    renderTable();
+  });
+  $("search").addEventListener("input", (e) => { state.search = e.target.value; renderTable(); });
+
+  $("orderRows").addEventListener("click", (e) => {
+    const row = e.target.closest("tr[data-id]");
+    if (row) select(row.dataset.id);
+  });
+  $("orderRows").addEventListener("keydown", (e) => {
+    const row = e.target.closest("tr[data-id]");
+    if (row && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); select(row.dataset.id); }
+  });
+
+  $("btnApprove").addEventListener("click", () => decide(true));
+  $("btnReject").addEventListener("click", () => decide(false));
+  $("btnDeliver").addEventListener("click", () => {
+    const id = state.selectedId;
+    runAction($("btnDeliver"), "Confirming…",
+      () => api(`/orders/${encodeURIComponent(id)}/delivery-confirmed`, { method: "POST" }),
+      `Delivery confirmed for ${id}`);
+  });
+  $("btnCancel").addEventListener("click", () => {
+    const id = state.selectedId;
+    if (!confirm(`Cancel order ${id}? If the card was already charged, it is refunded.`)) return;
+    runAction($("btnCancel"), "Cancelling…",
+      () => api(`/orders/${encodeURIComponent(id)}/cancel`, { method: "POST" }),
+      `Cancel sent for ${id}`);
+  });
+
+  api("/dashboard/config").then((config) => {
+    state.config = config;
+    $("linkOperate").href = config.operateUrl;
+    $("linkTasklist").href = config.tasklistUrl;
+    $("webhookUrl").textContent = config.webhookUrl;
+  }).catch(() => {});
+
+  refresh();
+  setInterval(refresh, REFRESH_MS);
+}
+
+document.addEventListener("DOMContentLoaded", init);

@@ -2,11 +2,15 @@ package com.example.orders.process;
 
 import com.example.orders.config.AppProperties;
 import com.example.orders.model.OrderRequest;
+import com.example.orders.order.OrderConflictException;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import io.camunda.client.CamundaClient;
 import io.camunda.client.api.command.ClientException;
 import io.camunda.client.api.search.enums.ElementInstanceState;
 import io.camunda.client.api.search.enums.ElementInstanceType;
 import io.camunda.client.api.search.enums.IncidentState;
+import io.camunda.client.api.search.enums.UserTaskState;
 import io.camunda.client.api.search.response.ProcessInstance;
 import java.time.Duration;
 import java.time.Instant;
@@ -24,6 +28,7 @@ public class OrderProcessService {
   public static final String PROCESS_ID = "order-process";
   public static final String DELIVERY_MESSAGE = "DeliveryConfirmed";
   public static final String CANCEL_MESSAGE = "CancelOrder";
+  public static final String APPROVAL_TASK = "UserTask_ApproveOrder";
 
   /** Element types that are containers, not steps a person would call "where the order is". */
   private static final Set<ElementInstanceType> NOT_A_STEP = Set.of(
@@ -33,10 +38,12 @@ public class OrderProcessService {
 
   private final CamundaClient camunda;
   private final AppProperties properties;
+  private final ObjectMapper json;
 
-  public OrderProcessService(CamundaClient camunda, AppProperties properties) {
+  public OrderProcessService(CamundaClient camunda, AppProperties properties, ObjectMapper json) {
     this.camunda = camunda;
     this.properties = properties;
+    this.json = json;
   }
 
   /** Starts an instance of order-process and returns its key. */
@@ -85,6 +92,31 @@ public class OrderProcessService {
         .getMessageKey();
   }
 
+  /**
+   * Completes the open "Approve order" user task, the same as an approver would in Tasklist.
+   *
+   * @throws OrderConflictException if the order isn't waiting for approval
+   */
+  public void decideApproval(Long processInstanceKey, boolean approved, String comment) {
+    if (processInstanceKey == null) {
+      throw new OrderConflictException("The order has no process instance yet.");
+    }
+    long taskKey = camunda.newUserTaskSearchRequest()
+        .filter(f -> f.processInstanceKey(processInstanceKey)
+            .elementId(APPROVAL_TASK)
+            .state(UserTaskState.CREATED))
+        .send().join().items().stream()
+        .findFirst()
+        .orElseThrow(() -> new OrderConflictException(
+            "The order is not waiting for approval (or Camunda's search data hasn't caught up yet)."))
+        .getUserTaskKey();
+
+    Map<String, Object> variables = new HashMap<>();
+    variables.put("approved", approved);
+    variables.put("approvalComment", comment == null ? "" : comment);
+    camunda.newCompleteUserTaskCommand(taskKey).variables(variables).send().join();
+  }
+
   /** Current state, active steps and open incidents of the order and its child processes. */
   public ProcessStatus status(Long processInstanceKey) {
     if (processInstanceKey == null) {
@@ -122,10 +154,26 @@ public class OrderProcessService {
 
       return new ProcessStatus(true, String.valueOf(root.getState()),
           Boolean.TRUE.equals(root.getHasIncident()) || !incidents.isEmpty(),
-          steps, incidents, null);
+          steps, incidents, aiReview(processInstanceKey), null);
     } catch (ClientException e) {
       // e.g. 404 right after start: the search data hasn't caught up with the engine yet
       return ProcessStatus.unavailable("Camunda could not return the status yet: " + e.getMessage());
     }
+  }
+
+  /** The "aiReview" variable written by the AI risk review step, or null if it didn't run. */
+  private Map<String, Object> aiReview(long processInstanceKey) {
+    return camunda.newVariableSearchRequest()
+        .filter(f -> f.processInstanceKey(processInstanceKey).name("aiReview"))
+        .send().join().items().stream()
+        .findFirst()
+        .map(variable -> {
+          try {
+            return json.readValue(variable.getValue(), new TypeReference<Map<String, Object>>() {});
+          } catch (Exception e) {
+            return Map.<String, Object>of("reason", "Could not read the AI review: " + e.getMessage());
+          }
+        })
+        .orElse(null);
   }
 }

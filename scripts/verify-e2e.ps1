@@ -72,11 +72,15 @@ Check "401 without credentials" ((Get-StatusCode GET "$BaseUrl/orders" $null @{}
 Check "400 for an invalid order" ((Get-StatusCode POST "$BaseUrl/orders" '{"customerEmail":"x","amount":-1,"items":[]}') -eq 400)
 Check "404 for an unknown order" ((Get-StatusCode GET "$BaseUrl/orders/NOPE-123") -eq 404)
 Check "health is public" ((Get-StatusCode GET "$BaseUrl/actuator/health" $null @{}) -eq 200)
+Check "dashboard asks for login" ((Get-StatusCode GET "$BaseUrl/" $null @{}) -eq 401)
+Check "dashboard served after login" ((Get-StatusCode GET "$BaseUrl/index.html") -eq 200)
+Check "cross-site write blocked (403)" ((Get-StatusCode POST "$BaseUrl/orders/NOPE-123/cancel" $null ($auth + @{ Origin = "http://evil.example" })) -eq 403)
 
 Write-Host "`nStarting scenarios..."
 $happy    = New-Order @{ customerEmail = $email; amount = 250; items = @(@{ sku = "SKU-1"; quantity = 2 }, @{ sku = "SKU-2"; quantity = 1 }, @{ sku = "SKU-3"; quantity = 5 }) }
 $oos      = New-Order @{ customerEmail = $email; amount = 100; items = @(@{ sku = "SKU-1"; quantity = 1 }, @{ sku = "OOS-9"; quantity = 1 }) }
 $approval = New-Order @{ customerEmail = $email; amount = 5000; items = $item }
+$approve  = New-Order @{ customerEmail = $email; amount = 4000; items = $item }
 $vip      = New-Order @{ customerEmail = $email; amount = 5000; customerTier = "VIP"; items = $item }
 $declined = New-Order @{ customerEmail = $email; amount = 80; paymentMethod = "DECLINED-CARD"; items = $item }
 $refund   = New-Order @{ customerEmail = $email; amount = 90; items = $item }
@@ -109,6 +113,22 @@ $o = Wait-Order $approval { param($o) $o.order.status -eq "CANCELLED" }
 Check "cancel during approval -> CANCELLED (event subprocess)" ($o.order.status -eq "CANCELLED")
 Check "no refund needed (nothing was charged)" (-not $o.order.refundId)
 
+Write-Host "`n3b. Large order approved through the API (as the dashboard does)"
+$o = Wait-Order $approve { param($o) Has-Step $o "UserTask_ApproveOrder" }
+Check "AI review result available (recommendation=$($o.process.aiReview.recommendation))" ($null -ne $o.process.aiReview.recommendation)
+$deadline = (Get-Date).AddSeconds(20); $approved = $false
+do {  # the task search can lag a moment behind the engine (409 until then)
+  try {
+    Invoke-RestMethod -Method Post -Uri "$BaseUrl/orders/$approve/approval" -Headers $auth -ContentType "application/json" `
+      -Body '{"approved": true, "comment": "verified by e2e"}' | Out-Null
+    $approved = $true
+  } catch { Start-Sleep -Seconds 1 }
+} until ($approved -or (Get-Date) -gt $deadline)
+Check "approval accepted (202)" $approved
+$o = Wait-Order $approve { param($o) Has-Step $o "ReceiveTask_AwaitDelivery" }
+Check "approved order paid and shipping" ($o.order.transactionId -and (Has-Step $o "ReceiveTask_AwaitDelivery"))
+Check "409 when approving again" ((Get-StatusCode POST "$BaseUrl/orders/$approve/approval" '{"approved": true}') -eq 409)
+
 Write-Host "`n4. VIP skips approval"
 $o = Wait-Order $vip { param($o) Has-Step $o "ReceiveTask_AwaitDelivery" }
 Check "goes straight to shipping" (Has-Step $o "ReceiveTask_AwaitDelivery")
@@ -136,7 +156,7 @@ Post-Action $webhookId "delivery-confirmed"
 $o = Wait-Order $webhookId { param($o) $o.order.status -eq "COMPLETED" }
 Check "webhook order COMPLETED" ($o.order.status -eq "COMPLETED")
 
-Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId"
-Write-Host "Leftovers on purpose: VIP waits for delivery (escalates after 10 min); outage has an open incident."
+Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId"
+Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."
 if ($script:failures -gt 0) { Write-Host "`n$($script:failures) check(s) FAILED" -ForegroundColor Red; exit 1 }
 Write-Host "`nAll checks passed" -ForegroundColor Green

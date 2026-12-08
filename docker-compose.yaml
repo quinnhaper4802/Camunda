@@ -6,7 +6,7 @@
 # Based on Camunda's official lightweight docker-compose for 8.8. For local development only;
 # use Camunda's Helm charts for production.
 #
-# URLs: app http://localhost:8081, Operate http://localhost:8088/operate (demo/demo),
+# URLs: dashboard http://localhost:8081 (api/api-secret), Operate http://localhost:8088/operate (demo/demo),
 #       Tasklist http://localhost:8088/tasklist, webhook http://localhost:8086/inbound/new-order
 # Optional: set ANTHROPIC_API_KEY (AI review) and APP_API_PASSWORD (app API) in your shell first.
 # Don't run this while Camunda 8 Run is running: both use ports 26500, 9600 and 8086.
@@ -94,6 +94,9 @@ services:
       APP_API_USERNAME: ${APP_API_USERNAME:-api}
       APP_API_PASSWORD: ${APP_API_PASSWORD:-api-secret}
       APP_AI_MODEL: ${APP_AI_MODEL:-claude-opus-5-5}
+      # Links in the web dashboard: Operate and Tasklist are on 8088 in this setup
+      APP_OPERATE_URL: http://localhost:8088/operate
+      APP_TASKLIST_URL: http://localhost:8088/tasklist
     volumes:
       - orders:/data
     restart: on-failure

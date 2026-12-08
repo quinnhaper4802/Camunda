@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Order desk · Camunda 8 order demo</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23e8590c'/%3E%3Cpath d='M9 11h14M9 16h14M9 21h9' stroke='white' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="dashboard.css">
+  <script src="dashboard.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo" aria-hidden="true"></span>
+      <div>
+        <h1>Order desk</h1>
+        <p class="subtitle">Camunda 8 order demo</p>
+      </div>
+    </div>
+    <nav class="toplinks">
+      <span class="live" id="live" title="Refreshes every 3 seconds"><span class="dot"></span><span id="liveText">Connecting…</span></span>
+      <a id="linkOperate" href="#" target="_blank" rel="noopener">Operate ↗</a>
+      <a id="linkTasklist" href="#" target="_blank" rel="noopener">Tasklist ↗</a>
+      <button class="primary" id="newOrderBtn" type="button">New order</button>
+    </nav>
+  </header>
+
+  <main>
+    <section class="tiles" aria-label="Summary">
+      <div class="tile"><span class="tile-label">Orders</span><span class="tile-value" id="tileTotal">–</span></div>
+      <div class="tile"><span class="tile-label">In progress</span><span class="tile-value" id="tileRunning">–</span></div>
+      <div class="tile"><span class="tile-label">Completed</span><span class="tile-value ok" id="tileCompleted">–</span></div>
+      <div class="tile"><span class="tile-label">Not completed</span><span class="tile-value bad" id="tileFailed">–</span></div>
+      <div class="tile"><span class="tile-label">Revenue (completed)</span><span class="tile-value" id="tileRevenue">–</span></div>
+    </section>
+
+    <div class="layout">
+      <section class="panel orders" aria-label="Orders">
+        <div class="panel-head">
+          <div class="filters" role="tablist" id="filters">
+            <button type="button" class="chip active" data-filter="all">All</button>
+            <button type="button" class="chip" data-filter="running">In progress</button>
+            <button type="button" class="chip" data-filter="completed">Completed</button>
+            <button type="button" class="chip" data-filter="failed">Not completed</button>
+          </div>
+          <input type="search" id="search" placeholder="Search order, email, status…" aria-label="Search orders">
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Order</th><th>Customer</th><th class="num">Amount</th><th>Status</th><th>Source</th><th>Created</th></tr>
+            </thead>
+            <tbody id="orderRows"></tbody>
+          </table>
+          <div class="empty" id="emptyState" hidden>
+            <p>No orders yet.</p>
+            <button class="primary" type="button" id="emptyNewOrder">Place the first order</button>
+          </div>
+        </div>
+      </section>
+
+      <aside class="panel detail" id="detail" aria-label="Order details">
+        <div class="placeholder" id="detailPlaceholder">
+          <p>Select an order to see where it is in the process and what you can do with it.</p>
+        </div>
+        <div id="detailBody" hidden>
+          <div class="detail-head">
+            <div>
+              <h2 id="dOrderId"></h2>
+              <p class="muted" id="dMeta"></p>
+            </div>
+            <span class="badge" id="dStatus"></span>
+          </div>
+
+          <div class="callout warn" id="dApproval" hidden>
+            <h3>Waiting for your approval</h3>
+            <div class="ai" id="dAi" hidden>
+              <div class="ai-head">
+                <span>AI risk review</span>
+                <span class="badge" id="dAiRec"></span>
+              </div>
+              <div class="ai-score" id="dAiScoreRow">
+                <meter id="dAiScore" min="0" max="100" low="40" high="70" optimum="0"></meter>
+                <span id="dAiScoreText"></span>
+              </div>
+              <p id="dAiReason"></p>
+            </div>
+            <label for="dComment">Comment (optional)</label>
+            <textarea id="dComment" rows="2" maxlength="500" placeholder="Why you decided this way"></textarea>
+            <div class="actions">
+              <button class="ok-btn" type="button" id="btnApprove">Approve</button>
+              <button class="danger" type="button" id="btnReject">Reject</button>
+            </div>
+          </div>
+
+          <div class="callout bad" id="dIncidents" hidden></div>
+
+          <h3>Where it is now</h3>
+          <ul class="steps" id="dSteps"></ul>
+
+          <div class="ai standalone" id="dAiDone" hidden></div>
+
+          <h3>Details</h3>
+          <dl class="facts" id="dFacts"></dl>
+
+          <div class="actions">
+            <button type="button" id="btnDeliver">Confirm delivery</button>
+            <button class="danger-outline" type="button" id="btnCancel">Cancel order</button>
+            <a class="button-link" id="dOperate" href="#" target="_blank" rel="noopener">Open in Operate ↗</a>
+          </div>
+        </div>
+      </aside>
+    </div>
+
+    <p class="hint">Orders can also start from the webhook: <code id="webhookUrl"></code></p>
+  </main>
+
+  <dialog id="orderDialog" aria-labelledby="orderDialogTitle">
+    <form id="orderForm" novalidate>
+      <div class="dialog-head">
+        <h2 id="orderDialogTitle">New order</h2>
+        <button type="button" class="icon" id="closeDialog" aria-label="Close">×</button>
+      </div>
+
+      <p class="label">Try a scenario</p>
+      <div class="presets" id="presets">
+        <button type="button" class="chip" data-preset="happy">Happy path</button>
+        <button type="button" class="chip" data-preset="multi">Several items</button>
+        <button type="button" class="chip" data-preset="oos">Out of stock</button>
+        <button type="button" class="chip" data-preset="approval">Needs approval</button>
+        <button type="button" class="chip" data-preset="vip">VIP</button>
+        <button type="button" class="chip" data-preset="declined">Card declined</button>
+        <button type="button" class="chip" data-preset="outage">Shipping outage</button>
+      </div>
+
+      <div class="grid">
+        <label>Customer email
+          <input type="email" name="customerEmail" required maxlength="200">
+        </label>
+        <label>Customer tier
+          <select name="customerTier">
+            <option value="STANDARD">Standard</option>
+            <option value="VIP">VIP</option>
+          </select>
+        </label>
+        <label>Amount (EUR)
+          <input type="number" name="amount" min="0.01" max="1000000" step="0.01" required>
+        </label>
+        <label>Payment method
+          <select name="paymentMethod">
+            <option value="VISA">Visa</option>
+            <option value="MASTERCARD">Mastercard</option>
+            <option value="DECLINED-CARD">Card that gets declined</option>
+          </select>
+        </label>
+      </div>
+
+      <p class="label">Items <span class="muted">(SKUs starting with OOS- are out of stock)</span></p>
+      <div id="itemRows" class="items"></div>
+      <button type="button" class="link" id="addItem">+ Add item</button>
+
+      <label class="check">
+        <input type="checkbox" name="simulateShippingOutage">
+        Simulate a shipping outage (creates an incident in Operate)
+      </label>
+
+      <p class="note">Orders over 1,000 EUR from standard customers get an AI risk review, then wait for approval.</p>
+
+      <ul class="form-errors" id="formErrors" hidden></ul>
+
+      <div class="dialog-actions">
+        <button type="button" id="cancelDialog">Cancel</button>
+        <button type="submit" class="primary" id="submitOrder">Place order</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div class="toasts" id="toasts" aria-live="polite"></div>
+</body>
+</html>

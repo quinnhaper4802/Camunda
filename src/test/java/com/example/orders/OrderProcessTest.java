@@ -6,6 +6,7 @@ import org.assertj.core.api.Assertions;
 import com.example.orders.model.OrderItem;
 import com.example.orders.order.OrderService;
 import com.example.orders.order.OrderStatus;
+import com.example.orders.process.OrderProcessService;
 import io.camunda.client.CamundaClient;
 import io.camunda.client.api.response.ProcessInstanceEvent;
 import io.camunda.process.test.api.CamundaProcessTestContext;
@@ -42,6 +43,7 @@ class OrderProcessTest {
   @Autowired private CamundaClient client;
   @Autowired private CamundaProcessTestContext processTestContext;
   @Autowired private OrderService orders;
+  @Autowired private OrderProcessService orderProcess;
 
   static boolean dockerAvailable() {
     try {
@@ -123,6 +125,21 @@ class OrderProcessTest {
     processTestContext.completeUserTask("UserTask_ApproveOrder", Map.of("approved", true));
 
     assertThat(instance).hasActiveElements("CallActivity_ShipAndDeliver");
+  }
+
+  @Test
+  void approvalFromTheDashboardCompletesTheUserTask() {
+    ProcessInstanceEvent instance = startOrder("ORD-11", 5000.0, "STANDARD", "VISA", "SKU-1");
+    assertThat(instance).hasActiveElements("UserTask_ApproveOrder");
+
+    // Same call as POST /orders/{id}/approval; retried because the search data lags a moment
+    org.awaitility.Awaitility.await().ignoreExceptions().untilAsserted(() ->
+        orderProcess.decideApproval(instance.getProcessInstanceKey(), true, "Known customer"));
+
+    assertThat(instance)
+        .hasCompletedElements("UserTask_ApproveOrder", "Task_ChargeCard")
+        .hasVariable("approvalComment", "Known customer")
+        .hasActiveElements("CallActivity_ShipAndDeliver");
   }
 
   @Test

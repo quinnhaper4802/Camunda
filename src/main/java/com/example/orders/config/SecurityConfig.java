@@ -13,9 +13,10 @@ import org.springframework.security.crypto.factory.PasswordEncoderFactories;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.provisioning.InMemoryUserDetailsManager;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.authentication.www.BasicAuthenticationFilter;
 
 /**
- * Stateless HTTP Basic security for the REST API.
+ * Stateless HTTP Basic security for the REST API and the web dashboard.
  * Health and info endpoints stay open so load balancers and Docker can probe them.
  */
 @Configuration
@@ -27,11 +28,15 @@ public class SecurityConfig {
   @Bean
   SecurityFilterChain apiSecurity(HttpSecurity http) throws Exception {
     http
-        .csrf(csrf -> csrf.disable()) // stateless JSON API, no browser sessions or cookies
+        // No cookies or sessions, so no CSRF token; SameOriginFilter blocks cross-site writes instead
+        .csrf(csrf -> csrf.disable())
+        .addFilterBefore(new SameOriginFilter(), BasicAuthenticationFilter.class)
         .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+        .headers(headers -> headers.contentSecurityPolicy(csp -> csp.policyDirectives(
+            "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; form-action 'self'")))
         .authorizeHttpRequests(auth -> auth
             .requestMatchers("/actuator/health/**", "/actuator/info", "/error").permitAll()
-            .anyRequest().authenticated())
+            .anyRequest().authenticated()) // includes the dashboard: the browser asks for the login
         .httpBasic(Customizer.withDefaults());
     return http.build();
   }

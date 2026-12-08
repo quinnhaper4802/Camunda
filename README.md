@@ -1,6 +1,6 @@
 # Camunda 8 order demo (Spring Boot)
 
-A complete, runnable Camunda 8.8 sample: an order fulfillment process with job workers, DMN, a user task with a form, connectors (REST, inbound webhook, AI agent), multi-instance, a call activity, an event subprocess, compensation, escalation, an order database, a secured REST API, Docker Compose and automated tests.
+A complete, runnable Camunda 8.8 sample: an order fulfillment process with job workers, DMN, a user task with a form, connectors (REST, inbound webhook, AI agent), multi-instance, a call activity, an event subprocess, compensation, escalation, an order database, a secured REST API, a web dashboard, Docker Compose and automated tests.
 
 ```
 (Order received: API or webhook) → [Register order] → [Reserve stock] ×N (multi-instance, one per item)
@@ -47,7 +47,9 @@ shipping-process: [Ship order] (retries, incident on outage) → [Wait for deliv
 | Start instances, publish messages, query status (search API) | `process/OrderProcessService.java` |
 | Order database (JPA + H2), idempotent writes | `order/OrderService.java`, `order/OrderEntity.java` |
 | REST API, validation, error responses (ProblemDetail) | `api/OrderController.java`, `api/ApiExceptionHandler.java` |
-| API security (HTTP Basic) | `config/SecurityConfig.java` |
+| API security (HTTP Basic) + cross-site request protection | `config/SecurityConfig.java`, `config/SameOriginFilter.java` |
+| Web dashboard (plain HTML/CSS/JS, no build step) | `src/main/resources/static/`, `api/DashboardController.java` |
+| Complete a user task from your own app (approval) | `process/OrderProcessService.java` (`decideApproval`) |
 
 ## Prerequisites
 
@@ -77,7 +79,7 @@ shipping-process: [Ship order] (retries, incident on outage) → [Wait for deliv
    mvn spring-boot:run
    ```
 
-3. Place an order (the API uses HTTP Basic auth, default `api` / `api-secret`):
+3. Open the dashboard at **http://localhost:8081/** and log in with `api` / `api-secret` (see below). Or use the API directly. Place an order (HTTP Basic auth, default `api` / `api-secret`):
 
    ```powershell
    $cred = New-Object PSCredential("api", (ConvertTo-SecureString "api-secret" -AsPlainText -Force))
@@ -93,6 +95,19 @@ shipping-process: [Ship order] (retries, incident on outage) → [Wait for deliv
    Invoke-RestMethod -Method Post -Uri "http://localhost:8081/orders/$($order.orderId)/delivery-confirmed" -Credential $cred
    ```
 
+## Web dashboard
+
+Open **http://localhost:8081/** and log in when the browser asks (`api` / `api-secret`, or your `APP_API_PASSWORD`). The page refreshes every 3 seconds and lets you:
+
+- see all orders with status, amount in EUR and USD, source (API or webhook), and summary counts
+- filter by in progress, completed or not completed, and search
+- place a new order from a form, with one-click scenarios (happy path, out of stock, needs approval, VIP, card declined, shipping outage)
+- open an order to see where it is in the process (including the shipping child process), its incidents, and the AI risk review
+- **approve or reject** orders waiting for approval, with a comment (the same as Tasklist, without leaving the page)
+- confirm delivery, cancel an order, or jump to the instance in Operate
+
+The dashboard uses the same REST API as everyone else. Because the browser remembers your login, the app rejects requests that change data when they come from another website (CSRF protection); scripts and API clients aren't affected. To log out, close the browser.
+
 ## REST API
 
 | Method and path | What it does | Responses |
@@ -102,6 +117,8 @@ shipping-process: [Ship order] (retries, incident on outage) → [Wait for deliv
 | `GET /orders/{id}` | The order record plus live process status (active steps, incidents) from Camunda | 200, 404 |
 | `POST /orders/{id}/delivery-confirmed` | Publishes the `DeliveryConfirmed` message | 202, 404, 409 if the order already ended |
 | `POST /orders/{id}/cancel` | Publishes `CancelOrder`: cancels and refunds if already charged | 202, 404, 409 if the order already ended |
+| `POST /orders/{id}/approval` | Body `{"approved": true, "comment": "..."}`: completes the "Approve order" user task | 202, 400, 404, 409 if not waiting for approval |
+| `GET /orders/{id}` → `process.aiReview` | The AI risk review result (recommendation, risk score, reason) once the step ran | |
 | `GET /actuator/health` | Health check (no login needed) | 200 |
 
 Errors use the standard `application/problem+json` format. If Camunda can't be reached, the API answers 502.
@@ -152,7 +169,7 @@ Send one order per scenario (add `-ConfirmDelivery` to also finish the happy pat
 
 ## Check everything end to end
 
-With Camunda 8 Run and the app running, this script runs every scenario (API errors, multi-instance, REST connector, approval, cancellation with and without refund, card declined, incident, webhook) and checks the results:
+With Camunda 8 Run and the app running, this script runs every scenario (API errors, dashboard login, cross-site protection, multi-instance, REST connector, approval through the API, cancellation with and without refund, card declined, incident, webhook) and checks the results:
 
 ```powershell
 .\scripts\verify-e2e.ps1
@@ -166,7 +183,8 @@ It only creates new orders and takes about a minute.
 mvn test
 ```
 
-- `OrderApiTest`: the REST API with security, validation and error responses (no Camunda needed)
+- `OrderApiTest`: the REST API with security, validation, approval and error responses (no Camunda needed)
+- `DashboardTest`: dashboard login, static files, config, and the cross-site request protection
 - `OrderServiceTest`: the order database logic against in-memory H2
 - `OrderProcessTest`: both processes against a real Camunda engine in Docker (Camunda Process Test), with the connectors mocked. **Skipped automatically when Docker isn't running.**
 
@@ -176,7 +194,7 @@ mvn test
 docker compose up --build
 ```
 
-This starts Elasticsearch, Camunda (engine, Operate, Tasklist), connectors and this app. Stop Camunda 8 Run first, because both use ports 26500, 9600 and 8086. URLs: app http://localhost:8081, Operate http://localhost:8088/operate (`demo` / `demo`), webhook http://localhost:8086/inbound/new-order. Set `ANTHROPIC_API_KEY` and `APP_API_PASSWORD` in your shell first if you want them. This setup is for local development; use Camunda's Helm charts for production.
+This starts Elasticsearch, Camunda (engine, Operate, Tasklist), connectors and this app. Stop Camunda 8 Run first, because both use ports 26500, 9600 and 8086. URLs: dashboard http://localhost:8081, Operate http://localhost:8088/operate (`demo` / `demo`), webhook http://localhost:8086/inbound/new-order. Set `ANTHROPIC_API_KEY` and `APP_API_PASSWORD` in your shell first if you want them. This setup is for local development; use Camunda's Helm charts for production.
 
 ## Configuration
 
@@ -188,6 +206,7 @@ All settings are in `src/main/resources/application.yaml` and can be overridden 
 | `CAMUNDA_REST_ADDRESS`, `CAMUNDA_GRPC_ADDRESS` | `http://localhost:8080`, `http://localhost:26500` | Where Camunda runs |
 | `ORDERS_DB_URL` | H2 file in `%USERPROFILE%\.camunda8-order-demo` | Order database (any JDBC URL works with the right driver) |
 | `APP_AI_MODEL` | `claude-opus-5-5` | Claude model for the AI review |
+| `APP_OPERATE_URL`, `APP_TASKLIST_URL`, `APP_WEBHOOK_URL` | Camunda 8 Run addresses | Links shown in the dashboard |
 
 For Camunda SaaS, set `camunda.client.mode: saas` and the client credentials from the Console.
 

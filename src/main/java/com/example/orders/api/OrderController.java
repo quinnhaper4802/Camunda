@@ -1,5 +1,6 @@
 package com.example.orders.api;
 
+import com.example.orders.model.ApprovalRequest;
 import com.example.orders.model.OrderRequest;
 import com.example.orders.order.OrderConflictException;
 import com.example.orders.order.OrderEntity;
@@ -32,6 +33,7 @@ import org.springframework.web.bind.annotation.RestController;
  *   <li>GET /orders/{id}: order record plus live process status from Camunda</li>
  *   <li>POST /orders/{id}/delivery-confirmed: the warehouse confirms delivery (message)</li>
  *   <li>POST /orders/{id}/cancel: the customer cancels (message → event subprocess + refund)</li>
+ *   <li>POST /orders/{id}/approval: the approver decides (completes the user task)</li>
  * </ul>
  */
 @Validated
@@ -88,11 +90,21 @@ public class OrderController {
     return ResponseEntity.accepted().body(Map.of("orderId", orderId, "messageKey", messageKey));
   }
 
-  private void requireRunning(String orderId, String action) {
+  /** The approver's decision: completes the "Approve order" user task (same as Tasklist). */
+  @PostMapping("/{orderId}/approval")
+  public ResponseEntity<Map<String, Object>> decideApproval(
+      @PathVariable String orderId, @Valid @RequestBody ApprovalRequest decision) {
+    OrderEntity order = requireRunning(orderId, "approve");
+    process.decideApproval(order.getProcessInstanceKey(), decision.approved(), decision.comment());
+    return ResponseEntity.accepted().body(Map.of("orderId", orderId, "approved", decision.approved()));
+  }
+
+  private OrderEntity requireRunning(String orderId, String action) {
     OrderEntity order = orders.get(orderId); // 404 if unknown
     if (order.getStatus().isFinal()) {
       throw new OrderConflictException(
           "Cannot " + action + " order " + orderId + ": it is already " + order.getStatus());
     }
+    return order;
   }
 }
