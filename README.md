@@ -1,6 +1,6 @@
 # Camunda 8 order demo (Spring Boot)
 
-A complete, runnable Camunda 8.8 sample: an order fulfillment process with job workers, DMN, a user task with a form, connectors (REST, inbound webhook, AI agent), multi-instance, a call activity, an event subprocess, compensation, escalation, an order database, real inventory with automatic restocking, customer returns with a warehouse inspection, promotions and promo codes, product recalls with a signal broadcast, a secured REST API, a web dashboard, Docker Compose and automated tests.
+A complete, runnable Camunda 8.8 sample: an order fulfillment process with job workers, DMN, a user task with a form, connectors (REST, inbound webhook, AI agent), multi-instance, a call activity, an event subprocess, compensation, escalation, an order database, real inventory with automatic restocking, customer returns with a warehouse inspection, promotions and promo codes, product recalls with a signal broadcast, subscriptions that place an order every N days (a long-running timer loop), a secured REST API, a web dashboard, Docker Compose and automated tests.
 
 ```
 (Order received: API or webhook) → [Register order] → [Find automatic promotions] (DMN, COLLECT)
@@ -50,6 +50,19 @@ return-process:   (return requested) → [Create return label] → [Notify: labe
 recall-process:   (recall requested) → [Quarantine shelf stock] → (throw signal "ProductRecalled": stops running orders)
                      → [Find delivered orders] → [Send recall notice, open free return] ×N (parallel multi-instance)
                      → [Close recall]
+
+subscription-process (one long-running instance per subscription, a loop):
+  (subscribed) → [Prepare order] → [Place order] (call activity → order-process) → [Record order result, plan next]
+                    ▲                → <Continue?> ─ last order placed ─→ [Notify: completed] → (Completed)
+                    │                      │       └ 2 failed in a row ─→ [Notify: stopped] → (Stopped)
+                    │                      │ yes
+                    │               <event-based gateway: wait for the next order>
+                    └──────────────── ├─(timer: date from nextDeliveryAt)
+                                      ├─(message SubscriptionSkip)→ [Move next order one interval later] → back to waiting
+                                      ├─(message SubscriptionPause)→ [Pause] → <wait while paused>
+                                      │       ├─(message SubscriptionResume)→ [Resume] → back to waiting
+                                      │       └─(message SubscriptionCancel)→ [Notify: cancelled] → (Cancelled)
+                                      └─(message SubscriptionCancel)→ [Notify: cancelled] → (Cancelled)
 ```
 
 ## What each feature looks like in code
@@ -65,6 +78,9 @@ recall-process:   (recall requested) → [Quarantine shelf stock] → (throw sig
 | Signal catch in a non-interrupting event subprocess, filtering with a FEEL `some ... satisfies`, then an error end event that triggers an interrupting error event subprocess | `EventSubProcess_ProductRecalled`, `EventSubProcess_StopRecalledOrder` in `order-process.bpmn` |
 | Multi-instance over a list a worker returned (one notice per delivered order) | `Task_NotifyDeliveredCustomer` in `recall-process.bpmn` |
 | Recall rules (recall once, quarantine, no sales or restocks, free returns outside the window) | `recall/RecallService.java`, `inventory/InventoryService.java` |
+| Long-running instance with a timer loop: a timer date from data (`=nextDeliveryAt`), a call activity into order-process every cycle, an event-based gateway that waits for the timer or a customer message | `src/main/resources/camunda/subscription-process.bpmn`; `workers/SubscriptionWorker.java` |
+| Messages to a waiting instance (correlation key `subscriptionId`, TTL so a message sent while an order runs waits for the gateway) | `process/SubscriptionProcessService.java`, `api/SubscriptionController.java` |
+| Subscription rules (schedule, one pending request at a time, stop after two failed orders) | `subscriptions/SubscriptionService.java` |
 | Promotions: DMN with the COLLECT hit policy (all matching rules), FEEL in an input expression | `src/main/resources/camunda/order-promotions.dmn`, `Task_FindPromotions` in the BPMN |
 | Pricing and promo codes (best percentage wins, codes used once, compensation gives them back) | `promotions/PromotionService.java`, `workers/PricingWorker.java` |
 | Evaluate a DMN decision from your own app (price preview) | `process/PromotionDecision.java` |
@@ -145,6 +161,7 @@ Open **http://localhost:8081/** and log in when the browser asks (`api` / `api-s
 - manage **promo codes** in the **Promotions** tab (discount, minimum order, expiry, maximum uses)
 - **request a return** for a delivered order, then follow it in the **Returns** tab: record that the parcel arrived, and inspect it (condition, accept and refund, or reject)
 - **recall a product** from the **Inventory** tab and watch the recall: which running orders it stopped and which delivered customers got a free return
+- start a **subscription** in the **Subscriptions** tab (with a 2-minute demo interval), see its next order date and the orders it placed, and skip, pause, resume or cancel it
 
 The dashboard uses the same REST API as everyone else. Because the browser remembers your login, the app rejects requests that change data when they come from another website (CSRF protection); scripts and API clients aren't affected. To log out, close the browser.
 
@@ -203,6 +220,23 @@ A delivered (completed) order can be returned within the **return window** (14 d
 
 An order has at most one return (unless the earlier one expired). Refund and restock are idempotent: a retried job never refunds or restocks twice. Return statuses: Requested, Awaiting item, Inspecting, Refunded, Rejected, Expired.
 
+## Subscriptions
+
+A subscription is a **long-running process instance**: one **subscription-process** instance lives for as long as the subscription does, possibly months. It shows timers, loops and messages to a waiting instance.
+
+Subscribing (`POST /subscriptions`, or **New subscription** in the dashboard) saves the subscription and starts its instance. Every cycle:
+
+1. **Prepare order:** picks this cycle's order id, `SUB-xxxxxxxx-1`, `-2` and so on (a retried job gets the same id).
+2. **Place order:** a **call activity** starts a normal **order-process** instance with the subscription's customer, items, amount and payment method. The subscription waits until that order ends, whichever way: stock, pricing, approval for large orders, payment, shipping and delivery all work as for any other order. Confirm the delivery in the Orders view.
+3. **Record order result, plan next:** counts the order (delivered or not) and works out the next order date on the original schedule (start + n × interval). If an order took longer than the interval, the missed dates are skipped, not placed all at once.
+4. **Continue?** After the last order (`deliveries`, if set) the subscription is Completed. After **two failed orders in a row** (card declined, out of stock, rejected...) it's Stopped and the customer is told. Otherwise:
+5. **Wait** (event-based gateway) for whichever comes first: the **timer** (its date comes from the `nextDeliveryAt` variable), or a customer request:
+   - **Skip:** the next order moves one interval later.
+   - **Pause:** no timer waits while paused. **Resume** plans the next order one interval from now.
+   - **Cancel:** the customer is told and the instance ends.
+
+The first order is placed right away. Requests are messages correlated by `subscriptionId`. The API accepts one at a time (409 while an earlier one is still being handled, or if it doesn't fit the status: resume an active subscription, skip a paused one). A request sent while an order is running is buffered (the message has a time to live) and handled when that order ends; a cancel lets the running order finish. Intervals are ISO-8601 durations from 30 seconds (`PT30S`) to 366 days (`P366D`); the API shows them as Java durations (a week is `PT168H`). Statuses: Active, Paused, Completed, Cancelled, Stopped.
+
 ## REST API
 
 | Method and path | What it does | Responses |
@@ -233,6 +267,10 @@ An order has at most one return (unless the earlier one expired). Refund and res
 | `POST /inventory/{sku}/recall` | Body `{"reason": "..."}`: recalls the product and starts `recall-process` | 202 (Location header), 400, 404, 409 if already recalled, 502 |
 | `GET /recalls` | All recalls, newest first, with stopped orders, quarantined units and notices | 200 |
 | `GET /recalls/{id}` | One recall | 200, 404 |
+| `POST /subscriptions` | Body `{"customerEmail", "customerTier", "amount", "items", "paymentMethod", "interval": "P7D", "deliveries": 12}` (`deliveries` optional: until cancelled): starts `subscription-process`; the first order is placed right away | 201 (Location header), 400 (also for an interval outside 30 s to 366 days, or a recalled product), 502 |
+| `GET /subscriptions` | All subscriptions, newest first, with next order date, counts and the orders placed | 200 |
+| `GET /subscriptions/{id}` | One subscription | 200, 404 |
+| `POST /subscriptions/{id}/skip`, `/pause`, `/resume`, `/cancel` | Sends the request to the waiting process as a message | 202, 404, 409 if it doesn't fit the status or another request is still pending, 502 |
 | `GET /actuator/health` | Health check (no login needed) | 200 |
 
 Errors use the standard `application/problem+json` format. If Camunda can't be reached, the API answers 502.
@@ -286,13 +324,13 @@ Send one order per scenario (add `-ConfirmDelivery` to also finish the happy pat
 
 ## Check everything end to end
 
-With Camunda 8 Run and the app running, this script runs every scenario (API errors, dashboard login, cross-site protection, multi-instance, REST connector, approval through the API, cancellation with and without refund, card declined, incident, webhook, stock reserve/release/use-up, no overselling, automatic restock, returns with refund, restock, damage and rejection, promotions and promo codes, product recall) and checks the results:
+With Camunda 8 Run and the app running, this script runs every scenario (API errors, dashboard login, cross-site protection, multi-instance, REST connector, approval through the API, cancellation with and without refund, card declined, incident, webhook, stock reserve/release/use-up, no overselling, automatic restock, returns with refund, restock, damage and rejection, promotions and promo codes, product recall, subscriptions with their timer, skip, pause, resume and cancel) and checks the results:
 
 ```powershell
 .\scripts\verify-e2e.ps1
 ```
 
-It only creates new orders and its own test products and promo codes (named `E2E-...`), and takes about 2-3 minutes. To also check that a return expires, start the app with a short deadline (`$env:APP_RETURN_SHIPPING_DEADLINE = "45s"`) and run the script with `-ReturnExpirySeconds 45`.
+It only creates new orders, subscriptions and its own test products and promo codes (named `E2E-...`), and takes about 4 minutes. To also check that a return expires, start the app with a short deadline (`$env:APP_RETURN_SHIPPING_DEADLINE = "45s"`) and run the script with `-ReturnExpirySeconds 45`.
 
 ## Run the tests
 
@@ -311,7 +349,9 @@ mvn test
 - `PromotionApiTest`: the promotions API with quote, validation, 404 and 502
 - `RecallServiceTest`: recall once, quarantine, notices and free returns that a retried job doesn't repeat (H2)
 - `RecallApiTest`: the recall API with validation, 404, 409, and undoing the recall when Camunda is down
-- `OrderProcessTest`: all five processes against a real Camunda engine in Docker (Camunda Process Test), with the connectors mocked. **Skipped automatically when Docker isn't running.**
+- `SubscriptionServiceTest`: interval rules, the schedule, counting orders once, skip/pause/resume, stopping after two failures (H2)
+- `SubscriptionApiTest`: the subscription API with validation, 404, 409, and undoing a subscription when Camunda is down
+- `OrderProcessTest`: all six processes against a real Camunda engine in Docker (Camunda Process Test), with the connectors mocked. **Skipped automatically when Docker isn't running.**
 
 ## Run everything with Docker Compose
 
@@ -347,5 +387,6 @@ For Camunda SaaS, set `camunda.client.mode: saas` and the client credentials fro
 - **Compensation instead of manual cleanup**: cancelling after payment refunds automatically, and failed orders put back their stock and promo code. A recall reuses the same compensation handlers.
 - **Signals for one-to-many, messages for one-to-one**: the recall doesn't need to know which orders are running; each order decides for itself whether it's affected.
 - **Business rules in DMN, not in code**: approvals and promotions are decision tables you can change and redeploy.
-- **Correlation by business key** (`orderId`), and message TTLs cover messages that arrive early.
+- **Correlation by business key** (`orderId`, `subscriptionId`), and message TTLs cover messages that arrive early.
+- **Long-running instances keep their schedule in data**: the subscription's timer date is a variable the workers compute, so changing a schedule (skip, resume) is just a new date, and the database stays the source of truth for counts and status.
 - **Secrets stay out of the process**: the AI key is a connector secret, not a process variable.

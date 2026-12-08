@@ -63,6 +63,12 @@ public class OrderService {
     return repository.findAllByOrderByCreatedAtDesc(PageRequest.of(0, limit));
   }
 
+  /** Orders whose id starts with the prefix, oldest first (e.g. the orders of one subscription). */
+  @Transactional(readOnly = true)
+  public List<OrderEntity> ordersStartingWith(String prefix) {
+    return repository.findByOrderIdStartingWithOrderByCreatedAtAsc(prefix);
+  }
+
   /** Counts and revenue over all orders, computed by the database. */
   @Transactional(readOnly = true)
   public OrderStats stats() {

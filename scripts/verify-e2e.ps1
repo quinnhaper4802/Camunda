@@ -8,7 +8,7 @@
     .\scripts\verify-e2e.ps1 -Password my-api-password
     .\scripts\verify-e2e.ps1 -ReturnExpirySeconds 45   # app started with APP_RETURN_SHIPPING_DEADLINE=45s
 
-  Takes about 2-3 minutes (the AI review retries and the shipping outage retries use backoffs).
+  Takes about 4 minutes (the AI review and shipping outage retries use backoffs; a subscription waits for its 30 s timer).
 #>
 param(
   [string]$BaseUrl = "http://localhost:8081",
@@ -377,7 +377,72 @@ $listed = @(Invoke-RestMethod -Uri "$BaseUrl/orders?limit=200" -Headers $auth).C
 Check "stats add up: $($stats.total) = $($stats.running) running + $($stats.completed) completed + $($stats.failed) not completed" ($stats.total -eq ($stats.running + $stats.completed + $stats.failed) -and $stats.total -ge $listed)
 Check "stats include this run's orders (completed >= 1, revenue > 0)" ($stats.completed -ge 1 -and [double]$stats.revenue -gt 0)
 
-Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId)"
+Write-Host "`n15. Subscriptions (timer loop, call activity into order-process, skip/pause/resume/cancel by message)"
+function Get-Sub($id) { Invoke-RestMethod -Uri "$BaseUrl/subscriptions/$id" -Headers $auth }
+function Wait-Sub($id, [scriptblock]$condition, [int]$seconds = $TimeoutSeconds) {
+  $deadline = (Get-Date).AddSeconds($seconds)
+  do {
+    try { $s = Get-Sub $id; if (& $condition $s) { return $s } } catch { }
+    Start-Sleep -Milliseconds 1000
+  } while ((Get-Date) -lt $deadline)
+  return $s
+}
+function To-Utc($value) { if ($value -is [DateTime]) { $value.ToUniversalTime() } else { [DateTimeOffset]::Parse($value).UtcDateTime } }
+function Post-Sub($id, $action) { Invoke-RestMethod -Method Post -Uri "$BaseUrl/subscriptions/$id/$action" -Headers $auth | Out-Null }
+# Waits until the subscription's order is at the delivery step, then confirms its delivery
+function Deliver-SubOrder($orderId) {
+  Wait-Order $orderId { param($o) Has-Step $o "ReceiveTask_AwaitDelivery" } | Out-Null
+  Post-Action $orderId "delivery-confirmed"
+}
+
+$skuS = "E2E-S-$suffix"
+Save-Product $skuS "E2E subscription product" 10 0 0 | Out-Null
+$subBody = @{ customerEmail = $email; amount = 30; items = @(@{ sku = $skuS; quantity = 1 }); interval = "PT30S"; deliveries = 2 }
+
+Check "400 for an interval under 30 seconds" ((Get-StatusCode POST "$BaseUrl/subscriptions" (@{ customerEmail = $email; amount = 30; items = @(@{ sku = $skuS; quantity = 1 }); interval = "PT5S" } | ConvertTo-Json -Depth 5)) -eq 400)
+Check "400 for an interval that isn't an ISO duration" ((Get-StatusCode POST "$BaseUrl/subscriptions" (@{ customerEmail = $email; amount = 30; items = @(@{ sku = $skuS; quantity = 1 }); interval = "weekly" } | ConvertTo-Json -Depth 5)) -eq 400)
+Check "400 for a subscription to a recalled product" ((Get-StatusCode POST "$BaseUrl/subscriptions" (@{ customerEmail = $email; amount = 30; items = @(@{ sku = $skuX; quantity = 1 }); interval = "P7D" } | ConvertTo-Json -Depth 5)) -eq 400)
+Check "404 for an unknown subscription" ((Get-StatusCode GET "$BaseUrl/subscriptions/SUB-NOPE-$suffix") -eq 404)
+
+$subA = (Post-Json "/subscriptions" $subBody).subscriptionId
+$s = Wait-Sub $subA { param($s) $s.ordersPlaced -eq 1 }
+Check "subscription $subA placed its first order right away ($subA-1)" ($s.status -eq "ACTIVE" -and @($s.orders).Count -eq 1 -and $s.orders[0].orderId -eq "$subA-1")
+$o = Get-Order "$subA-1"
+Check "the order came from the subscription (source=subscription)" ($o.order.source -eq "subscription")
+Deliver-SubOrder "$subA-1"
+$s = Wait-Sub $subA { param($s) $s.ordersDelivered -eq 1 }
+Check "first order delivered and counted; next order planned" ($s.ordersDelivered -eq 1 -and $s.nextDeliveryAt)
+$s = Wait-Sub $subA { param($s) $s.ordersPlaced -eq 2 } 90
+Check "timer placed the second order ($subA-2)" ($s.ordersPlaced -eq 2)
+Deliver-SubOrder "$subA-2"
+$s = Wait-Sub $subA { param($s) $s.status -eq "COMPLETED" }
+Check "after the last order the subscription is COMPLETED (2 of 2 delivered)" ($s.status -eq "COMPLETED" -and $s.ordersDelivered -eq 2 -and $s.endedAt -and -not $s.nextDeliveryAt)
+Check "each order used stock (10 -> 8)" ((Get-Product $skuS).stock -eq 8)
+Check "409 when pausing a completed subscription" ((Get-StatusCode POST "$BaseUrl/subscriptions/$subA/pause") -eq 409)
+
+$subB = (Post-Json "/subscriptions" @{ customerEmail = $email; amount = 30; items = @(@{ sku = $skuS; quantity = 1 }); interval = "P7D" }).subscriptionId
+Wait-Sub $subB { param($s) $s.ordersPlaced -eq 1 } | Out-Null
+Deliver-SubOrder "$subB-1"
+$s = Wait-Sub $subB { param($s) $s.ordersDelivered -eq 1 }
+$planned = To-Utc $s.nextDeliveryAt
+Check "weekly subscription $subB waits for its next order" ($s.status -eq "ACTIVE" -and $s.ordersDelivered -eq 1 -and $s.maxDeliveries -eq $null)
+Check "409 when resuming an active subscription" ((Get-StatusCode POST "$BaseUrl/subscriptions/$subB/resume") -eq 409)
+Post-Sub $subB "skip"
+$s = Wait-Sub $subB { param($s) -not $s.pendingAction }
+Check "skip moved the next order one week later" (((To-Utc $s.nextDeliveryAt) - $planned).TotalDays -eq 7)
+Post-Sub $subB "pause"
+$s = Wait-Sub $subB { param($s) $s.status -eq "PAUSED" -and -not $s.pendingAction }
+Check "pause -> PAUSED, no next order date" ($s.status -eq "PAUSED" -and -not $s.nextDeliveryAt)
+Check "409 when skipping a paused subscription" ((Get-StatusCode POST "$BaseUrl/subscriptions/$subB/skip") -eq 409)
+Post-Sub $subB "resume"
+$s = Wait-Sub $subB { param($s) $s.status -eq "ACTIVE" -and -not $s.pendingAction }
+$inDays = ((To-Utc $s.nextDeliveryAt) - (Get-Date).ToUniversalTime()).TotalDays
+Check "resume -> ACTIVE, next order one week from now" ($s.status -eq "ACTIVE" -and $inDays -gt 6.9 -and $inDays -le 7)
+Post-Sub $subB "cancel"
+$s = Wait-Sub $subB { param($s) $s.status -eq "CANCELLED" }
+Check "cancel -> CANCELLED, one order placed in total" ($s.status -eq "CANCELLED" -and $s.ordersPlaced -eq 1 -and $s.endedAt)
+
+Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."
 if ($script:failures -gt 0) { Write-Host "`n$($script:failures) check(s) FAILED" -ForegroundColor Red; exit 1 }
 Write-Host "`nAll checks passed" -ForegroundColor Green

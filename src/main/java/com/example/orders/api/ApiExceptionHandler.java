@@ -12,6 +12,9 @@ import com.example.orders.recall.RecallNotFoundException;
 import com.example.orders.recall.RecalledProductException;
 import com.example.orders.returns.ReturnConflictException;
 import com.example.orders.returns.ReturnNotFoundException;
+import com.example.orders.subscriptions.InvalidIntervalException;
+import com.example.orders.subscriptions.SubscriptionConflictException;
+import com.example.orders.subscriptions.SubscriptionNotFoundException;
 import io.camunda.client.api.command.ClientException;
 import jakarta.validation.ConstraintViolationException;
 import java.util.LinkedHashMap;
@@ -89,6 +92,24 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
   ProblemDetail recalledProduct(RecalledProductException e) {
     ProblemDetail body = problem(HttpStatus.BAD_REQUEST, "Invalid request", "Some fields are invalid.");
     body.setProperty("errors", Map.of("items", e.getMessage()));
+    return body;
+  }
+
+  @ExceptionHandler(SubscriptionNotFoundException.class)
+  ProblemDetail subscriptionNotFound(SubscriptionNotFoundException e) {
+    return problem(HttpStatus.NOT_FOUND, "Subscription not found", e.getMessage());
+  }
+
+  @ExceptionHandler(SubscriptionConflictException.class)
+  ProblemDetail subscriptionConflict(SubscriptionConflictException e) {
+    return problem(HttpStatus.CONFLICT, "Subscription state conflict", e.getMessage());
+  }
+
+  /** Same shape as a field validation error, so the form can show it next to the interval. */
+  @ExceptionHandler(InvalidIntervalException.class)
+  ProblemDetail invalidInterval(InvalidIntervalException e) {
+    ProblemDetail body = problem(HttpStatus.BAD_REQUEST, "Invalid request", "Some fields are invalid.");
+    body.setProperty("errors", Map.of("interval", e.getMessage()));
     return body;
   }
 

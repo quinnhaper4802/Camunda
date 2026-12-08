@@ -189,6 +189,9 @@ td .sub { display: block; color: var(--muted); font-size: 12px; }
 .recalls .table-wrap { margin-top: 6px; }
 .list-note { padding: 8px 14px; margin: 0; }
 .recalls td button.link { font-family: inherit; font-size: inherit; }
+.subscriptions td button.link { font-size: 12.5px; margin-right: 6px; white-space: nowrap; }
+.subscriptions td.sub-orders { white-space: normal; min-width: 150px; max-width: 220px; }
+.subscriptions .row-actions { flex-wrap: wrap; }
 .recalls td > div + div { margin-top: 4px; }
 .promotions tbody tr { cursor: default; }
 .price-preview { margin-top: 14px; border: 1px solid var(--border); border-radius: 8px; padding: 10px 14px; font-size: 13px; display: grid; grid-template-columns: 1fr auto; gap: 4px 16px; }

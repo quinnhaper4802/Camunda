@@ -1,0 +1,314 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+                  xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+                  xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
+                  xmlns:zeebe="http://camunda.org/schema/zeebe/1.0"
+                  xmlns:modeler="http://camunda.org/schema/modeler/1.0"
+                  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                  id="Definitions_Subscription"
+                  targetNamespace="http://example.com/orders"
+                  exporter="Camunda Modeler" exporterVersion="5.40.0"
+                  modeler:executionPlatform="Camunda Cloud" modeler:executionPlatformVersion="8.8.0">
+
+  <!--
+    One instance per subscription, running for as long as the subscription lives (weeks or
+    months in real life). Started by POST /subscriptions.
+
+    Patterns shown:
+    - A LOOP: after each delivery the flow goes back to an earlier gateway.
+    - A TIMER WITH AN ABSOLUTE DATE (timeDate = nextDeliveryAt), so skipping, pausing or a slow
+      order never shifts the schedule by accident.
+    - A CALL ACTIVITY that starts a normal order-process instance and waits for it to end. Only
+      the variables listed in the input mappings go to the order (propagateAllParentVariables off).
+    - An EVENT-BASED GATEWAY that waits for whichever comes first: the next delivery date, or a
+      skip, pause or cancel message from the customer (correlated by subscriptionId). Messages that
+      arrive while an order is being placed are buffered and picked up at the next wait.
+  -->
+  <bpmn:process id="subscription-process" name="Subscription" isExecutable="true">
+
+    <bpmn:startEvent id="StartEvent_Subscribed" name="Customer subscribed">
+      <bpmn:outgoing>Flow_Start_JoinCycle</bpmn:outgoing>
+    </bpmn:startEvent>
+
+    <bpmn:exclusiveGateway id="Gateway_JoinCycle" name="Next delivery">
+      <bpmn:incoming>Flow_Start_JoinCycle</bpmn:incoming>
+      <bpmn:incoming>Flow_Timer_JoinCycle</bpmn:incoming>
+      <bpmn:outgoing>Flow_JoinCycle_Prepare</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+
+    <bpmn:serviceTask id="Task_PrepareOrder" name="Prepare order">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="subscription-prepare-order" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_JoinCycle_Prepare</bpmn:incoming>
+      <bpmn:outgoing>Flow_Prepare_PlaceOrder</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:callActivity id="CallActivity_PlaceOrder" name="Place order (order-process)">
+      <bpmn:extensionElements>
+        <zeebe:calledElement processId="order-process" propagateAllChildVariables="false" propagateAllParentVariables="false" />
+        <zeebe:ioMapping>
+          <zeebe:input source="=orderId" target="orderId" />
+          <zeebe:input source="subscription" target="orderSource" />
+          <zeebe:input source="=customerEmail" target="customerEmail" />
+          <zeebe:input source="=customerTier" target="customerTier" />
+          <zeebe:input source="=amount" target="amount" />
+          <zeebe:input source="=items" target="items" />
+          <zeebe:input source="=paymentMethod" target="paymentMethod" />
+          <zeebe:input source="=false" target="simulateShippingOutage" />
+          <zeebe:input source="=aiModel" target="aiModel" />
+          <zeebe:input source="=null" target="promoCode" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_Prepare_PlaceOrder</bpmn:incoming>
+      <bpmn:outgoing>Flow_PlaceOrder_Record</bpmn:outgoing>
+    </bpmn:callActivity>
+
+    <bpmn:serviceTask id="Task_RecordDelivery" name="Record order result, plan next delivery">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="subscription-record-order" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_PlaceOrder_Record</bpmn:incoming>
+      <bpmn:outgoing>Flow_Record_Continue</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:exclusiveGateway id="Gateway_Continue" name="Continue?" default="Flow_Continue_Yes">
+      <bpmn:incoming>Flow_Record_Continue</bpmn:incoming>
+      <bpmn:outgoing>Flow_Continue_Yes</bpmn:outgoing>
+      <bpmn:outgoing>Flow_Continue_Done</bpmn:outgoing>
+      <bpmn:outgoing>Flow_Continue_Stopped</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+
+    <bpmn:exclusiveGateway id="Gateway_JoinWait">
+      <bpmn:incoming>Flow_Continue_Yes</bpmn:incoming>
+      <bpmn:incoming>Flow_Skip_JoinWait</bpmn:incoming>
+      <bpmn:incoming>Flow_Resume_JoinWait</bpmn:incoming>
+      <bpmn:outgoing>Flow_JoinWait_Wait</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+
+    <bpmn:eventBasedGateway id="Gateway_WaitForNext" name="Wait for the next delivery or the customer">
+      <bpmn:incoming>Flow_JoinWait_Wait</bpmn:incoming>
+      <bpmn:outgoing>Flow_Wait_Timer</bpmn:outgoing>
+      <bpmn:outgoing>Flow_Wait_Skip</bpmn:outgoing>
+      <bpmn:outgoing>Flow_Wait_Pause</bpmn:outgoing>
+      <bpmn:outgoing>Flow_Wait_Cancel</bpmn:outgoing>
+    </bpmn:eventBasedGateway>
+
+    <bpmn:intermediateCatchEvent id="Timer_NextDelivery" name="Next delivery date">
+      <bpmn:incoming>Flow_Wait_Timer</bpmn:incoming>
+      <bpmn:outgoing>Flow_Timer_JoinCycle</bpmn:outgoing>
+      <bpmn:timerEventDefinition id="TimerEventDefinition_NextDelivery">
+        <bpmn:timeDate xsi:type="bpmn:tFormalExpression">=nextDeliveryAt</bpmn:timeDate>
+      </bpmn:timerEventDefinition>
+    </bpmn:intermediateCatchEvent>
+
+    <bpmn:intermediateCatchEvent id="Message_SkipRequested" name="Skip next delivery">
+      <bpmn:incoming>Flow_Wait_Skip</bpmn:incoming>
+      <bpmn:outgoing>Flow_SkipMsg_Skip</bpmn:outgoing>
+      <bpmn:messageEventDefinition id="MessageEventDefinition_Skip" messageRef="Message_SubscriptionSkip" />
+    </bpmn:intermediateCatchEvent>
+
+    <bpmn:serviceTask id="Task_SkipDelivery" name="Move next delivery one interval later">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="subscription-skip" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_SkipMsg_Skip</bpmn:incoming>
+      <bpmn:outgoing>Flow_Skip_JoinWait</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:intermediateCatchEvent id="Message_PauseRequested" name="Pause">
+      <bpmn:incoming>Flow_Wait_Pause</bpmn:incoming>
+      <bpmn:outgoing>Flow_PauseMsg_Pause</bpmn:outgoing>
+      <bpmn:messageEventDefinition id="MessageEventDefinition_Pause" messageRef="Message_SubscriptionPause" />
+    </bpmn:intermediateCatchEvent>
+
+    <bpmn:serviceTask id="Task_PauseSubscription" name="Pause subscription">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="subscription-pause" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_PauseMsg_Pause</bpmn:incoming>
+      <bpmn:outgoing>Flow_Pause_WaitPaused</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:eventBasedGateway id="Gateway_WaitWhilePaused" name="Wait while paused">
+      <bpmn:incoming>Flow_Pause_WaitPaused</bpmn:incoming>
+      <bpmn:outgoing>Flow_Paused_Resume</bpmn:outgoing>
+      <bpmn:outgoing>Flow_Paused_Cancel</bpmn:outgoing>
+    </bpmn:eventBasedGateway>
+
+    <bpmn:intermediateCatchEvent id="Message_ResumeRequested" name="Resume">
+      <bpmn:incoming>Flow_Paused_Resume</bpmn:incoming>
+      <bpmn:outgoing>Flow_ResumeMsg_Resume</bpmn:outgoing>
+      <bpmn:messageEventDefinition id="MessageEventDefinition_Resume" messageRef="Message_SubscriptionResume" />
+    </bpmn:intermediateCatchEvent>
+
+    <bpmn:serviceTask id="Task_ResumeSubscription" name="Resume subscription">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="subscription-resume" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_ResumeMsg_Resume</bpmn:incoming>
+      <bpmn:outgoing>Flow_Resume_JoinWait</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:intermediateCatchEvent id="Message_CancelRequested" name="Cancel">
+      <bpmn:incoming>Flow_Wait_Cancel</bpmn:incoming>
+      <bpmn:outgoing>Flow_CancelMsg_Notify</bpmn:outgoing>
+      <bpmn:messageEventDefinition id="MessageEventDefinition_Cancel" messageRef="Message_SubscriptionCancel" />
+    </bpmn:intermediateCatchEvent>
+
+    <bpmn:intermediateCatchEvent id="Message_CancelWhilePaused" name="Cancel">
+      <bpmn:incoming>Flow_Paused_Cancel</bpmn:incoming>
+      <bpmn:outgoing>Flow_CancelPausedMsg_Notify</bpmn:outgoing>
+      <bpmn:messageEventDefinition id="MessageEventDefinition_CancelPaused" messageRef="Message_SubscriptionCancel" />
+    </bpmn:intermediateCatchEvent>
+
+    <bpmn:serviceTask id="Task_NotifyCancelled" name="Notify customer: subscription cancelled">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="notify-subscription" retries="3" />
+        <zeebe:taskHeaders>
+          <zeebe:header key="template" value="SUBSCRIPTION_CANCELLED" />
+        </zeebe:taskHeaders>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_CancelMsg_Notify</bpmn:incoming>
+      <bpmn:incoming>Flow_CancelPausedMsg_Notify</bpmn:incoming>
+      <bpmn:outgoing>Flow_NotifyCancelled_End</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:endEvent id="End_Cancelled" name="Subscription cancelled">
+      <bpmn:incoming>Flow_NotifyCancelled_End</bpmn:incoming>
+    </bpmn:endEvent>
+
+    <bpmn:serviceTask id="Task_NotifyCompleted" name="Notify customer: all deliveries placed">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="notify-subscription" retries="3" />
+        <zeebe:taskHeaders>
+          <zeebe:header key="template" value="SUBSCRIPTION_COMPLETED" />
+        </zeebe:taskHeaders>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_Continue_Done</bpmn:incoming>
+      <bpmn:outgoing>Flow_NotifyCompleted_End</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:endEvent id="End_Completed" name="Subscription completed">
+      <bpmn:incoming>Flow_NotifyCompleted_End</bpmn:incoming>
+    </bpmn:endEvent>
+
+    <bpmn:serviceTask id="Task_NotifyStopped" name="Notify customer: stopped after failed orders">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="notify-subscription" retries="3" />
+        <zeebe:taskHeaders>
+          <zeebe:header key="template" value="SUBSCRIPTION_STOPPED" />
+        </zeebe:taskHeaders>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_Continue_Stopped</bpmn:incoming>
+      <bpmn:outgoing>Flow_NotifyStopped_End</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:endEvent id="End_Stopped" name="Subscription stopped">
+      <bpmn:incoming>Flow_NotifyStopped_End</bpmn:incoming>
+    </bpmn:endEvent>
+
+    <bpmn:sequenceFlow id="Flow_Start_JoinCycle" sourceRef="StartEvent_Subscribed" targetRef="Gateway_JoinCycle" />
+    <bpmn:sequenceFlow id="Flow_JoinCycle_Prepare" sourceRef="Gateway_JoinCycle" targetRef="Task_PrepareOrder" />
+    <bpmn:sequenceFlow id="Flow_Prepare_PlaceOrder" sourceRef="Task_PrepareOrder" targetRef="CallActivity_PlaceOrder" />
+    <bpmn:sequenceFlow id="Flow_PlaceOrder_Record" sourceRef="CallActivity_PlaceOrder" targetRef="Task_RecordDelivery" />
+    <bpmn:sequenceFlow id="Flow_Record_Continue" sourceRef="Task_RecordDelivery" targetRef="Gateway_Continue" />
+    <bpmn:sequenceFlow id="Flow_Continue_Yes" name="yes" sourceRef="Gateway_Continue" targetRef="Gateway_JoinWait" />
+    <bpmn:sequenceFlow id="Flow_Continue_Done" name="all deliveries placed" sourceRef="Gateway_Continue" targetRef="Task_NotifyCompleted">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=subscriptionNext = "DONE"</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_Continue_Stopped" name="2 failed orders in a row" sourceRef="Gateway_Continue" targetRef="Task_NotifyStopped">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=subscriptionNext = "STOPPED"</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_JoinWait_Wait" sourceRef="Gateway_JoinWait" targetRef="Gateway_WaitForNext" />
+    <bpmn:sequenceFlow id="Flow_Wait_Timer" sourceRef="Gateway_WaitForNext" targetRef="Timer_NextDelivery" />
+    <bpmn:sequenceFlow id="Flow_Timer_JoinCycle" sourceRef="Timer_NextDelivery" targetRef="Gateway_JoinCycle" />
+    <bpmn:sequenceFlow id="Flow_Wait_Skip" sourceRef="Gateway_WaitForNext" targetRef="Message_SkipRequested" />
+    <bpmn:sequenceFlow id="Flow_SkipMsg_Skip" sourceRef="Message_SkipRequested" targetRef="Task_SkipDelivery" />
+    <bpmn:sequenceFlow id="Flow_Skip_JoinWait" sourceRef="Task_SkipDelivery" targetRef="Gateway_JoinWait" />
+    <bpmn:sequenceFlow id="Flow_Wait_Pause" sourceRef="Gateway_WaitForNext" targetRef="Message_PauseRequested" />
+    <bpmn:sequenceFlow id="Flow_PauseMsg_Pause" sourceRef="Message_PauseRequested" targetRef="Task_PauseSubscription" />
+    <bpmn:sequenceFlow id="Flow_Pause_WaitPaused" sourceRef="Task_PauseSubscription" targetRef="Gateway_WaitWhilePaused" />
+    <bpmn:sequenceFlow id="Flow_Paused_Resume" sourceRef="Gateway_WaitWhilePaused" targetRef="Message_ResumeRequested" />
+    <bpmn:sequenceFlow id="Flow_ResumeMsg_Resume" sourceRef="Message_ResumeRequested" targetRef="Task_ResumeSubscription" />
+    <bpmn:sequenceFlow id="Flow_Resume_JoinWait" sourceRef="Task_ResumeSubscription" targetRef="Gateway_JoinWait" />
+    <bpmn:sequenceFlow id="Flow_Paused_Cancel" sourceRef="Gateway_WaitWhilePaused" targetRef="Message_CancelWhilePaused" />
+    <bpmn:sequenceFlow id="Flow_CancelPausedMsg_Notify" sourceRef="Message_CancelWhilePaused" targetRef="Task_NotifyCancelled" />
+    <bpmn:sequenceFlow id="Flow_Wait_Cancel" sourceRef="Gateway_WaitForNext" targetRef="Message_CancelRequested" />
+    <bpmn:sequenceFlow id="Flow_CancelMsg_Notify" sourceRef="Message_CancelRequested" targetRef="Task_NotifyCancelled" />
+    <bpmn:sequenceFlow id="Flow_NotifyCancelled_End" sourceRef="Task_NotifyCancelled" targetRef="End_Cancelled" />
+    <bpmn:sequenceFlow id="Flow_NotifyCompleted_End" sourceRef="Task_NotifyCompleted" targetRef="End_Completed" />
+    <bpmn:sequenceFlow id="Flow_NotifyStopped_End" sourceRef="Task_NotifyStopped" targetRef="End_Stopped" />
+  </bpmn:process>
+
+  <bpmn:message id="Message_SubscriptionSkip" name="SubscriptionSkip">
+    <bpmn:extensionElements><zeebe:subscription correlationKey="=subscriptionId" /></bpmn:extensionElements>
+  </bpmn:message>
+  <bpmn:message id="Message_SubscriptionPause" name="SubscriptionPause">
+    <bpmn:extensionElements><zeebe:subscription correlationKey="=subscriptionId" /></bpmn:extensionElements>
+  </bpmn:message>
+  <bpmn:message id="Message_SubscriptionResume" name="SubscriptionResume">
+    <bpmn:extensionElements><zeebe:subscription correlationKey="=subscriptionId" /></bpmn:extensionElements>
+  </bpmn:message>
+  <bpmn:message id="Message_SubscriptionCancel" name="SubscriptionCancel">
+    <bpmn:extensionElements><zeebe:subscription correlationKey="=subscriptionId" /></bpmn:extensionElements>
+  </bpmn:message>
+
+  <bpmndi:BPMNDiagram id="BPMNDiagram_Subscription">
+    <bpmndi:BPMNPlane id="BPMNPlane_Subscription" bpmnElement="subscription-process">
+      <bpmndi:BPMNShape id="StartEvent_Subscribed_di" bpmnElement="StartEvent_Subscribed"><dc:Bounds x="152" y="182" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Gateway_JoinCycle_di" bpmnElement="Gateway_JoinCycle" isMarkerVisible="true"><dc:Bounds x="235" y="175" width="50" height="50" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_PrepareOrder_di" bpmnElement="Task_PrepareOrder"><dc:Bounds x="330" y="160" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="CallActivity_PlaceOrder_di" bpmnElement="CallActivity_PlaceOrder"><dc:Bounds x="490" y="160" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_RecordDelivery_di" bpmnElement="Task_RecordDelivery"><dc:Bounds x="650" y="160" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Gateway_Continue_di" bpmnElement="Gateway_Continue" isMarkerVisible="true"><dc:Bounds x="805" y="175" width="50" height="50" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Gateway_JoinWait_di" bpmnElement="Gateway_JoinWait" isMarkerVisible="true"><dc:Bounds x="905" y="175" width="50" height="50" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Gateway_WaitForNext_di" bpmnElement="Gateway_WaitForNext"><dc:Bounds x="1005" y="175" width="50" height="50" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Timer_NextDelivery_di" bpmnElement="Timer_NextDelivery"><dc:Bounds x="1112" y="182" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Message_SkipRequested_di" bpmnElement="Message_SkipRequested"><dc:Bounds x="1112" y="292" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_SkipDelivery_di" bpmnElement="Task_SkipDelivery"><dc:Bounds x="1200" y="270" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Message_PauseRequested_di" bpmnElement="Message_PauseRequested"><dc:Bounds x="1112" y="442" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_PauseSubscription_di" bpmnElement="Task_PauseSubscription"><dc:Bounds x="1200" y="420" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Gateway_WaitWhilePaused_di" bpmnElement="Gateway_WaitWhilePaused"><dc:Bounds x="1365" y="435" width="50" height="50" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Message_ResumeRequested_di" bpmnElement="Message_ResumeRequested"><dc:Bounds x="1462" y="442" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_ResumeSubscription_di" bpmnElement="Task_ResumeSubscription"><dc:Bounds x="1550" y="420" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Message_CancelWhilePaused_di" bpmnElement="Message_CancelWhilePaused"><dc:Bounds x="1462" y="552" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Message_CancelRequested_di" bpmnElement="Message_CancelRequested"><dc:Bounds x="1112" y="632" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_NotifyCancelled_di" bpmnElement="Task_NotifyCancelled"><dc:Bounds x="1550" y="610" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="End_Cancelled_di" bpmnElement="End_Cancelled"><dc:Bounds x="1712" y="632" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_NotifyCompleted_di" bpmnElement="Task_NotifyCompleted"><dc:Bounds x="780" y="290" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="End_Completed_di" bpmnElement="End_Completed"><dc:Bounds x="812" y="432" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_NotifyStopped_di" bpmnElement="Task_NotifyStopped"><dc:Bounds x="640" y="290" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="End_Stopped_di" bpmnElement="End_Stopped"><dc:Bounds x="672" y="432" width="36" height="36" /></bpmndi:BPMNShape>
+
+      <bpmndi:BPMNEdge id="Flow_Start_JoinCycle_di" bpmnElement="Flow_Start_JoinCycle"><di:waypoint x="188" y="200" /><di:waypoint x="235" y="200" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_JoinCycle_Prepare_di" bpmnElement="Flow_JoinCycle_Prepare"><di:waypoint x="285" y="200" /><di:waypoint x="330" y="200" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Prepare_PlaceOrder_di" bpmnElement="Flow_Prepare_PlaceOrder"><di:waypoint x="430" y="200" /><di:waypoint x="490" y="200" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_PlaceOrder_Record_di" bpmnElement="Flow_PlaceOrder_Record"><di:waypoint x="590" y="200" /><di:waypoint x="650" y="200" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Record_Continue_di" bpmnElement="Flow_Record_Continue"><di:waypoint x="750" y="200" /><di:waypoint x="805" y="200" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Continue_Yes_di" bpmnElement="Flow_Continue_Yes"><di:waypoint x="855" y="200" /><di:waypoint x="905" y="200" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Continue_Done_di" bpmnElement="Flow_Continue_Done"><di:waypoint x="830" y="225" /><di:waypoint x="830" y="290" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Continue_Stopped_di" bpmnElement="Flow_Continue_Stopped"><di:waypoint x="830" y="225" /><di:waypoint x="830" y="260" /><di:waypoint x="690" y="260" /><di:waypoint x="690" y="290" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_JoinWait_Wait_di" bpmnElement="Flow_JoinWait_Wait"><di:waypoint x="955" y="200" /><di:waypoint x="1005" y="200" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Wait_Timer_di" bpmnElement="Flow_Wait_Timer"><di:waypoint x="1055" y="200" /><di:waypoint x="1112" y="200" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Timer_JoinCycle_di" bpmnElement="Flow_Timer_JoinCycle"><di:waypoint x="1148" y="200" /><di:waypoint x="1190" y="200" /><di:waypoint x="1190" y="90" /><di:waypoint x="260" y="90" /><di:waypoint x="260" y="175" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Wait_Skip_di" bpmnElement="Flow_Wait_Skip"><di:waypoint x="1030" y="225" /><di:waypoint x="1030" y="310" /><di:waypoint x="1112" y="310" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_SkipMsg_Skip_di" bpmnElement="Flow_SkipMsg_Skip"><di:waypoint x="1148" y="310" /><di:waypoint x="1200" y="310" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Skip_JoinWait_di" bpmnElement="Flow_Skip_JoinWait"><di:waypoint x="1250" y="350" /><di:waypoint x="1250" y="390" /><di:waypoint x="930" y="390" /><di:waypoint x="930" y="225" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Wait_Pause_di" bpmnElement="Flow_Wait_Pause"><di:waypoint x="1030" y="225" /><di:waypoint x="1030" y="460" /><di:waypoint x="1112" y="460" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_PauseMsg_Pause_di" bpmnElement="Flow_PauseMsg_Pause"><di:waypoint x="1148" y="460" /><di:waypoint x="1200" y="460" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Pause_WaitPaused_di" bpmnElement="Flow_Pause_WaitPaused"><di:waypoint x="1300" y="460" /><di:waypoint x="1365" y="460" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Paused_Resume_di" bpmnElement="Flow_Paused_Resume"><di:waypoint x="1415" y="460" /><di:waypoint x="1462" y="460" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_ResumeMsg_Resume_di" bpmnElement="Flow_ResumeMsg_Resume"><di:waypoint x="1498" y="460" /><di:waypoint x="1550" y="460" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Resume_JoinWait_di" bpmnElement="Flow_Resume_JoinWait"><di:waypoint x="1600" y="420" /><di:waypoint x="1600" y="400" /><di:waypoint x="940" y="400" /><di:waypoint x="940" y="215" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Paused_Cancel_di" bpmnElement="Flow_Paused_Cancel"><di:waypoint x="1390" y="485" /><di:waypoint x="1390" y="570" /><di:waypoint x="1462" y="570" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_CancelPausedMsg_Notify_di" bpmnElement="Flow_CancelPausedMsg_Notify"><di:waypoint x="1498" y="570" /><di:waypoint x="1580" y="570" /><di:waypoint x="1580" y="610" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Wait_Cancel_di" bpmnElement="Flow_Wait_Cancel"><di:waypoint x="1030" y="225" /><di:waypoint x="1030" y="650" /><di:waypoint x="1112" y="650" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_CancelMsg_Notify_di" bpmnElement="Flow_CancelMsg_Notify"><di:waypoint x="1148" y="650" /><di:waypoint x="1550" y="650" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_NotifyCancelled_End_di" bpmnElement="Flow_NotifyCancelled_End"><di:waypoint x="1650" y="650" /><di:waypoint x="1712" y="650" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_NotifyCompleted_End_di" bpmnElement="Flow_NotifyCompleted_End"><di:waypoint x="830" y="370" /><di:waypoint x="830" y="432" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_NotifyStopped_End_di" bpmnElement="Flow_NotifyStopped_End"><di:waypoint x="690" y="370" /><di:waypoint x="690" y="432" /></bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

@@ -1,4 +1,4 @@
-// Order desk: a small dashboard on top of this app's REST API (/orders, /inventory, /recalls, /returns, /promo-codes).
+// Order desk: a small dashboard on top of this app's REST API (/orders, /inventory, /recalls, /returns, /promo-codes, /subscriptions).
 // No framework and no build step. The browser handles the login (HTTP Basic) and sends it
 // with every request to this origin, so fetch() needs no credentials here.
 "use strict";
@@ -62,6 +62,15 @@ const CODE_STATUS = {
   EXPIRED: { label: "Expired", tone: "" },
   USED_UP: { label: "Used up", tone: "warn" },
 };
+const SUBSCRIPTION_STATUS = {
+  ACTIVE: { label: "Active", tone: "ok" },
+  PAUSED: { label: "Paused", tone: "warn" },
+  COMPLETED: { label: "Completed", tone: "info" },
+  CANCELLED: { label: "Cancelled", tone: "" },
+  STOPPED: { label: "Stopped", tone: "bad" },
+};
+const SUBSCRIPTION_FINAL = new Set(["COMPLETED", "CANCELLED", "STOPPED"]);
+const PENDING_LABEL = { SKIP: "Skip requested", PAUSE: "Pause requested", RESUME: "Resume requested", CANCEL: "Cancel requested" };
 const APPROVAL_STEP = "UserTask_ApproveOrder";
 const DELIVERY_STEP = "ReceiveTask_AwaitDelivery";
 
@@ -78,7 +87,7 @@ const PRESETS = {
 };
 
 const state = {
-  orders: [], stats: null, products: [], returns: [], codes: [], recalls: [], recallSku: null, editingCode: null, view: "orders", filter: "all", search: "",
+  orders: [], stats: null, products: [], returns: [], codes: [], recalls: [], subscriptions: [], recallSku: null, editingCode: null, view: "orders", filter: "all", search: "",
   selectedId: null, detail: null, returnId: null, returnDetail: null,
   config: null, busy: false, editingSku: null,
 };
@@ -148,15 +157,16 @@ async function refresh() {
   if (state.busy) return;
   state.busy = true;
   try {
-    [state.orders, state.stats, state.products, state.returns, state.codes, state.recalls] = await Promise.all(
+    [state.orders, state.stats, state.products, state.returns, state.codes, state.recalls, state.subscriptions] = await Promise.all(
       [api(`/orders?limit=${ORDER_LIMIT}`), api("/orders/stats"), api("/inventory"), api("/returns?limit=200"),
-        api("/promo-codes"), api("/recalls")]);
+        api("/promo-codes"), api("/recalls"), api("/subscriptions")]);
     renderTiles();
     renderTable();
     renderInventory();
     renderRecalls();
     renderReturns();
     renderCodes();
+    renderSubscriptions();
     const [detail, returnDetail] = await Promise.all([
       state.selectedId ? api(`/orders/${encodeURIComponent(state.selectedId)}`) : null,
       state.returnId ? api(`/returns/${encodeURIComponent(state.returnId)}`) : null,
@@ -204,6 +214,7 @@ function showView(view) {
   $("viewInventory").hidden = view !== "inventory";
   $("viewReturns").hidden = view !== "returns";
   $("viewPromotions").hidden = view !== "promotions";
+  $("viewSubscriptions").hidden = view !== "subscriptions";
 }
 
 /** "Total paid" only once the card was charged; an order that ended before that paid nothing. */
@@ -756,6 +767,110 @@ async function saveCode(event) {
   }
 }
 
+// ---------- Subscriptions ----------
+
+/** "PT2M" → "2 minutes", "PT168H" → "7 days": the server stores java.time.Duration text (no days). */
+function formatInterval(iso) {
+  const m = /^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?)?$/.exec(iso || "");
+  if (!m) return iso;
+  let seconds = Math.round((Number(m[1] || 0) * 24 * 3600) + Number(m[2] || 0) * 3600 + Number(m[3] || 0) * 60 + Number(m[4] || 0));
+  const parts = [];
+  for (const [unit, size] of [["day", 86400], ["hour", 3600], ["minute", 60], ["second", 1]]) {
+    const n = Math.floor(seconds / size);
+    seconds -= n * size;
+    if (n > 0) parts.push(`${n} ${unit}${n === 1 ? "" : "s"}`);
+  }
+  return parts.join(" ") || iso;
+}
+
+function nextOrderText(s) {
+  if (s.status !== "ACTIVE" || !s.nextDeliveryAt) return `<span class="muted">–</span>`;
+  const at = new Date(s.nextDeliveryAt);
+  const running = s.orders.some((o) => !FINAL.has(o.status));
+  return `<span title="${escapeHtml(s.nextDeliveryAt)}">${escapeHtml(at <= new Date() ? (running ? "after the running order" : "now") : ago(s.nextDeliveryAt))}</span>`
+    + `<span class="sub">${escapeHtml(dateTime.format(at))}</span>`;
+}
+
+function renderSubscriptions() {
+  const subs = state.subscriptions || [];
+  $("subscriptionsEmpty").hidden = subs.length > 0;
+  $("subscriptionsTable").hidden = subs.length === 0;
+  $("subscriptionRows").innerHTML = subs.map((s) => {
+    const id = escapeHtml(s.subscriptionId);
+    const busy = !!s.pendingAction;
+    const actions = SUBSCRIPTION_FINAL.has(s.status) ? "" : `
+      ${s.status === "ACTIVE" ? `<button type="button" data-sub-action="skip" data-sub="${id}" ${busy ? "disabled" : ""}>Skip next</button>
+      <button type="button" data-sub-action="pause" data-sub="${id}" ${busy ? "disabled" : ""}>Pause</button>` : ""}
+      ${s.status === "PAUSED" ? `<button type="button" data-sub-action="resume" data-sub="${id}" ${busy ? "disabled" : ""}>Resume</button>` : ""}
+      <button type="button" class="danger-outline" data-sub-action="cancel" data-sub="${id}" ${busy ? "disabled" : ""}>Cancel</button>`;
+    const orders = s.orders.slice(-6).map((o) => `<button type="button" class="link" data-order="${escapeHtml(o.orderId)}" title="${escapeHtml(STATUS[o.status] ? STATUS[o.status].label : o.status)}">#${escapeHtml(o.orderId.slice(s.subscriptionId.length + 1))} ${escapeHtml(STATUS[o.status] ? STATUS[o.status].label : o.status)}</button>`).join("");
+    return `
+    <tr>
+      <td><span class="order-id">${id}</span><span class="sub" title="${escapeHtml(s.createdAt)}">${escapeHtml(ago(s.createdAt))}</span></td>
+      <td>${escapeHtml(s.customerEmail)}<span class="sub">${escapeHtml(s.customerTier)}</span></td>
+      <td class="num">${eur.format(s.amount)}<span class="sub">${s.items.map((i) => `${escapeHtml(i.quantity)} × ${escapeHtml(i.sku)}`).join(", ")}</span></td>
+      <td>${escapeHtml(formatInterval(s.interval))}</td>
+      <td>${nextOrderText(s)}</td>
+      <td class="sub-orders">${escapeHtml(s.ordersPlaced)}${s.maxDeliveries ? ` / ${escapeHtml(s.maxDeliveries)}` : ""} placed<span class="sub">${escapeHtml(s.ordersDelivered)} delivered</span><div>${orders}</div></td>
+      <td>${badge(s.status, SUBSCRIPTION_STATUS)}${busy ? `<span class="sub">${escapeHtml(PENDING_LABEL[s.pendingAction] || s.pendingAction)}</span>` : ""}</td>
+      <td><div class="row-actions">${actions}</div></td>
+    </tr>`;
+  }).join("");
+}
+
+function subscriptionAction(button, id, action) {
+  const verbs = {
+    skip: ["Skipping…", `${id}: the next order moves one interval later`],
+    pause: ["Pausing…", `${id}: pause sent`],
+    resume: ["Resuming…", `${id}: resume sent; the next order comes one interval from now`],
+    cancel: ["Cancelling…", `${id}: cancel sent`],
+  };
+  if (action === "cancel" && !confirm(`Cancel subscription ${id}? A running order still finishes; no new orders are placed.`)) return;
+  runAction(button, verbs[action][0],
+    () => api(`/subscriptions/${encodeURIComponent(id)}/${action}`, { method: "POST" }), verbs[action][1]);
+}
+
+function openSubscriptionDialog() {
+  const form = $("subscriptionForm");
+  form.reset();
+  form.customerEmail.value = "subscriber@example.com";
+  form.sku.value = "SKU-1";
+  form.quantity.value = 1;
+  form.amount.value = 30;
+  form.interval.value = "PT2M";
+  form.deliveries.value = 3;
+  $("subscriptionErrors").hidden = true;
+  $("subscriptionDialog").showModal();
+  form.customerEmail.focus();
+}
+
+async function saveSubscription(event) {
+  event.preventDefault();
+  const form = $("subscriptionForm");
+  const body = {
+    customerEmail: form.customerEmail.value.trim(),
+    customerTier: form.customerTier.value,
+    amount: Number(form.amount.value),
+    paymentMethod: form.paymentMethod.value,
+    items: [{ sku: form.sku.value.trim(), quantity: Number(form.quantity.value) }],
+    interval: form.interval.value,
+    deliveries: form.deliveries.value === "" ? null : Number(form.deliveries.value),
+  };
+  $("saveSubscription").disabled = true;
+  try {
+    const s = await api("/subscriptions", { method: "POST", body });
+    $("subscriptionDialog").close();
+    toast(`${s.subscriptionId} started: the first order is placed now`);
+    refresh();
+  } catch (e) {
+    const label = { customerEmail: "Customer email", amount: "Amount", interval: "Every", deliveries: "Number of orders" };
+    showErrors("subscriptionErrors", e.data && e.data.errors
+      ? Object.entries(e.data.errors).map(([f, m]) => `${label[f] || f}: ${m}`) : [e.message]);
+  } finally {
+    $("saveSubscription").disabled = false;
+  }
+}
+
 // Live price preview in the order form: evaluates the DMN table in Camunda via POST /promotions/quote
 let quoteTimer = null;
 let quoteSeq = 0;
@@ -944,6 +1059,16 @@ function init() {
   $("codeRows").addEventListener("click", (e) => {
     const editBtn = e.target.closest("button[data-code]");
     if (editBtn) openCodeDialog(editBtn.dataset.code);
+  });
+  $("addSubscription").addEventListener("click", openSubscriptionDialog);
+  $("closeSubscription").addEventListener("click", () => $("subscriptionDialog").close());
+  $("cancelSubscription").addEventListener("click", () => $("subscriptionDialog").close());
+  $("subscriptionForm").addEventListener("submit", saveSubscription);
+  $("subscriptionRows").addEventListener("click", (e) => {
+    const actionBtn = e.target.closest("button[data-sub-action]");
+    if (actionBtn) subscriptionAction(actionBtn, actionBtn.dataset.sub, actionBtn.dataset.subAction);
+    const orderBtn = e.target.closest("button[data-order]");
+    if (orderBtn) { showView("orders"); select(orderBtn.dataset.order); }
   });
   $("returnRows").addEventListener("click", (e) => {
     const row = e.target.closest("tr[data-return]");

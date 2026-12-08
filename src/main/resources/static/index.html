@@ -22,6 +22,7 @@
       <button type="button" class="view-tab" data-view="inventory" role="tab" aria-selected="false">Inventory</button>
       <button type="button" class="view-tab" data-view="returns" role="tab" aria-selected="false">Returns</button>
       <button type="button" class="view-tab" data-view="promotions" role="tab" aria-selected="false">Promotions</button>
+      <button type="button" class="view-tab" data-view="subscriptions" role="tab" aria-selected="false">Subscriptions</button>
     </div>
     <nav class="toplinks">
       <span class="live" id="live" title="Refreshes every 3 seconds"><span class="dot"></span><span id="liveText">Connecting…</span></span>
@@ -262,6 +263,26 @@
       </div>
     </section>
 
+    <section class="panel subscriptions" id="viewSubscriptions" aria-label="Subscriptions" hidden>
+      <div class="panel-head">
+        <div>
+          <h2 class="panel-title">Subscriptions</h2>
+          <p class="muted small">Each subscription is one long-running process (subscription-process). A timer places a real order every interval through a call activity into order-process, then waits for the next date. Skip, pause, resume and cancel are messages to that waiting process.</p>
+        </div>
+        <button type="button" id="addSubscription">New subscription</button>
+      </div>
+      <p class="muted small" id="subscriptionsEmpty">No subscriptions yet. Try one with the 2-minute demo interval to watch the timer loop place orders.</p>
+      <div class="table-wrap" id="subscriptionsTable" hidden>
+        <table>
+          <thead>
+            <tr><th>Subscription</th><th>Customer</th><th class="num">Each order</th><th>Every</th><th>Next order</th><th>Orders</th><th>Status</th><th></th></tr>
+          </thead>
+          <tbody id="subscriptionRows"></tbody>
+        </table>
+      </div>
+      <p class="note">An action sent while an order is running waits (the message is buffered) and applies when that order ends. Two failed orders in a row stop the subscription.</p>
+    </section>
+
     <p class="hint">Orders can also start from the webhook: <code id="webhookUrl"></code></p>
   </main>
 
@@ -456,6 +477,60 @@
       <div class="dialog-actions">
         <button type="button" id="cancelCode">Cancel</button>
         <button type="submit" class="primary" id="saveCode">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="subscriptionDialog" aria-labelledby="subscriptionDialogTitle">
+    <form id="subscriptionForm" novalidate>
+      <div class="dialog-head">
+        <h2 id="subscriptionDialogTitle">New subscription</h2>
+        <button type="button" class="icon" id="closeSubscription" aria-label="Close">×</button>
+      </div>
+      <div class="grid">
+        <label>Customer email
+          <input type="email" name="customerEmail" required maxlength="200">
+        </label>
+        <label>Customer tier
+          <select name="customerTier">
+            <option value="STANDARD">Standard</option>
+            <option value="VIP">VIP</option>
+          </select>
+        </label>
+        <label>Product (SKU)
+          <input name="sku" required maxlength="64" list="skuList" autocomplete="off" spellcheck="false">
+        </label>
+        <label>Quantity
+          <input type="number" name="quantity" min="1" max="1000" step="1" required>
+        </label>
+        <label>Amount per order (EUR)
+          <input type="number" name="amount" min="0.01" max="1000000" step="0.01" required>
+        </label>
+        <label>Payment method
+          <select name="paymentMethod">
+            <option value="VISA">Visa</option>
+            <option value="MASTERCARD">Mastercard</option>
+            <option value="DECLINED-CARD">Card that gets declined</option>
+          </select>
+        </label>
+        <label>Every
+          <select name="interval">
+            <option value="PT2M">2 minutes (demo)</option>
+            <option value="P1D">Day</option>
+            <option value="P7D">Week</option>
+            <option value="P14D">2 weeks</option>
+            <option value="P30D">30 days</option>
+          </select>
+        </label>
+        <label>Number of orders (empty: until cancelled)
+          <input type="number" name="deliveries" min="1" max="1000" step="1">
+        </label>
+      </div>
+      <p class="note">The first order is placed right away. Each order goes through the normal order process (stock, payment, shipping, delivery), so confirm its delivery in the Orders view.</p>
+      <ul class="form-errors" id="subscriptionErrors" hidden></ul>
+      <div class="dialog-actions">
+        <button type="button" id="cancelSubscription">Cancel</button>
+        <button type="submit" class="primary" id="saveSubscription">Subscribe</button>
       </div>
     </form>
   </dialog>

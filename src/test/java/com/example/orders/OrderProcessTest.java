@@ -19,6 +19,11 @@ import com.example.orders.recall.RecallService;
 import com.example.orders.returns.ReturnEntity;
 import com.example.orders.returns.ReturnService;
 import com.example.orders.returns.ReturnStatus;
+import com.example.orders.process.SubscriptionProcessService;
+import com.example.orders.subscriptions.SubscriptionEntity;
+import com.example.orders.subscriptions.SubscriptionService;
+import com.example.orders.subscriptions.SubscriptionStatus;
+import java.time.Instant;
 import io.camunda.client.CamundaClient;
 import io.camunda.client.api.response.ProcessInstanceEvent;
 import io.camunda.process.test.api.CamundaProcessTestContext;
@@ -38,7 +43,7 @@ import org.testcontainers.DockerClientFactory;
 
 /**
  * End-to-end tests of order-process (with its shipping-process child), restock-process,
- * return-process and recall-process against a real Camunda
+ * return-process, recall-process and subscription-process against a real Camunda
  * engine that Camunda Process Test starts in Docker (Testcontainers).
  *
  * <p>Skipped automatically when Docker isn't running. The app's own @JobWorker beans do the
@@ -65,6 +70,8 @@ class OrderProcessTest {
   @Autowired private PromotionService promotions;
   @Autowired private RecallService recalls;
   @Autowired private RecallProcessService recallProcess;
+  @Autowired private SubscriptionService subscriptions;
+  @Autowired private SubscriptionProcessService subscriptionProcess;
 
   static boolean dockerAvailable() {
     try {
@@ -466,6 +473,78 @@ class OrderProcessTest {
     Assertions.assertThat(freeReturns.get(0).getReason()).isEqualTo(ReturnService.RECALL_REASON);
     Assertions.assertThat(freeReturns.get(0).getProcessInstanceKey()).isNotNull();
     Assertions.assertThat(recalls.recall(recall.getRecallId()).stoppedOrders()).containsExactly("ORD-51");
+  }
+
+  @Test
+  void subscriptionPlacesAnOrderEveryIntervalUntilTheLastOne() {
+    inventory.save("T-SUB", "Coffee beans", 20, 0, 0);
+    String id = subscribe("T-SUB", 2);
+    var instance = ProcessInstanceSelectors.byProcessId("subscription-process");
+
+    // The first order starts right away, as a child instance of order-process
+    assertThat(instance).hasCompletedElements("Task_PrepareOrder").hasActiveElements("CallActivity_PlaceOrder");
+    confirmDelivery(id + "-1");
+    assertThat(instance).hasCompletedElements("Task_RecordDelivery").hasActiveElements("Gateway_WaitForNext");
+    Assertions.assertThat(orders.get(id + "-1").getStatus()).isEqualTo(OrderStatus.COMPLETED);
+    Assertions.assertThat(orders.get(id + "-1").getSource()).isEqualTo("subscription");
+
+    processTestContext.increaseTime(Duration.ofDays(8)); // the weekly timer fires
+    assertThat(instance).hasCompletedElements("Timer_NextDelivery").hasActiveElements("CallActivity_PlaceOrder");
+    confirmDelivery(id + "-2");
+
+    assertThat(instance)
+        .isCompleted()
+        .hasCompletedElements("Task_NotifyCompleted", "End_Completed")
+        .hasNotActivatedElements("Task_NotifyStopped", "Task_NotifyCancelled");
+    var s = subscriptions.subscription(id);
+    Assertions.assertThat(s.status()).isEqualTo(SubscriptionStatus.COMPLETED);
+    Assertions.assertThat(s.ordersDelivered()).isEqualTo(2);
+    Assertions.assertThat(inventory.product("T-SUB").stock()).isEqualTo(18);
+  }
+
+  @Test
+  void subscriptionCanBeSkippedPausedResumedAndCancelledByMessage() {
+    inventory.save("T-SUB2", "Tea", 20, 0, 0);
+    String id = subscribe("T-SUB2", null);
+    var instance = ProcessInstanceSelectors.byProcessId("subscription-process");
+    assertThat(instance).hasActiveElements("CallActivity_PlaceOrder");
+    confirmDelivery(id + "-1");
+    assertThat(instance).hasActiveElements("Gateway_WaitForNext");
+    Instant planned = subscriptions.get(id).getNextDeliveryAt();
+
+    request(id, SubscriptionStatus.SKIP);
+    assertThat(instance).hasCompletedElements("Message_SkipRequested", "Task_SkipDelivery")
+        .hasActiveElements("Gateway_WaitForNext");
+    Assertions.assertThat(subscriptions.get(id).getNextDeliveryAt()).isEqualTo(planned.plus(Duration.ofDays(7)));
+
+    request(id, SubscriptionStatus.PAUSE);
+    assertThat(instance).hasCompletedElements("Task_PauseSubscription").hasActiveElements("Gateway_WaitWhilePaused");
+    Assertions.assertThat(subscriptions.get(id).getStatus()).isEqualTo(SubscriptionStatus.PAUSED);
+    processTestContext.increaseTime(Duration.ofDays(30)); // no timer waits while paused
+
+    request(id, SubscriptionStatus.RESUME);
+    assertThat(instance).hasCompletedElements("Task_ResumeSubscription").hasActiveElements("Gateway_WaitForNext");
+    Assertions.assertThat(subscriptions.get(id).getStatus()).isEqualTo(SubscriptionStatus.ACTIVE);
+    Assertions.assertThat(subscriptions.get(id).getOrdersPlaced()).isEqualTo(1);
+
+    request(id, SubscriptionStatus.CANCEL);
+    assertThat(instance)
+        .isCompleted()
+        .hasCompletedElements("Message_CancelRequested", "Task_NotifyCancelled", "End_Cancelled");
+    Assertions.assertThat(subscriptions.get(id).getStatus()).isEqualTo(SubscriptionStatus.CANCELLED);
+  }
+
+  private String subscribe(String sku, Integer deliveries) {
+    List<OrderItem> items = List.of(new OrderItem(sku, 1));
+    SubscriptionEntity s = subscriptions.create("subscriber@example.com", "VIP", items, 40.0, "VISA", "P7D",
+        deliveries);
+    subscriptions.attachProcess(s.getSubscriptionId(), subscriptionProcess.start(s, items));
+    return s.getSubscriptionId();
+  }
+
+  private void request(String subscriptionId, String action) {
+    subscriptions.requestAction(subscriptionId, action);
+    subscriptionProcess.request(subscriptionId, action);
   }
 
   /** Delivers an order of one unit of a new SKU, then opens a return and waits for its label. */
