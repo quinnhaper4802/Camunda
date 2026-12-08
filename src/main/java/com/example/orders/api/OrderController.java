@@ -55,14 +55,17 @@ public class OrderController {
   private final InventoryService inventory;
   private final ReturnService returns;
   private final PromotionService promotions;
+  private final com.example.orders.giftcards.GiftCardService giftCards;
 
   public OrderController(OrderService orders, OrderProcessService process, InventoryService inventory,
-      ReturnService returns, PromotionService promotions) {
+      ReturnService returns, PromotionService promotions,
+      com.example.orders.giftcards.GiftCardService giftCards) {
     this.orders = orders;
     this.process = process;
     this.inventory = inventory;
     this.returns = returns;
     this.promotions = promotions;
+    this.giftCards = giftCards;
   }
 
   @PostMapping
@@ -82,6 +85,7 @@ public class OrderController {
     if (code != null && !code.valid()) {
       throw new InvalidPromoCodeException(code.reason());
     }
+    giftCards.check(request.giftCardCode()); // 400 on "giftCardCode" if unknown or empty
 
     // Save first, so GET /orders/{id} works immediately; the process then fills in the rest
     orders.register(orderId, null, "api", request.customerEmail(), tier, request.amount());

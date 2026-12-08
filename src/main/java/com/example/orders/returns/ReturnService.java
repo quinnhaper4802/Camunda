@@ -1,6 +1,7 @@
 package com.example.orders.returns;
 
 import com.example.orders.config.AppProperties;
+import com.example.orders.giftcards.GiftCardService;
 import com.example.orders.inventory.InventoryService;
 import com.example.orders.order.OrderEntity;
 import com.example.orders.order.OrderService;
@@ -30,17 +31,19 @@ public class ReturnService {
   private final OrderService orders;
   private final InventoryService inventory;
   private final AppProperties properties;
+  private final GiftCardService giftCards;
 
   public ReturnService(ReturnRepository repository, OrderService orders, InventoryService inventory,
-      AppProperties properties) {
+      AppProperties properties, GiftCardService giftCards) {
     this.repository = repository;
     this.orders = orders;
     this.inventory = inventory;
     this.properties = properties;
+    this.giftCards = giftCards;
   }
 
-  /** What the refund step booked. */
-  public record Refund(String refundId, BigDecimal amount) {}
+  /** What the refund step booked: the whole amount, and the part that went back on the gift card. */
+  public record Refund(String refundId, BigDecimal amount, BigDecimal giftCardRefund) {}
 
   /**
    * Opens a return for a delivered order.
@@ -174,18 +177,25 @@ public class ReturnService {
     }
   }
 
-  /** Refunds the order amount once; a retried job gets the refund of the first attempt. */
+  /**
+   * Refunds the order amount once; a retried job gets the refund of the first attempt. The part
+   * the order paid with a gift card goes back on that gift card, the rest to the payment card.
+   */
   @Transactional
   public Refund refund(String returnId) {
     ReturnEntity r = repository.findForUpdate(returnId)
         .orElseThrow(() -> new ReturnNotFoundException(returnId));
     if (r.getRefundId() == null) {
+      BigDecimal paid = orders.get(r.getOrderId()).getAmountToPay(); // what the customer paid
+      BigDecimal toGiftCard = giftCards.creditReturn(r.getOrderId(), paid);
       // In a real app: call the payment provider's refund API with returnId as idempotency key
       r.setRefundId("RF-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase());
-      r.setRefundAmount(orders.get(r.getOrderId()).getAmountToPay()); // what the customer paid
-      LOG.info("[returns] {} refunded {} EUR, refund={}", returnId, r.getRefundAmount(), r.getRefundId());
+      r.setRefundAmount(paid);
+      r.setGiftCardRefund(toGiftCard);
+      LOG.info("[returns] {} refunded {} EUR ({} to the gift card), refund={}", returnId, paid, toGiftCard,
+          r.getRefundId());
     }
-    return new Refund(r.getRefundId(), r.getRefundAmount());
+    return new Refund(r.getRefundId(), r.getRefundAmount(), r.getGiftCardRefund());
   }
 
   /** Puts the returned items back in stock, once. Returns the quantity added per SKU. */

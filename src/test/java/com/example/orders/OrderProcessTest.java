@@ -72,6 +72,7 @@ class OrderProcessTest {
   @Autowired private RecallProcessService recallProcess;
   @Autowired private SubscriptionService subscriptions;
   @Autowired private SubscriptionProcessService subscriptionProcess;
+  @Autowired private com.example.orders.giftcards.GiftCardService giftCards;
 
   static boolean dockerAvailable() {
     try {
@@ -532,6 +533,63 @@ class OrderProcessTest {
         .isCompleted()
         .hasCompletedElements("Message_CancelRequested", "Task_NotifyCancelled", "End_Cancelled");
     Assertions.assertThat(subscriptions.get(id).getStatus()).isEqualTo(SubscriptionStatus.CANCELLED);
+  }
+
+  @Test
+  void giftCardPaysPartAndTheCardTheRest() {
+    String code = giftCards.issue(30, null).getCode();
+    ProcessInstanceEvent instance = startOrderWithGiftCard("ORD-60", 80.0, "VISA", code);
+
+    assertThat(instance)
+        .hasCompletedElements("Task_RedeemGiftCard", "Task_ChargeCard")
+        .hasActiveElements("CallActivity_ShipAndDeliver")
+        .hasVariable("cardAmount", 50.0);
+    Assertions.assertThat(orders.get("ORD-60").getGiftCardAmount()).isEqualByComparingTo("30");
+    Assertions.assertThat(orders.get("ORD-60").getTransactionId()).isNotNull();
+    Assertions.assertThat(giftCards.giftCard(code).balance()).isEqualByComparingTo("0");
+  }
+
+  @Test
+  void giftCardThatCoversEverythingSkipsTheCardCharge() {
+    String code = giftCards.issue(100, null).getCode();
+    ProcessInstanceEvent instance = startOrderWithGiftCard("ORD-61", 40.0, "DECLINED-CARD", code);
+
+    assertThat(instance)
+        .hasCompletedElements("Task_RedeemGiftCard", "Gateway_JoinPaid")
+        .hasNotActivatedElements("Task_ChargeCard")
+        .hasActiveElements("CallActivity_ShipAndDeliver");
+    Assertions.assertThat(orders.get("ORD-61").getStatus()).isEqualTo(OrderStatus.SHIPPED);
+    Assertions.assertThat(giftCards.giftCard(code).balance()).isEqualByComparingTo("60");
+
+    cancel("ORD-61"); // compensation gives the gift card balance back; there's no card charge to refund
+    assertThat(instance).isCompleted().hasCompletedElements("Task_RestoreGiftCard", "Task_NotifyCancelled")
+        .hasNotActivatedElements("Task_RefundPayment");
+    Assertions.assertThat(giftCards.giftCard(code).balance()).isEqualByComparingTo("100");
+  }
+
+  @Test
+  void declinedCardGivesTheGiftCardBalanceBack() {
+    String code = giftCards.issue(20, null).getCode();
+    ProcessInstanceEvent instance = startOrderWithGiftCard("ORD-62", 70.0, "DECLINED-CARD", code);
+
+    assertThat(instance)
+        .isCompleted()
+        .hasCompletedElements("Task_RedeemGiftCard", "Task_RestoreGiftCard", "End_PaymentFailed");
+    Assertions.assertThat(orders.get("ORD-62").getStatus()).isEqualTo(OrderStatus.PAYMENT_FAILED);
+    Assertions.assertThat(giftCards.giftCard(code).balance()).isEqualByComparingTo("20");
+  }
+
+  private ProcessInstanceEvent startOrderWithGiftCard(String orderId, double amount, String paymentMethod,
+      String giftCardCode) {
+    Map<String, Object> variables = orderVariables(orderId, amount, "VIP", paymentMethod, null,
+        List.of(new OrderItem("SKU-1", 1)));
+    variables.put("giftCardCode", giftCardCode);
+    return client.newCreateInstanceCommand()
+        .bpmnProcessId("order-process")
+        .latestVersion()
+        .variables(variables)
+        .send()
+        .join();
   }
 
   private String subscribe(String sku, Integer deliveries) {

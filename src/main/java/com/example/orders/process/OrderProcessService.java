@@ -60,6 +60,7 @@ public class OrderProcessService {
     variables.put("aiModel", properties.ai().model());
     variables.put("promoCode", request.promoCode() == null || request.promoCode().isBlank()
         ? null : request.promoCode().trim().toUpperCase(java.util.Locale.ROOT));
+    variables.put("giftCardCode", com.example.orders.giftcards.GiftCardService.normalize(request.giftCardCode()));
 
     return camunda.newCreateInstanceCommand()
         .bpmnProcessId(PROCESS_ID)

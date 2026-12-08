@@ -77,6 +77,19 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
     return body;
   }
 
+  @ExceptionHandler(com.example.orders.giftcards.GiftCardNotFoundException.class)
+  ProblemDetail giftCardNotFound(com.example.orders.giftcards.GiftCardNotFoundException e) {
+    return problem(HttpStatus.NOT_FOUND, "Gift card not found", e.getMessage());
+  }
+
+  /** Same shape as a field validation error, so the order form can show it next to the gift card field. */
+  @ExceptionHandler(com.example.orders.giftcards.InvalidGiftCardException.class)
+  ProblemDetail invalidGiftCard(com.example.orders.giftcards.InvalidGiftCardException e) {
+    ProblemDetail body = problem(HttpStatus.BAD_REQUEST, "Invalid request", "Some fields are invalid.");
+    body.setProperty("errors", Map.of("giftCardCode", e.getMessage()));
+    return body;
+  }
+
   @ExceptionHandler(RecallNotFoundException.class)
   ProblemDetail recallNotFound(RecallNotFoundException e) {
     return problem(HttpStatus.NOT_FOUND, "Recall not found", e.getMessage());

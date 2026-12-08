@@ -41,6 +41,7 @@ public class PaymentWorker {
       @Variable("orderId") String orderId,
       @Variable("amount") Double amount,
       @Variable(name = "total", optional = true) Double total,
+      @Variable(name = "cardAmount", optional = true) Double cardAmount,
       @Variable("paymentMethod") String paymentMethod) {
 
     Optional<String> earlier = orders.existingTransaction(orderId);
@@ -60,8 +61,8 @@ public class PaymentWorker {
     // In a real app: call the payment provider with orderId as its idempotency key
     String transactionId = "TX-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase();
     orders.recordPayment(orderId, transactionId);
-    // "total" is the price after promotions (set by "Price order"); older instances only have "amount"
-    LOG.info("[charge-card] order={} charged {} EUR, tx={}", orderId, total != null ? total : amount, transactionId);
+    // "cardAmount" is what's left after the gift card; older instances only have "total" or "amount"
+    LOG.info("[charge-card] order={} charged {} EUR, tx={}", orderId, toCharge(cardAmount, total, amount), transactionId);
 
     return Map.of("transactionId", transactionId);
   }
@@ -71,7 +72,8 @@ public class PaymentWorker {
       @Variable("orderId") String orderId,
       @Variable("transactionId") String transactionId,
       @Variable("amount") Double amount,
-      @Variable(name = "total", optional = true) Double total) {
+      @Variable(name = "total", optional = true) Double total,
+      @Variable(name = "cardAmount", optional = true) Double cardAmount) {
 
     Optional<String> earlier = orders.existingRefund(orderId);
     if (earlier.isPresent()) {
@@ -83,8 +85,12 @@ public class PaymentWorker {
     String refundId = "RF-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase();
     orders.recordRefund(orderId, refundId);
     LOG.info("[refund-payment] order={} refunded {} EUR of tx={}, refund={}",
-        orderId, total != null ? total : amount, transactionId, refundId);
+        orderId, toCharge(cardAmount, total, amount), transactionId, refundId);
 
     return Map.of("refundId", refundId);
+  }
+
+  private static Double toCharge(Double cardAmount, Double total, Double amount) {
+    return cardAmount != null ? cardAmount : total != null ? total : amount;
   }
 }

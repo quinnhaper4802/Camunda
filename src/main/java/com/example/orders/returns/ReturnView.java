@@ -15,6 +15,7 @@ public record ReturnView(
     String inspectionNote,
     String refundId,
     BigDecimal refundAmount,
+    BigDecimal giftCardRefund,
     boolean restocked,
     String lastNotification,
     Long processInstanceKey,
@@ -24,7 +25,7 @@ public record ReturnView(
   public static ReturnView of(ReturnEntity r) {
     return new ReturnView(r.getReturnId(), r.getOrderId(), r.getStatus(), r.getReason(),
         r.getCustomerComment(), r.getReturnLabel(), r.getCondition(), r.getInspectionNote(),
-        r.getRefundId(), r.getRefundAmount(), r.isRestocked(), r.getLastNotification(),
+        r.getRefundId(), r.getRefundAmount(), r.getGiftCardRefund(), r.isRestocked(), r.getLastNotification(),
         r.getProcessInstanceKey(), r.getCreatedAt(), r.getUpdatedAt());
   }
 }

@@ -70,6 +70,13 @@ public class OrderEntity {
   @Column(length = 64)
   private String recalledSku;
 
+  /** The gift card the order paid with, and how much it paid (the rest was charged to the card). */
+  @Column(length = 32)
+  private String giftCardCode;
+
+  @Column(precision = 14, scale = 2)
+  private BigDecimal giftCardAmount;
+
   /** When the order was delivered (status COMPLETED); starts the return window. */
   private Instant completedAt;
 
@@ -126,6 +133,8 @@ public class OrderEntity {
   public String getTrackingNumber() { return trackingNumber; }
   public String getLastNotification() { return lastNotification; }
   public String getRecalledSku() { return recalledSku; }
+  public String getGiftCardCode() { return giftCardCode; }
+  public BigDecimal getGiftCardAmount() { return giftCardAmount; }
   public Instant getCreatedAt() { return createdAt; }
   public Instant getUpdatedAt() { return updatedAt; }
   public Instant getCompletedAt() { return completedAt; }
@@ -138,6 +147,10 @@ public class OrderEntity {
   void setTrackingNumber(String trackingNumber) { this.trackingNumber = trackingNumber; }
   void setLastNotification(String lastNotification) { this.lastNotification = lastNotification; }
   void setRecalledSku(String recalledSku) { this.recalledSku = recalledSku; }
+  void setGiftCard(String giftCardCode, BigDecimal giftCardAmount) {
+    this.giftCardCode = giftCardCode;
+    this.giftCardAmount = giftCardAmount;
+  }
   void setCompletedAt(Instant completedAt) { this.completedAt = completedAt; }
 
   void setPricing(BigDecimal discount, BigDecimal total, String promoCode, String promoCodeStatus,

@@ -45,6 +45,7 @@ class DashboardTest {
   @MockitoBean private InventoryService inventory;
   @MockitoBean private ReturnService returns;
   @MockitoBean private PromotionService promotions;
+  @MockitoBean private com.example.orders.giftcards.GiftCardService giftCards;
 
   @Test
   void dashboardAsksTheBrowserToLogIn() throws Exception {

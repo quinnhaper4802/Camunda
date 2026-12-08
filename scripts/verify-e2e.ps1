@@ -442,7 +442,50 @@ Post-Sub $subB "cancel"
 $s = Wait-Sub $subB { param($s) $s.status -eq "CANCELLED" }
 Check "cancel -> CANCELLED, one order placed in total" ($s.status -eq "CANCELLED" -and $s.ordersPlaced -eq 1 -and $s.endedAt)
 
-Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB"
+Write-Host "`n16. Gift cards (pay partly or fully; compensation gives the balance back; returns credit it)"
+function Get-Card($code) { Invoke-RestMethod -Uri "$BaseUrl/gift-cards/$code" -Headers $auth }
+function New-Card($amount) { (Post-Json "/gift-cards" @{ amount = $amount; recipientEmail = $email }).code }
+$skuG = "E2E-G-$suffix"
+Save-Product $skuG "E2E gift card product" 10 0 0 | Out-Null
+$gItem = @(@{ sku = $skuG; quantity = 1 })
+
+Check "400 for a gift card worth less than 1 EUR" ((Get-StatusCode POST "$BaseUrl/gift-cards" '{"amount":0.5}') -eq 400)
+Check "404 for an unknown gift card" ((Get-StatusCode GET "$BaseUrl/gift-cards/GC-NOPE-$suffix") -eq 404)
+Check "400 for an order with an unknown gift card" ((Get-StatusCode POST "$BaseUrl/orders" (@{ customerEmail = $email; amount = 20; items = $gItem; giftCardCode = "GC-NOPE-$suffix" } | ConvertTo-Json -Depth 5)) -eq 400)
+
+$cardPart = New-Card 30
+$c = Get-Card $cardPart
+Check "gift card issued ($cardPart, 30 EUR)" ($cardPart -match '^GC-[A-Z2-9]{4}-[A-Z2-9]{4}$' -and [double]$c.balance -eq 30)
+$gPart = New-Order @{ customerEmail = $email; amount = 80; items = $gItem; giftCardCode = $cardPart.ToLower() }
+$o = Wait-Order $gPart { param($o) Has-Step $o "ReceiveTask_AwaitDelivery" }
+Check "80 EUR order: 30 from the gift card, 50 charged to the card" ([double]$o.order.giftCardAmount -eq 30 -and $o.order.giftCardCode -eq $cardPart -and $o.order.transactionId)
+Check "gift card is empty now" ([double](Get-Card $cardPart).balance -eq 0)
+Check "400 for a new order with the empty gift card" ((Get-StatusCode POST "$BaseUrl/orders" (@{ customerEmail = $email; amount = 20; items = $gItem; giftCardCode = $cardPart } | ConvertTo-Json -Depth 5)) -eq 400)
+
+$cardFull = New-Card 100
+$gFull = New-Order @{ customerEmail = $email; amount = 40; items = $gItem; paymentMethod = "DECLINED-CARD"; giftCardCode = $cardFull }
+$o = Wait-Order $gFull { param($o) Has-Step $o "ReceiveTask_AwaitDelivery" }
+Check "gift card paid all 40 EUR: no card charge (the declined card was never tried)" ((Has-Step $o "ReceiveTask_AwaitDelivery") -and [double]$o.order.giftCardAmount -eq 40 -and -not $o.order.transactionId)
+Check "60 EUR left on the gift card" ([double](Get-Card $cardFull).balance -eq 60)
+Post-Action $gFull "cancel"
+$o = Wait-Order $gFull { param($o) $o.order.status -eq "CANCELLED" }
+$c = Get-Card $cardFull
+Check "cancel gives the 40 EUR back (compensation), nothing to refund" ($o.order.status -eq "CANCELLED" -and [double]$c.balance -eq 100 -and -not $o.order.refundId -and @($c.entries | Where-Object { $_.kind -eq "RESTORED" }).Count -eq 1)
+
+$cardDeclined = New-Card 20
+$gDeclined = New-Order @{ customerEmail = $email; amount = 70; items = $gItem; paymentMethod = "DECLINED-CARD"; giftCardCode = $cardDeclined }
+$o = Wait-Order $gDeclined { param($o) $o.order.status -eq "PAYMENT_FAILED" }
+Check "card declined for the rest: PAYMENT_FAILED and the 20 EUR is back on the gift card" ($o.order.status -eq "PAYMENT_FAILED" -and [double](Get-Card $cardDeclined).balance -eq 20)
+
+Post-Action $gPart "delivery-confirmed"
+Wait-Order $gPart { param($o) $o.order.status -eq "COMPLETED" } | Out-Null
+$gReturn = Request-Return $gPart "CHANGED_MIND"
+Receive-AndInspect $gReturn $true "AS_NEW" "e2e gift card"
+$ret = Wait-Return $gReturn { param($x) $x.return.status -eq "REFUNDED" }
+Check "return refunds 80 EUR: 30 back on the gift card, 50 to the card" ($ret.return.status -eq "REFUNDED" -and [double]$ret.return.refundAmount -eq 80 -and [double]$ret.return.giftCardRefund -eq 30)
+Check "gift card balance is 30 again" ([double](Get-Card $cardPart).balance -eq 30)
+
+Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."
 if ($script:failures -gt 0) { Write-Host "`n$($script:failures) check(s) FAILED" -ForegroundColor Red; exit 1 }
 Write-Host "`nAll checks passed" -ForegroundColor Green

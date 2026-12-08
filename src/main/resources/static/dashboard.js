@@ -1,4 +1,4 @@
-// Order desk: a small dashboard on top of this app's REST API (/orders, /inventory, /recalls, /returns, /promo-codes, /subscriptions).
+// Order desk: a small dashboard on top of this app's REST API (/orders, /inventory, /recalls, /returns, /promo-codes, /gift-cards, /subscriptions).
 // No framework and no build step. The browser handles the login (HTTP Basic) and sends it
 // with every request to this origin, so fetch() needs no credentials here.
 "use strict";
@@ -87,7 +87,7 @@ const PRESETS = {
 };
 
 const state = {
-  orders: [], stats: null, products: [], returns: [], codes: [], recalls: [], subscriptions: [], recallSku: null, editingCode: null, view: "orders", filter: "all", search: "",
+  orders: [], stats: null, products: [], returns: [], codes: [], recalls: [], subscriptions: [], giftCards: [], recallSku: null, editingCode: null, view: "orders", filter: "all", search: "",
   selectedId: null, detail: null, returnId: null, returnDetail: null,
   config: null, busy: false, editingSku: null,
 };
@@ -157,9 +157,10 @@ async function refresh() {
   if (state.busy) return;
   state.busy = true;
   try {
-    [state.orders, state.stats, state.products, state.returns, state.codes, state.recalls, state.subscriptions] = await Promise.all(
+    [state.orders, state.stats, state.products, state.returns, state.codes, state.recalls, state.subscriptions,
+      state.giftCards] = await Promise.all(
       [api(`/orders?limit=${ORDER_LIMIT}`), api("/orders/stats"), api("/inventory"), api("/returns?limit=200"),
-        api("/promo-codes"), api("/recalls"), api("/subscriptions")]);
+        api("/promo-codes"), api("/recalls"), api("/subscriptions"), api("/gift-cards")]);
     renderTiles();
     renderTable();
     renderInventory();
@@ -167,6 +168,7 @@ async function refresh() {
     renderReturns();
     renderCodes();
     renderSubscriptions();
+    renderGiftCards();
     const [detail, returnDetail] = await Promise.all([
       state.selectedId ? api(`/orders/${encodeURIComponent(state.selectedId)}`) : null,
       state.returnId ? api(`/returns/${encodeURIComponent(state.returnId)}`) : null,
@@ -217,10 +219,11 @@ function showView(view) {
   $("viewSubscriptions").hidden = view !== "subscriptions";
 }
 
-/** "Total paid" only once the card was charged; an order that ended before that paid nothing. */
+/** "Total paid" only once it was paid (card and/or gift card); an order that ended before that paid nothing. */
 function amountLabel(order) {
   if (order.total == null) return "Amount";
-  if (order.transactionId) return order.refundId ? "Total paid (refunded)" : "Total paid";
+  const giftCardKept = order.giftCardAmount > 0 && !FAILED.has(order.status);
+  if (order.transactionId || giftCardKept) return order.refundId ? "Total paid (refunded)" : "Total paid";
   return FINAL.has(order.status) ? "Total (not charged)" : "Total";
 }
 
@@ -467,6 +470,9 @@ function renderDetail() {
     ["Discounts", order.discount > 0 ? `−${eur.format(order.discount)}: ${(order.promotions || []).join(", ")}` : null],
     ["Promo code", order.promoCode ? `${order.promoCode} (${order.promoCodeStatus === "APPLIED" ? "applied" : order.promoCodeStatus})` : null],
     [amountLabel(order), eur.format(toPay(order)) + (order.amountUsd != null ? ` (${usd.format(order.amountUsd)})` : "")],
+    ["Gift card", order.giftCardAmount > 0
+      ? `${order.giftCardCode}: ${eur.format(order.giftCardAmount)}${FAILED.has(order.status) ? " (given back)" : ""}` : null],
+    ["By card", order.giftCardAmount > 0 && order.transactionId ? eur.format(toPay(order) - order.giftCardAmount) : null],
     ["Payment", order.transactionId],
     ["Refund", order.refundId],
     ["Recalled product", order.recalledSku ? `${order.recalledSku}: order stopped by the recall` : null],
@@ -641,6 +647,7 @@ function renderReturnDetail() {
     ["Condition", CONDITIONS[ret.condition] || ret.condition],
     ["Inspection note", ret.inspectionNote],
     ["Refund", ret.refundId ? `${eur.format(ret.refundAmount)} (${ret.refundId})` : null],
+    ["To gift card", ret.giftCardRefund > 0 ? `${eur.format(ret.giftCardRefund)} of the refund went back on the gift card` : null],
     ["Back in stock", ret.status === "REFUNDED" || ret.restocked ? (ret.restocked ? "Yes" : "No (not resellable)") : null],
     ["Last message", ret.lastNotification],
     ["Updated", ago(ret.updatedAt)],
@@ -764,6 +771,64 @@ async function saveCode(event) {
       ? Object.entries(e.data.errors).map(([f, m]) => `${label[f] || f}: ${m}`) : [e.message]);
   } finally {
     $("saveCode").disabled = false;
+  }
+}
+
+// ---------- Gift cards ----------
+
+function renderGiftCards() {
+  const cards = state.giftCards || [];
+  $("giftCardsEmpty").hidden = cards.length > 0;
+  $("giftCardsTable").hidden = cards.length === 0;
+  $("giftCardList").innerHTML = cards.filter((c) => c.balance > 0)
+    .map((c) => `<option value="${escapeHtml(c.code)}">${escapeHtml(eur.format(c.balance))} left</option>`).join("");
+  $("giftCardRows").innerHTML = cards.map((c) => {
+    const restored = new Set(c.entries.filter((e) => e.kind === "RESTORED").map((e) => e.orderId));
+    const credited = new Map(c.entries.filter((e) => e.kind === "RETURN_CREDIT").map((e) => [e.orderId, e.amount]));
+    const used = c.entries.filter((e) => e.kind === "REDEEMED").map((e) => {
+      const note = restored.has(e.orderId) ? " given back"
+        : credited.has(e.orderId) ? ` (${eur.format(credited.get(e.orderId))} back by return)` : "";
+      return `<button type="button" class="link" data-order="${escapeHtml(e.orderId)}">${escapeHtml(e.orderId)}</button>`
+        + `<span class="muted">${escapeHtml(eur.format(-e.amount))}${escapeHtml(note)}</span>`;
+    });
+    return `
+    <tr>
+      <td><span class="order-id">${escapeHtml(c.code)}</span></td>
+      <td>${c.recipientEmail ? escapeHtml(c.recipientEmail) : `<span class="muted">–</span>`}</td>
+      <td class="num">${eur.format(c.initialAmount)}</td>
+      <td class="num">${eur.format(c.balance)}</td>
+      <td>${used.length ? used.map((u) => `<div>${u}</div>`).join("") : `<span class="muted">not used yet</span>`}</td>
+      <td title="${escapeHtml(c.createdAt)}">${escapeHtml(ago(c.createdAt))}</td>
+    </tr>`;
+  }).join("");
+}
+
+function openGiftCardDialog() {
+  const form = $("giftCardForm");
+  form.reset();
+  form.amount.value = 50;
+  $("giftCardErrors").hidden = true;
+  $("giftCardDialog").showModal();
+  form.amount.focus();
+}
+
+async function saveGiftCard(event) {
+  event.preventDefault();
+  const form = $("giftCardForm");
+  const body = { amount: Number(form.amount.value) };
+  if (form.recipientEmail.value.trim()) body.recipientEmail = form.recipientEmail.value.trim();
+  $("saveGiftCard").disabled = true;
+  try {
+    const card = await api("/gift-cards", { method: "POST", body });
+    $("giftCardDialog").close();
+    toast(`Gift card ${card.code} issued with ${eur.format(card.balance)}`);
+    refresh();
+  } catch (e) {
+    const label = { amount: "Value", recipientEmail: "Recipient email" };
+    showErrors("giftCardErrors", e.data && e.data.errors
+      ? Object.entries(e.data.errors).map(([f, m]) => `${label[f] || f}: ${m}`) : [e.message]);
+  } finally {
+    $("saveGiftCard").disabled = false;
   }
 }
 
@@ -896,6 +961,17 @@ async function updateQuote() {
       const ok = q.promoCodeStatus === "APPLIED";
       rows.push(`<span class="code-note ${ok ? "ok" : ""}">${escapeHtml(q.promoCode)}: ${escapeHtml(ok ? "applied" : q.promoCodeStatus)}</span>`);
     }
+    if (body.giftCardCode) {
+      // Preview only: the balance is taken when the order is paid (after approval)
+      const card = (state.giftCards || []).find((c) => c.code === body.giftCardCode.toUpperCase());
+      if (!card) {
+        rows.push(`<span class="code-note">${escapeHtml(body.giftCardCode)}: unknown gift card</span>`);
+      } else {
+        const fromCard = Math.min(card.balance, q.total);
+        rows.push(`<span class="minus">Gift card ${escapeHtml(card.code)}</span><span class="minus">−${eur.format(fromCard)}</span>`);
+        rows.push(`<span>By card</span><span>${eur.format(q.total - fromCard)}</span>`);
+      }
+    }
     box.innerHTML = rows.join("");
     box.hidden = false;
   } catch (e) {
@@ -933,6 +1009,7 @@ function applyPreset(name) {
   form.paymentMethod.value = p.paymentMethod || "VISA";
   form.simulateShippingOutage.checked = !!p.outage;
   form.promoCode.value = p.promoCode || "";
+  form.giftCardCode.value = "";
   $("itemRows").innerHTML = "";
   p.items.forEach(([sku, q]) => addItemRow(sku, q));
   scheduleQuote();
@@ -971,6 +1048,8 @@ function orderBody() {
   };
   const code = form.promoCode.value.trim();
   if (code) body.promoCode = code;
+  const giftCard = form.giftCardCode.value.trim();
+  if (giftCard) body.giftCardCode = giftCard;
   return body;
 }
 
@@ -1059,6 +1138,14 @@ function init() {
   $("codeRows").addEventListener("click", (e) => {
     const editBtn = e.target.closest("button[data-code]");
     if (editBtn) openCodeDialog(editBtn.dataset.code);
+  });
+  $("addGiftCard").addEventListener("click", openGiftCardDialog);
+  $("closeGiftCard").addEventListener("click", () => $("giftCardDialog").close());
+  $("cancelGiftCard").addEventListener("click", () => $("giftCardDialog").close());
+  $("giftCardForm").addEventListener("submit", saveGiftCard);
+  $("giftCardRows").addEventListener("click", (e) => {
+    const orderBtn = e.target.closest("button[data-order]");
+    if (orderBtn) { showView("orders"); select(orderBtn.dataset.order); }
   });
   $("addSubscription").addEventListener("click", openSubscriptionDialog);
   $("closeSubscription").addEventListener("click", () => $("subscriptionDialog").close());

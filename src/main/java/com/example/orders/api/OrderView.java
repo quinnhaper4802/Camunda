@@ -23,6 +23,8 @@ public record OrderView(
     String promoCode,
     String promoCodeStatus,
     List<String> promotions,
+    String giftCardCode,
+    BigDecimal giftCardAmount,
     String transactionId,
     String refundId,
     String trackingNumber,
@@ -39,6 +41,7 @@ public record OrderView(
         order.getDiscount(), order.getTotal(), order.getPromoCode(), order.getPromoCodeStatus(),
         order.getPromotions() == null || order.getPromotions().isBlank() ? List.of()
             : List.of(order.getPromotions().split("\n")),
+        order.getGiftCardCode(), order.getGiftCardAmount(),
         order.getTransactionId(), order.getRefundId(), order.getTrackingNumber(),
         order.getLastNotification(), order.getRecalledSku(), order.getProcessInstanceKey(), order.getCreatedAt(),
         order.getUpdatedAt(), order.getCompletedAt());

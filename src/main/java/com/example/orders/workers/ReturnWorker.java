@@ -42,7 +42,8 @@ public class ReturnWorker {
   @JobWorker(type = "refund-return")
   public Map<String, Object> refundReturn(@Variable String returnId) {
     Refund refund = returns.refund(returnId);
-    return Map.of("refundId", refund.refundId(), "refundAmount", refund.amount());
+    return Map.of("refundId", refund.refundId(), "refundAmount", refund.amount(),
+        "giftCardRefund", refund.giftCardRefund() == null ? java.math.BigDecimal.ZERO : refund.giftCardRefund());
   }
 
   /** "Put item back in stock": only for items that can be sold again (not DAMAGED). */
@@ -62,8 +63,11 @@ public class ReturnWorker {
     String text = switch (template) {
       case "RETURN_LABEL" -> "Your return %s for order %s is registered. Print label %s and send the item back."
           .formatted(ret.returnId(), ret.orderId(), ret.returnLabel());
-      case "RETURN_REFUNDED" -> "We received return %s and refunded %s EUR (refund %s)."
-          .formatted(ret.returnId(), ret.refundAmount(), ret.refundId());
+      case "RETURN_REFUNDED" -> ret.giftCardRefund() != null && ret.giftCardRefund() > 0
+          ? "We received return %s and refunded %s EUR: %s EUR back on your gift card, the rest to your card (refund %s)."
+              .formatted(ret.returnId(), ret.refundAmount(), ret.giftCardRefund(), ret.refundId())
+          : "We received return %s and refunded %s EUR (refund %s)."
+              .formatted(ret.returnId(), ret.refundAmount(), ret.refundId());
       case "RETURN_REJECTED" -> "Return %s was not accepted after inspection. %s"
           .formatted(ret.returnId(), ret.inspectionNote() == null ? "" : ret.inspectionNote());
       case "RETURN_EXPIRED" -> "Return %s was closed: the item didn't arrive in time."

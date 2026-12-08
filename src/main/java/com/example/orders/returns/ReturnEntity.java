@@ -57,6 +57,10 @@ public class ReturnEntity {
   @Column(precision = 14, scale = 2)
   private BigDecimal refundAmount;
 
+  /** The part of refundAmount that went back on the gift card the order paid with. */
+  @Column(precision = 14, scale = 2)
+  private BigDecimal giftCardRefund;
+
   /** True once the items were put back in stock (makes "return-to-stock" idempotent). */
   @Column(nullable = false)
   private boolean restocked;
@@ -105,6 +109,7 @@ public class ReturnEntity {
   public String getInspectionNote() { return inspectionNote; }
   public String getRefundId() { return refundId; }
   public BigDecimal getRefundAmount() { return refundAmount; }
+  public BigDecimal getGiftCardRefund() { return giftCardRefund; }
   public boolean isRestocked() { return restocked; }
   public String getLastNotification() { return lastNotification; }
   public Instant getCreatedAt() { return createdAt; }
@@ -117,6 +122,7 @@ public class ReturnEntity {
   void setInspectionNote(String inspectionNote) { this.inspectionNote = inspectionNote; }
   void setRefundId(String refundId) { this.refundId = refundId; }
   void setRefundAmount(BigDecimal refundAmount) { this.refundAmount = refundAmount; }
+  void setGiftCardRefund(BigDecimal giftCardRefund) { this.giftCardRefund = giftCardRefund; }
   void setRestocked(boolean restocked) { this.restocked = restocked; }
   void setLastNotification(String lastNotification) { this.lastNotification = lastNotification; }
 }

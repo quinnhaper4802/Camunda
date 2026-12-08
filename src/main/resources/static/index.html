@@ -21,7 +21,7 @@
       <button type="button" class="view-tab active" data-view="orders" role="tab" aria-selected="true">Orders</button>
       <button type="button" class="view-tab" data-view="inventory" role="tab" aria-selected="false">Inventory</button>
       <button type="button" class="view-tab" data-view="returns" role="tab" aria-selected="false">Returns</button>
-      <button type="button" class="view-tab" data-view="promotions" role="tab" aria-selected="false">Promotions</button>
+      <button type="button" class="view-tab" data-view="promotions" role="tab" aria-selected="false">Promotions &amp; gift cards</button>
       <button type="button" class="view-tab" data-view="subscriptions" role="tab" aria-selected="false">Subscriptions</button>
     </div>
     <nav class="toplinks">
@@ -261,6 +261,22 @@
         </ul>
         <p class="note">How discounts combine: the single best percentage applies (percentages don't stack, so a code only counts if it beats the automatic one), fixed amounts add up, and the discount never exceeds the order amount. Change the deals in the DMN table and redeploy; no code change needed.</p>
       </div>
+      <div class="deals giftcards">
+        <div class="panel-head inline">
+          <h3>Gift cards <span class="muted">(after approval, "Pay with gift card" takes what it can; the card pays the rest)</span></h3>
+          <button type="button" id="addGiftCard">Issue gift card</button>
+        </div>
+        <p class="muted small" id="giftCardsEmpty">No gift cards yet. Issue one, then enter its code in the order form.</p>
+        <div class="table-wrap" id="giftCardsTable" hidden>
+          <table>
+            <thead>
+              <tr><th>Code</th><th>Recipient</th><th class="num">Value</th><th class="num">Balance</th><th>Used by</th><th>Issued</th></tr>
+            </thead>
+            <tbody id="giftCardRows"></tbody>
+          </table>
+        </div>
+        <p class="note">If the card payment fails, or the order is cancelled or recalled, compensation puts the gift card balance back. A refunded return credits the gift card part back to the gift card and refunds the rest to the card.</p>
+      </div>
     </section>
 
     <section class="panel subscriptions" id="viewSubscriptions" aria-label="Subscriptions" hidden>
@@ -328,6 +344,9 @@
         </label>
         <label>Promo code (optional)
           <input name="promoCode" maxlength="32" placeholder="e.g. WELCOME10" autocomplete="off" spellcheck="false">
+        </label>
+        <label>Gift card (optional)
+          <input name="giftCardCode" maxlength="32" placeholder="e.g. GC-AB12-CD34" autocomplete="off" spellcheck="false" list="giftCardList">
         </label>
       </div>
 
@@ -535,7 +554,31 @@
     </form>
   </dialog>
 
+  <dialog id="giftCardDialog" aria-labelledby="giftCardDialogTitle">
+    <form id="giftCardForm" novalidate>
+      <div class="dialog-head">
+        <h2 id="giftCardDialogTitle">Issue gift card</h2>
+        <button type="button" class="icon" id="closeGiftCard" aria-label="Close">×</button>
+      </div>
+      <div class="grid">
+        <label>Value (EUR)
+          <input type="number" name="amount" min="1" max="10000" step="0.01" required>
+        </label>
+        <label>Recipient email (optional)
+          <input type="email" name="recipientEmail" maxlength="200">
+        </label>
+      </div>
+      <p class="note">The app makes up a code like GC-AB12-CD34. Customers enter it in the order form.</p>
+      <ul class="form-errors" id="giftCardErrors" hidden></ul>
+      <div class="dialog-actions">
+        <button type="button" id="cancelGiftCard">Cancel</button>
+        <button type="submit" class="primary" id="saveGiftCard">Issue</button>
+      </div>
+    </form>
+  </dialog>
+
   <datalist id="skuList"></datalist>
+  <datalist id="giftCardList"></datalist>
 
   <div class="toasts" id="toasts" aria-live="polite"></div>
 </body>

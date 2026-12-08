@@ -15,4 +15,5 @@ public record ReturnVariables(
     String condition,
     String inspectionNote,
     String refundId,
-    Double refundAmount) {}
+    Double refundAmount,
+    Double giftCardRefund) {}

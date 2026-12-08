@@ -58,6 +58,7 @@ class OrderApiTest {
   @MockitoBean private InventoryService inventory;
   @MockitoBean private ReturnService returns;
   @MockitoBean private PromotionService promotions;
+  @MockitoBean private com.example.orders.giftcards.GiftCardService giftCards;
 
   @Test
   void requestsWithoutCredentialsAreRejected() throws Exception {
@@ -102,6 +103,21 @@ class OrderApiTest {
         .andExpect(jsonPath("$.errors.amount").exists())
         .andExpect(jsonPath("$.errors.customerTier").exists())
         .andExpect(jsonPath("$.errors.items").exists());
+    verify(process, never()).start(any(), any());
+  }
+
+  @Test
+  void unknownGiftCardReturns400AndStartsNothing() throws Exception {
+    org.mockito.Mockito.doThrow(new com.example.orders.giftcards.InvalidGiftCardException("unknown gift card GC-NOPE"))
+        .when(giftCards).check("gc-nope");
+    String order = """
+        {"customerEmail": "ana@example.com", "amount": 25.0, "giftCardCode": "gc-nope",
+         "items": [{"sku": "SKU-1", "quantity": 1}]}
+        """;
+
+    mvc.perform(post("/orders").with(auth()).contentType(MediaType.APPLICATION_JSON).content(order))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.errors.giftCardCode").value("unknown gift card GC-NOPE"));
     verify(process, never()).start(any(), any());
   }
 

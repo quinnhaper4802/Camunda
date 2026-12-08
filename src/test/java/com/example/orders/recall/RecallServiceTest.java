@@ -22,6 +22,7 @@ import org.springframework.context.annotation.Import;
 /** Recall rules and the idempotent steps of recall-process, against an in-memory H2 database. */
 @DataJpaTest
 @Import({OrderService.class, InventoryService.class, ReturnService.class, RecallService.class,
+    com.example.orders.giftcards.GiftCardService.class,
     RecallServiceTest.Config.class})
 class RecallServiceTest {
 

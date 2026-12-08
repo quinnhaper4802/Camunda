@@ -24,6 +24,9 @@ import java.util.List;
  *
  * <p>promoCode (optional): checked when the order is placed (400 if it can't be used) and applied
  * by the "Price order" step together with the automatic promotions.
+ *
+ * <p>giftCardCode (optional): checked when the order is placed (400 if unknown or empty); after
+ * approval, "Pay with gift card" takes what it can and the card pays the rest.
  */
 public record OrderRequest(
     @NotBlank @Email @Size(max = 200) String customerEmail,
@@ -32,11 +35,18 @@ public record OrderRequest(
     @NotEmpty @Size(max = 50) List<@Valid OrderItem> items,
     @Size(max = 40) String paymentMethod,
     boolean simulateShippingOutage,
-    @Pattern(regexp = "[A-Za-z0-9-]{1,32}", message = "letters, digits and dashes only (max 32)") String promoCode) {
+    @Pattern(regexp = "[A-Za-z0-9-]{1,32}", message = "letters, digits and dashes only (max 32)") String promoCode,
+    @Pattern(regexp = "[A-Za-z0-9-]{1,32}", message = "letters, digits and dashes only (max 32)") String giftCardCode) {
 
-  /** Without a promo code (keeps older callers and tests short). */
+  /** Without a promo code or gift card (keeps older callers and tests short). */
   public OrderRequest(String customerEmail, String customerTier, double amount, List<OrderItem> items,
       String paymentMethod, boolean simulateShippingOutage) {
-    this(customerEmail, customerTier, amount, items, paymentMethod, simulateShippingOutage, null);
+    this(customerEmail, customerTier, amount, items, paymentMethod, simulateShippingOutage, null, null);
+  }
+
+  /** Without a gift card. */
+  public OrderRequest(String customerEmail, String customerTier, double amount, List<OrderItem> items,
+      String paymentMethod, boolean simulateShippingOutage, String promoCode) {
+    this(customerEmail, customerTier, amount, items, paymentMethod, simulateShippingOutage, promoCode, null);
   }
 }

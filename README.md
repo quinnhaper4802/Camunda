@@ -1,6 +1,6 @@
 # Camunda 8 order demo (Spring Boot)
 
-A complete, runnable Camunda 8.8 sample: an order fulfillment process with job workers, DMN, a user task with a form, connectors (REST, inbound webhook, AI agent), multi-instance, a call activity, an event subprocess, compensation, escalation, an order database, real inventory with automatic restocking, customer returns with a warehouse inspection, promotions and promo codes, product recalls with a signal broadcast, subscriptions that place an order every N days (a long-running timer loop), a secured REST API, a web dashboard, Docker Compose and automated tests.
+A complete, runnable Camunda 8.8 sample: an order fulfillment process with job workers, DMN, a user task with a form, connectors (REST, inbound webhook, AI agent), multi-instance, a call activity, an event subprocess, compensation, escalation, an order database, real inventory with automatic restocking, customer returns with a warehouse inspection, promotions and promo codes, gift cards that pay part of an order (a saga with compensation), product recalls with a signal broadcast, subscriptions that place an order every N days (a long-running timer loop), a secured REST API, a web dashboard, Docker Compose and automated tests.
 
 ```
 (Order received: API or webhook) → [Register order] → [Find automatic promotions] (DMN, COLLECT)
@@ -15,8 +15,13 @@ A complete, runnable Camunda 8.8 sample: an order fulfillment process with job w
                                │                   ▼
                                │            [Approve order] (user task, shows the AI review) ─rejected→ (undo) → (Rejected)
                                ▼                   │approved
-                         [Charge card] (the total after discounts) ─(card declined)→ (undo) → [Notify: payment failed] → (Payment failed)
-                               │   └ compensation: [Refund payment]
+                         [Pay with gift card] (takes what it can; nothing without a gift card)
+                               │   └ compensation: [Give gift card balance back]
+                      <Rest to pay by card?> ─no (gift card paid all)──────────────────┐
+                               │yes                                                    │
+                         [Charge card (the rest)] ─(card declined)→ (undo: gift card, stock, promo code) → [Notify: payment failed] → (Payment failed)
+                               │   └ compensation: [Refund payment]                    │
+                               ├←──────────────────────────────────────────────────────┘
                     [Convert amount to USD] (REST connector) ─(rate unavailable)→ continue without it
                                │
                     [Ship and deliver] (call activity → shipping-process)
@@ -24,7 +29,7 @@ A complete, runnable Camunda 8.8 sample: an order fulfillment process with job w
                     [Notify: completed] → (Completed)
 
   Event subprocess "Customer cancels order" (message CancelOrder, interrupting):
-    → [Undo completed work] (compensation throw: refunds the card if charged, releases stock and the promo code) → [Notify: cancelled]
+    → [Undo completed work] (compensation throw: refunds the card if charged, gives the gift card balance back, releases stock and the promo code) → [Notify: cancelled]
 
   Event subprocess "Product recalled?" (signal ProductRecalled, NON-interrupting: every running order gets it):
     → <Order contains the recalled SKU?> ─no→ (Not affected: the order carries on)
@@ -83,6 +88,8 @@ subscription-process (one long-running instance per subscription, a loop):
 | Subscription rules (schedule, one pending request at a time, stop after two failed orders) | `subscriptions/SubscriptionService.java` |
 | Promotions: DMN with the COLLECT hit policy (all matching rules), FEEL in an input expression | `src/main/resources/camunda/order-promotions.dmn`, `Task_FindPromotions` in the BPMN |
 | Pricing and promo codes (best percentage wins, codes used once, compensation gives them back) | `promotions/PromotionService.java`, `workers/PricingWorker.java` |
+| Saga: two payment steps (gift card, then card), each with its own compensation handler; a gateway skips the card when the gift card paid all | `Task_RedeemGiftCard`, `Gateway_CardNeeded`, `Task_RestoreGiftCard` in `order-process.bpmn`; `workers/GiftCardWorker.java` |
+| Gift card ledger (every balance change is a booking, one per order and kind, so retries change nothing) | `giftcards/GiftCardService.java`, `giftcards/GiftCardEntryEntity.java` |
 | Evaluate a DMN decision from your own app (price preview) | `process/PromotionDecision.java` |
 | DMN decision table | `src/main/resources/camunda/order-approval.dmn` |
 | User task form (shows the AI review) | `src/main/resources/camunda/approve-order.form` |
@@ -158,7 +165,8 @@ Open **http://localhost:8081/** and log in when the browser asks (`api` / `api-s
 - **approve or reject** orders waiting for approval, with a comment (the same as Tasklist, without leaving the page)
 - confirm delivery, cancel an order, or jump to the instance in Operate
 - see a **live price preview** while filling in the order form (automatic deals plus the promo code), and the discounts on every order
-- manage **promo codes** in the **Promotions** tab (discount, minimum order, expiry, maximum uses)
+- manage **promo codes** in the **Promotions & gift cards** tab (discount, minimum order, expiry, maximum uses)
+- **issue gift cards** in the same tab, pay with one in the order form (the price preview shows what the gift card and the card pay), and see which orders used each card
 - **request a return** for a delivered order, then follow it in the **Returns** tab: record that the parcel arrived, and inspect it (condition, accept and refund, or reject)
 - **recall a product** from the **Inventory** tab and watch the recall: which running orders it stopped and which delivered customers got a free return
 - start a **subscription** in the **Subscriptions** tab (with a 2-minute demo interval), see its next order date and the orders it placed, and skip, pause, resume or cancel it
@@ -186,7 +194,7 @@ Every order is priced right after it's registered, before stock is reserved:
    - the single best percentage applies (percentages don't stack, so a code only counts if it beats the automatic one)
    - fixed amounts add up
    - the discount never exceeds the order amount
-3. **Charge card** charges the total, and returns refund what the customer actually paid.
+3. **Pay with gift card** and **Charge card** pay the total (see [Gift cards](#gift-cards)), and returns refund what the customer actually paid.
 
 Promo codes live in the database and are managed in the dashboard's **Promotions** tab or the API: percentage or fixed amount, optional minimum order, expiry date and maximum number of uses. Demo codes: `WELCOME10`, `SAVE20` (from 100 EUR), `FLASH30` (first 3 orders), `SUMMER15` (expired).
 
@@ -194,6 +202,22 @@ Promo codes live in the database and are managed in the dashboard's **Promotions
 - A code is used up only if it lowered the price. Parallel orders can't use a limited code more often than allowed (the code row is locked).
 - If the order fails (out of stock, rejected, card declined) or is cancelled, the compensation handler **Release promo code** gives the use back. It runs from the same compensation throw events that release the stock, without any extra wiring.
 - The order form's price preview calls `POST /promotions/quote`, which evaluates the same DMN table in Camunda without starting a process, so the preview and the real price always agree.
+
+## Gift cards
+
+A gift card is a code (like `GC-AC3D-K7MN`) with a balance in EUR. Issue one with `POST /gift-cards` or **Issue gift card** in the dashboard, then enter the code when placing an order. Codes avoid look-alike characters (0/O, 1/I/L, 2/Z, 5/S, 8/B), because customers type them from a printed card.
+
+Paying is now two steps that must both succeed, a small **saga**:
+
+1. **Pay with gift card** (after approval) takes what it can from the card: the whole total if the balance covers it, otherwise the whole balance. It sets `cardAmount`, the rest to pay. Orders without a gift card take nothing here.
+2. **Rest to pay by card?** If the gift card paid everything, the card isn't charged at all. Otherwise **Charge card (the rest)** charges `cardAmount`.
+
+Each step has its own compensation handler, so the existing undo events handle every failure without extra wiring:
+- **Card declined** for the rest: **Give gift card balance back** runs, together with releasing the stock and the promo code.
+- **Cancelled** or **recalled** order: the gift card balance comes back, and the card is refunded if it was charged.
+- **Return refunded:** the part paid with the gift card goes back on the gift card, and only the rest is refunded to the card (`giftCardRefund` on the return).
+
+The code is checked when the order is placed (400 on `giftCardCode` if it's unknown or empty). The balance can still change before the order pays; the step takes what is left then. Every balance change is a booking (issued, redeemed, restored, return credit), at most one of each kind per order, so a retried job or a second compensation changes nothing. Two orders paying with the same card at the same time can't spend the same balance (the card row is locked).
 
 ## Product recall
 
@@ -265,6 +289,9 @@ The first order is placed right away. Requests are messages correlated by `subsc
 | `PUT /inventory/{sku}` | Body `{"name", "stock", "reorderLevel", "reorderQuantity"}`: create a product or correct it | 200, 400, 409 if recalled and stock or reorder settings change |
 | `POST /inventory/{sku}/restock` | Starts restock-process now (`LowStock` message) | 202, 404, 409 if discontinued or recalled |
 | `POST /inventory/{sku}/recall` | Body `{"reason": "..."}`: recalls the product and starts `recall-process` | 202 (Location header), 400, 404, 409 if already recalled, 502 |
+| `POST /gift-cards` | Body `{"amount": 50, "recipientEmail": "..."}` (1 to 10,000 EUR, email optional): issues a gift card with a new code | 201 (Location header), 400 |
+| `GET /gift-cards` | All gift cards, newest first, with balance and bookings (issued, redeemed by an order, restored, return credit) | 200 |
+| `GET /gift-cards/{code}` | One gift card (the code isn't case-sensitive) | 200, 404 |
 | `GET /recalls` | All recalls, newest first, with stopped orders, quarantined units and notices | 200 |
 | `GET /recalls/{id}` | One recall | 200, 404 |
 | `POST /subscriptions` | Body `{"customerEmail", "customerTier", "amount", "items", "paymentMethod", "interval": "P7D", "deliveries": 12}` (`deliveries` optional: until cancelled): starts `subscription-process`; the first order is placed right away | 201 (Location header), 400 (also for an interval outside 30 s to 366 days, or a recalled product), 502 |
@@ -275,7 +302,7 @@ The first order is placed right away. Requests are messages correlated by `subsc
 
 Errors use the standard `application/problem+json` format. If Camunda can't be reached, the API answers 502.
 
-Request body of `POST /orders`: `customerEmail` (required), `amount` (required, > 0), `items` (1-50 of `{sku, quantity}`), optional `customerTier` (`STANDARD` or `VIP`), `paymentMethod`, `simulateShippingOutage`, `promoCode`. In responses, `amount` is what was ordered and `total` what the customer pays after `discount` (null until the order is priced).
+Request body of `POST /orders`: `customerEmail` (required), `amount` (required, > 0), `items` (1-50 of `{sku, quantity}`), optional `customerTier` (`STANDARD` or `VIP`), `paymentMethod`, `simulateShippingOutage`, `promoCode`, `giftCardCode`. In responses, `amount` is what was ordered and `total` what the customer pays after `discount` (null until the order is priced); `giftCardAmount` is the part the gift card paid, the rest was charged to the card.
 
 ## Start an order from the webhook
 
@@ -324,13 +351,13 @@ Send one order per scenario (add `-ConfirmDelivery` to also finish the happy pat
 
 ## Check everything end to end
 
-With Camunda 8 Run and the app running, this script runs every scenario (API errors, dashboard login, cross-site protection, multi-instance, REST connector, approval through the API, cancellation with and without refund, card declined, incident, webhook, stock reserve/release/use-up, no overselling, automatic restock, returns with refund, restock, damage and rejection, promotions and promo codes, product recall, subscriptions with their timer, skip, pause, resume and cancel) and checks the results:
+With Camunda 8 Run and the app running, this script runs every scenario (API errors, dashboard login, cross-site protection, multi-instance, REST connector, approval through the API, cancellation with and without refund, card declined, incident, webhook, stock reserve/release/use-up, no overselling, automatic restock, returns with refund, restock, damage and rejection, promotions and promo codes, product recall, subscriptions with their timer, skip, pause, resume and cancel, gift cards with partial and full payment, compensation and a return) and checks the results:
 
 ```powershell
 .\scripts\verify-e2e.ps1
 ```
 
-It only creates new orders, subscriptions and its own test products and promo codes (named `E2E-...`), and takes about 4 minutes. To also check that a return expires, start the app with a short deadline (`$env:APP_RETURN_SHIPPING_DEADLINE = "45s"`) and run the script with `-ReturnExpirySeconds 45`.
+It only creates new orders, subscriptions, gift cards and its own test products and promo codes (named `E2E-...`), and takes about 4-5 minutes. To also check that a return expires, start the app with a short deadline (`$env:APP_RETURN_SHIPPING_DEADLINE = "45s"`) and run the script with `-ReturnExpirySeconds 45`.
 
 ## Run the tests
 
@@ -349,6 +376,8 @@ mvn test
 - `PromotionApiTest`: the promotions API with quote, validation, 404 and 502
 - `RecallServiceTest`: recall once, quarantine, notices and free returns that a retried job doesn't repeat (H2)
 - `RecallApiTest`: the recall API with validation, 404, 409, and undoing the recall when Camunda is down
+- `GiftCardServiceTest`: codes, paying what the card can, compensation and return credits that a retried job doesn't repeat (H2)
+- `GiftCardApiTest`: the gift card API with validation and 404
 - `SubscriptionServiceTest`: interval rules, the schedule, counting orders once, skip/pause/resume, stopping after two failures (H2)
 - `SubscriptionApiTest`: the subscription API with validation, 404, 409, and undoing a subscription when Camunda is down
 - `OrderProcessTest`: all six processes against a real Camunda engine in Docker (Camunda Process Test), with the connectors mocked. **Skipped automatically when Docker isn't running.**
@@ -385,6 +414,7 @@ For Camunda SaaS, set `camunda.client.mode: saas` and the client credentials fro
 - **Search data lags behind the engine**: completing a user task from the app retries the search for a few seconds, because a task that was just created may not be searchable yet.
 - **External calls degrade gracefully**: the REST and AI connectors retry, then raise a BPMN error that the process handles instead of getting stuck.
 - **Compensation instead of manual cleanup**: cancelling after payment refunds automatically, and failed orders put back their stock and promo code. A recall reuses the same compensation handlers.
+- **Sagas: every step that changes something has its own undo**: paying with a gift card and then a card are two steps with two compensation handlers, so a declined card only has to trigger the undo events that already exist.
 - **Signals for one-to-many, messages for one-to-one**: the recall doesn't need to know which orders are running; each order decides for itself whether it's affected.
 - **Business rules in DMN, not in code**: approvals and promotions are decision tables you can change and redeploy.
 - **Correlation by business key** (`orderId`, `subscriptionId`), and message TTLs cover messages that arrive early.

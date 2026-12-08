@@ -20,7 +20,8 @@ import org.springframework.context.annotation.Import;
 
 /** Return rules and the idempotent steps of return-process, against an in-memory H2 database. */
 @DataJpaTest
-@Import({OrderService.class, InventoryService.class, ReturnService.class, ReturnServiceTest.Config.class})
+@Import({OrderService.class, InventoryService.class, ReturnService.class,
+    com.example.orders.giftcards.GiftCardService.class, ReturnServiceTest.Config.class})
 class ReturnServiceTest {
 
   @TestConfiguration
@@ -39,6 +40,7 @@ class ReturnServiceTest {
   @Autowired private ReturnRepository repository;
   @Autowired private OrderService orders;
   @Autowired private InventoryService inventory;
+  @Autowired private com.example.orders.giftcards.GiftCardService giftCards;
 
   @BeforeEach
   void deliveredOrder() {
@@ -81,10 +83,28 @@ class ReturnServiceTest {
 
   @Test
   void noReturnAfterTheWindowClosed() {
-    ReturnService closedWindow = new ReturnService(repository, orders, inventory, properties(Duration.ZERO));
+    ReturnService closedWindow = new ReturnService(repository, orders, inventory, properties(Duration.ZERO), giftCards);
     assertThatThrownBy(() -> closedWindow.open("ORD-1", "CHANGED_MIND", null))
         .isInstanceOf(ReturnConflictException.class)
         .hasMessageContaining("return window");
+  }
+
+  @Test
+  void theGiftCardPartOfARefundGoesBackOnTheGiftCard() {
+    String code = giftCards.issue(50, null).getCode();
+    orders.register("ORD-GC", 1L, "api", "ana@example.com", "STANDARD", 120.0);
+    giftCards.redeem("ORD-GC", code, new BigDecimal("120.00")); // 50 by gift card, 70 by card
+    inventory.reserve("ORD-GC", 1, "MOUSE", 1);
+    inventory.commit("ORD-GC");
+    orders.recordNotification("ORD-GC", "ORDER_COMPLETED", null);
+    String id = returns.open("ORD-GC", "CHANGED_MIND", null).getReturnId();
+
+    ReturnService.Refund refund = returns.refund(id);
+    assertThat(returns.refund(id)).isEqualTo(refund); // retried job: nothing credited twice
+    assertThat(refund.amount()).isEqualByComparingTo("120.00");
+    assertThat(refund.giftCardRefund()).isEqualByComparingTo("50.00");
+    assertThat(giftCards.giftCard(code).balance()).isEqualByComparingTo("50.00");
+    assertThat(returns.get(id).getGiftCardRefund()).isEqualByComparingTo("50.00");
   }
 
   @Test
@@ -103,6 +123,7 @@ class ReturnServiceTest {
     ReturnService.Refund refund = returns.refund(id);
     assertThat(returns.refund(id)).isEqualTo(refund); // retried job: no second refund
     assertThat(refund.amount()).isEqualByComparingTo(new BigDecimal("120.00"));
+    assertThat(refund.giftCardRefund()).isEqualByComparingTo("0"); // paid by card only
 
     assertThat(returns.restockReturnedItems(id)).isEqualTo(Map.of("MOUSE", 2));
     assertThat(returns.restockReturnedItems(id)).isEmpty(); // retried job: no second restock

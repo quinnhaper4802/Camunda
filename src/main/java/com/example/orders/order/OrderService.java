@@ -98,6 +98,17 @@ public class OrderService {
     return repository.findById(orderId).map(OrderEntity::getTransactionId);
   }
 
+  /** "Pay with gift card" ran: what the card paid; with nothing left to charge, the order is paid. */
+  @Transactional
+  public void recordGiftCard(String orderId, String giftCardCode, BigDecimal giftCardAmount, boolean fullyPaid) {
+    update(orderId, order -> {
+      order.setGiftCard(giftCardAmount.signum() > 0 ? giftCardCode : null, giftCardAmount);
+      if (fullyPaid && order.getStatus() == OrderStatus.RECEIVED) {
+        order.setStatus(OrderStatus.PAID);
+      }
+    });
+  }
+
   /** The refund of an earlier attempt, if any. */
   @Transactional(readOnly = true)
   public Optional<String> existingRefund(String orderId) {
