@@ -7,8 +7,9 @@
     .\scripts\verify-e2e.ps1
     .\scripts\verify-e2e.ps1 -Password my-api-password
     .\scripts\verify-e2e.ps1 -ReturnExpirySeconds 45   # app started with APP_RETURN_SHIPPING_DEADLINE=45s
+    .\scripts\verify-e2e.ps1 -BackorderGiveUpSeconds 45   # app started with APP_BACKORDER_MAX_WAIT=45s
 
-  Takes about 4 minutes (the AI review and shipping outage retries use backoffs; a subscription waits for its 30 s timer).
+  Takes about 5 minutes (the AI review and shipping outage retries use backoffs; a subscription waits for its 30 s timer).
 #>
 param(
   [string]$BaseUrl = "http://localhost:8081",
@@ -17,7 +18,9 @@ param(
   [string]$Password = $(if ($env:APP_API_PASSWORD) { $env:APP_API_PASSWORD } else { "api-secret" }),
   [int]$TimeoutSeconds = 60,
   # Set to the app's APP_RETURN_SHIPPING_DEADLINE (in seconds) to also check that an unsent return expires
-  [int]$ReturnExpirySeconds = 0
+  [int]$ReturnExpirySeconds = 0,
+  # Set to the app's APP_BACKORDER_MAX_WAIT (in seconds) to also check that a back-order gives up at its deadline
+  [int]$BackorderGiveUpSeconds = 0
 )
 
 $ErrorActionPreference = "Stop"
@@ -485,7 +488,48 @@ $ret = Wait-Return $gReturn { param($x) $x.return.status -eq "REFUNDED" }
 Check "return refunds 80 EUR: 30 back on the gift card, 50 to the card" ($ret.return.status -eq "REFUNDED" -and [double]$ret.return.refundAmount -eq 80 -and [double]$ret.return.giftCardRefund -eq 30)
 Check "gift card balance is 30 again" ([double](Get-Card $cardPart).balance -eq 30)
 
-Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined"
+Write-Host "`n17. Back-orders (wait for the restock with a deadline; restock-process wakes the waiting orders)"
+$skuW = "E2E-W-$suffix"; $skuH = "E2E-H-$suffix"
+Save-Product $skuW "E2E back-order product (supplier sends 5)" 0 0 5 | Out-Null
+Save-Product $skuH "E2E product in stock" 10 0 0 | Out-Null
+
+$bo1 = New-Order @{ customerEmail = $email; amount = 40; items = @(@{ sku = $skuH; quantity = 1 }, @{ sku = $skuW; quantity = 2 }) }
+$o = Wait-Order $bo1 { param($o) (Has-Step $o "Gateway_WaitForStock") -and $o.order.lastNotification -eq "ORDER_BACKORDERED" }
+$untilDays = ((To-Utc $o.order.backorderUntil) - (Get-Date).ToUniversalTime()).TotalDays
+Check "out-of-stock item: order waits for the restock instead of being cancelled" ((Has-Step $o "Gateway_WaitForStock") -and $o.order.status -eq "RECEIVED" -and @($o.order.backorderSkus) -contains $skuW)
+Check "customer told; deadline set ($($o.order.backorderUntil))" ($o.order.lastNotification -eq "ORDER_BACKORDERED" -and $untilDays -gt 0)
+Check "the item in stock stays held while waiting (10 -> 9)" ((Get-Product $skuH).stock -eq 9)
+Check "the back-order started a restock" ((Get-Product $skuW).restockRequested)
+
+$bo2 = New-Order @{ customerEmail = $email; amount = 40; items = @(@{ sku = $skuW; quantity = 50 }) }
+$o2 = Wait-Order $bo2 { param($o) (Has-Step $o "Gateway_WaitForStock") -and $o.order.lastNotification -eq "ORDER_BACKORDERED" }
+$bo2Until = $o2.order.backorderUntil
+$bo3 = New-Order @{ customerEmail = $email; amount = 40; items = @(@{ sku = $skuH; quantity = 1 }, @{ sku = $skuW; quantity = 1 }) }
+Wait-Order $bo3 { param($o) Has-Step $o "Gateway_WaitForStock" } | Out-Null
+Post-Action $bo3 "cancel"
+$o = Wait-Order $bo3 { param($o) $o.order.status -eq "CANCELLED" -and $o.reservations[0].status -eq "RELEASED" }
+Check "cancel while waiting: CANCELLED, held stock back (9)" ($o.order.status -eq "CANCELLED" -and @($o.order.backorderSkus).Count -eq 0 -and (Get-Product $skuH).stock -eq 9)
+
+$o = Wait-Order $bo1 { param($o) Has-Step $o "ReceiveTask_AwaitDelivery" }
+Check "delivery arrived: StockArrived woke the order, it reserved and shipped" ((Has-Step $o "ReceiveTask_AwaitDelivery") -and @($o.order.backorderSkus).Count -eq 0 -and @($o.reservations | Where-Object { $_.sku -eq $skuW -and $_.status -eq "COMMITTED" }).Count -eq 1)
+$bo2Updated = $o2.order.updatedAt
+$o2 = Wait-Order $bo2 { param($o) (Has-Step $o "Gateway_WaitForStock") -and $o.order.updatedAt -ne $bo2Updated -and @($o.order.backorderSkus) -contains $skuW }
+Check "50 wanted, 5 delivered: woken, still short, waits again with the same deadline" ((Has-Step $o2 "Gateway_WaitForStock") -and $o2.order.backorderUntil -eq $bo2Until -and @($o2.order.backorderSkus) -contains $skuW)
+Post-Action $bo2 "cancel"
+Wait-Order $bo2 { param($o) $o.order.status -eq "CANCELLED" } | Out-Null
+
+$bo4 = $null
+if ($BackorderGiveUpSeconds -gt 0) {
+  $bo4 = New-Order @{ customerEmail = $email; amount = 40; items = @(@{ sku = $skuH; quantity = 1 }, @{ sku = $skuW; quantity = 500 }) }
+  Wait-Order $bo4 { param($o) Has-Step $o "Gateway_WaitForStock" } | Out-Null
+  $before = (Get-Product $skuH).stock
+  Write-Host "  waiting $($BackorderGiveUpSeconds + 10) s for the back-order deadline..."
+  Start-Sleep -Seconds ($BackorderGiveUpSeconds + 10)
+  $o = Wait-Order $bo4 { param($o) $o.order.status -eq "CANCELLED_NO_STOCK" }
+  Check "deadline passed: CANCELLED_NO_STOCK, held stock back" ($o.order.status -eq "CANCELLED_NO_STOCK" -and (Get-Product $skuH).stock -eq $before + 1)
+}
+
+Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."
 if ($script:failures -gt 0) { Write-Host "`n$($script:failures) check(s) FAILED" -ForegroundColor Red; exit 1 }
 Write-Host "`nAll checks passed" -ForegroundColor Green

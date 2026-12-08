@@ -22,6 +22,12 @@ public interface OrderRepository extends JpaRepository<OrderEntity, String> {
   @Query("select o.orderId from OrderEntity o where o.recalledSku = :sku order by o.createdAt")
   List<String> findOrderIdsStoppedByRecall(@Param("sku") String sku);
 
+  /** Orders on back-order for this SKU that are still running, oldest first. */
+  @Query("select o.orderId from OrderEntity o where o.backorderSkus like concat('%,', :sku, ',%') "
+      + "and o.status not in :finished order by o.createdAt")
+  List<String> findOrderIdsWaitingFor(@Param("sku") String sku,
+      @Param("finished") java.util.Collection<OrderStatus> finished);
+
   /** Reads an order and locks its row until the transaction ends (SELECT ... FOR UPDATE). */
   @Lock(LockModeType.PESSIMISTIC_WRITE)
   @Query("select o from OrderEntity o where o.orderId = :orderId")

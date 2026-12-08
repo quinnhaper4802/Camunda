@@ -61,6 +61,7 @@ public class InventoryWorker {
     reservation.put("quantity", item.quantity());
     reservation.put("reserved", result.reserved());
     reservation.put("reason", result.reason());
+    reservation.put("backorderable", result.backorderable());
     return Map.of("reservation", reservation);
   }
 

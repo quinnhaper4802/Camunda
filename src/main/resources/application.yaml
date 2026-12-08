@@ -50,6 +50,9 @@ app:
     window: ${APP_RETURN_WINDOW:14d}
     # ...and the customer then has this long to send the item back (timer in return-process)
     shipping-deadline: ${APP_RETURN_SHIPPING_DEADLINE:14d}
+  backorders:
+    # An order with out-of-stock items waits this long for the restock, then it is cancelled
+    max-wait: ${APP_BACKORDER_MAX_WAIT:7d}
   ui:
     # Links shown in the web dashboard (http://localhost:8081/)
     operate-url: ${APP_OPERATE_URL:http://localhost:8080/operate}

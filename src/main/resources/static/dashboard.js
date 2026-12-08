@@ -185,6 +185,11 @@ async function refresh() {
 
 // ---------- Orders list ----------
 
+/** On back-order: the order waits for out-of-stock items to be restocked (or for its deadline). */
+function waitingForStock(order) {
+  return (order.backorderSkus || []).length > 0 && !FINAL.has(order.status);
+}
+
 function groupOf(status) {
   if (status === "COMPLETED") return "completed";
   if (FAILED.has(status)) return "failed";
@@ -238,6 +243,7 @@ function renderInventory() {
   $("productRows").innerHTML = state.products.map((p) => {
     const recalled = p.status === "RECALLED";
     const canRestock = p.reorderQuantity > 0 && !p.restockRequested && !recalled;
+    const waiting = state.orders.filter((o) => waitingForStock(o) && o.backorderSkus.includes(p.sku)).length;
     return `
     <tr>
       <td><span class="order-id">${escapeHtml(p.sku)}</span></td>
@@ -246,7 +252,7 @@ function renderInventory() {
       <td class="num">${escapeHtml(p.reserved)}</td>
       <td class="num">${escapeHtml(p.reorderLevel)}</td>
       <td class="num">${p.reorderQuantity > 0 ? escapeHtml(p.reorderQuantity) : "–"}</td>
-      <td>${badge(p.status, PRODUCT_STATUS)}</td>
+      <td>${badge(p.status, PRODUCT_STATUS)}${waiting ? `<span class="sub">${waiting} order${waiting === 1 ? "" : "s"} waiting</span>` : ""}</td>
       <td><div class="row-actions">
         <button type="button" data-restock="${escapeHtml(p.sku)}" ${canRestock ? "" : "disabled"}
           title="${canRestock ? "Start the restock process now" : recalled ? "Recalled" : p.restockRequested ? "A restock is already running" : "Discontinued"}">Restock</button>
@@ -379,7 +385,7 @@ function restockProduct(button, sku) {
 function renderTable() {
   const term = state.search.trim().toLowerCase();
   const rows = state.orders.filter((o) =>
-    (state.filter === "all" || groupOf(o.status) === state.filter) &&
+    (state.filter === "all" || (state.filter === "backorder" ? waitingForStock(o) : groupOf(o.status) === state.filter)) &&
     (!term || [o.orderId, o.customerEmail, o.source, o.status].some((v) => String(v || "").toLowerCase().includes(term))));
 
   $("emptyState").hidden = state.orders.length > 0;
@@ -395,7 +401,8 @@ function renderTable() {
       <td class="num" title="${o.discount > 0 ? escapeHtml(`Ordered ${eur.format(o.amount)}, discount ${eur.format(o.discount)}`) : ""}">${eur.format(toPay(o))}${o.discount > 0
         ? `<span class="sub saving">−${eur.format(o.discount)}</span>`
         : o.amountUsd != null ? `<span class="sub">${usd.format(o.amountUsd)}</span>` : ""}</td>
-      <td>${badge(o.status)}${o.recalledSku ? `<span class="sub">Recall of ${escapeHtml(o.recalledSku)}</span>` : ""}</td>
+      <td>${badge(o.status)}${o.recalledSku ? `<span class="sub">Recall of ${escapeHtml(o.recalledSku)}</span>`
+        : waitingForStock(o) ? `<span class="sub warn-text">Waiting for restock</span>` : ""}</td>
       <td>${escapeHtml(o.source)}</td>
       <td title="${escapeHtml(o.createdAt)}">${escapeHtml(ago(o.createdAt))}</td>
     </tr>`).join("");
@@ -475,6 +482,9 @@ function renderDetail() {
     ["By card", order.giftCardAmount > 0 && order.transactionId ? eur.format(toPay(order) - order.giftCardAmount) : null],
     ["Payment", order.transactionId],
     ["Refund", order.refundId],
+    ["Back-order", waitingForStock(order)
+      ? `Waiting for ${order.backorderSkus.join(", ")} until ${dateTime.format(new Date(order.backorderUntil))}; cancelled if not restocked by then`
+      : order.backorderUntil ? (order.status === "CANCELLED_NO_STOCK" ? "Waited for a restock that did not come in time" : "Waited for a restock") : null],
     ["Recalled product", order.recalledSku ? `${order.recalledSku}: order stopped by the recall` : null],
     ["Tracking", order.trackingNumber],
     ["Last message", order.lastNotification],

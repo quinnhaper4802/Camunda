@@ -33,7 +33,7 @@ class ReturnServiceTest {
   }
 
   static AppProperties properties(Duration window) {
-    return new AppProperties(null, null, null, null, new AppProperties.Returns(window, Duration.ofDays(14)));
+    return new AppProperties(null, null, null, null, new AppProperties.Returns(window, Duration.ofDays(14)), null);
   }
 
   @Autowired private ReturnService returns;

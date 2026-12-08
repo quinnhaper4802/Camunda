@@ -2,6 +2,11 @@ package com.example.orders.order;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.Arrays;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.function.Consumer;
@@ -151,6 +156,40 @@ public class OrderService {
     });
   }
 
+  /**
+   * The order waits for these SKUs. The deadline is set the first time only, so an order that
+   * waits again (the restock was not enough) still gives up at the original time.
+   *
+   * @return the deadline
+   */
+  @Transactional
+  public Instant recordBackorder(String orderId, Collection<String> skus, Duration maxWait) {
+    Instant deadline = Instant.now().plus(maxWait).truncatedTo(ChronoUnit.SECONDS);
+    OrderEntity order = repository.findForUpdate(orderId).orElse(null);
+    if (order == null) {
+      LOG.warn("Order {} is not in the database; back-order not recorded", orderId);
+      return deadline;
+    }
+    order.setBackorder(skus.stream().distinct().toList());
+    if (order.getBackorderUntil() == null) {
+      order.setBackorderUntil(deadline);
+    }
+    return order.getBackorderUntil();
+  }
+
+  /** The stock arrived: the order no longer waits (it reserves again next). */
+  @Transactional
+  public void clearBackorder(String orderId) {
+    update(orderId, order -> order.setBackorder(null));
+  }
+
+  /** Running orders that wait for this SKU. */
+  @Transactional(readOnly = true)
+  public List<String> waitingFor(String sku) {
+    return repository.findOrderIdsWaitingFor(sku,
+        Arrays.stream(OrderStatus.values()).filter(OrderStatus::isFinal).toList());
+  }
+
   /** A product recall stopped this order (keeps the first SKU if two recalls hit it). */
   @Transactional
   public void recordRecall(String orderId, String sku) {
@@ -177,6 +216,9 @@ public class OrderService {
       OrderStatus newStatus = OrderStatus.fromNotificationTemplate(template);
       if (newStatus != null) {
         order.setStatus(newStatus);
+        if (newStatus.isFinal()) {
+          order.setBackorder(null); // cancelled while waiting, or gave up
+        }
         if (newStatus == OrderStatus.COMPLETED && order.getCompletedAt() == null) {
           order.setCompletedAt(java.time.Instant.now());
         }

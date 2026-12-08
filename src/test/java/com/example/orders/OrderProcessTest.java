@@ -118,7 +118,8 @@ class OrderProcessTest {
         .isCompleted()
         .hasCompletedElements("Task_NotifyOutOfStock", "End_OutOfStock")
         .hasNotActivatedElements("Task_ChargeCard")
-        .hasVariable("stockCheck", Map.of("inStock", false, "missingSkus", List.of("OOS-42")));
+        .hasNotActivatedElements("Task_PlaceBackorder") // unknown product: nothing to wait for
+        .hasVariable("stockCheck", Map.of("inStock", false, "missingSkus", List.of("OOS-42"), "canWait", false));
     Assertions.assertThat(orders.get("ORD-2").getStatus()).isEqualTo(OrderStatus.CANCELLED_NO_STOCK);
   }
 
@@ -316,6 +317,74 @@ class OrderProcessTest {
     assertThat(ProcessInstanceSelectors.byProcessId("restock-process"))
         .isCompleted()
         .hasCompletedElements("Boundary_NotReorderable", "End_NotReordered");
+  }
+
+  // ---------- Back-orders ----------
+
+  @Test
+  void backorderedOrderContinuesWhenTheRestockArrives() {
+    inventory.save("T-BO1", "Test product", 0, 0, 5);
+    ProcessInstanceEvent instance = startOrder("ORD-BO1", 50.0, "STANDARD", "VISA", "T-BO1");
+
+    assertThat(instance)
+        .hasActiveElements("Gateway_WaitForStock")
+        .hasCompletedElements("Task_PlaceBackorder", "Task_NotifyBackordered")
+        .hasNotActivatedElements("Event_ReleaseNoStock");
+    Assertions.assertThat(orders.get("ORD-BO1").getBackorderSkus()).containsExactly("T-BO1");
+    assertThat(ProcessInstanceSelectors.byProcessId("restock-process"))
+        .hasActiveElements("Timer_SupplierDelivery");
+
+    processTestContext.increaseTime(Duration.ofMinutes(1)); // supplier delivers 5
+
+    assertThat(ProcessInstanceSelectors.byProcessId("restock-process"))
+        .isCompleted()
+        .hasCompletedElements("Task_FindBackorders", "Task_WakeBackorders", "End_Restocked");
+    assertThat(instance)
+        .hasCompletedElements("Event_StockArrived", "Task_ResumeBackorder")
+        .hasActiveElements("CallActivity_ShipAndDeliver");
+    Assertions.assertThat(orders.get("ORD-BO1").isWaitingForStock()).isFalse();
+    Assertions.assertThat(inventory.product("T-BO1").stock()).isEqualTo(4);
+  }
+
+  @Test
+  void backorderIsCancelledWhenTheStockDoesNotComeInTime() {
+    inventory.save("T-BO2", "Test product", 0, 0, 5);
+    inventory.save("T-BO2-OK", "Test product", 10, 0, 0);
+    ProcessInstanceEvent instance = client.newCreateInstanceCommand()
+        .bpmnProcessId("order-process")
+        .latestVersion()
+        .variables(orderVariables("ORD-BO2", 50.0, "STANDARD", "VISA", null,
+            List.of(new OrderItem("T-BO2-OK", 1), new OrderItem("T-BO2", 50)))) // a delivery brings 5
+        .send()
+        .join();
+    assertThat(instance).hasActiveElements("Gateway_WaitForStock");
+    Assertions.assertThat(inventory.product("T-BO2-OK").stock()).isEqualTo(9); // held while waiting
+
+    processTestContext.increaseTime(Duration.ofDays(8)); // past the 7-day deadline
+
+    assertThat(instance)
+        .isCompleted()
+        .hasCompletedElements("Timer_BackorderDeadline", "Event_ReleaseNoStock", "Task_NotifyOutOfStock",
+            "End_OutOfStock");
+    Assertions.assertThat(orders.get("ORD-BO2").getStatus()).isEqualTo(OrderStatus.CANCELLED_NO_STOCK);
+    Assertions.assertThat(inventory.product("T-BO2-OK").stock()).isEqualTo(10);
+  }
+
+  @Test
+  void customerCanCancelWhileTheOrderWaitsForStock() {
+    inventory.save("T-BO3", "Test product", 0, 0, 5);
+    inventory.save("T-BO3-OK", "Test product", 10, 0, 0);
+    ProcessInstanceEvent instance = startOrder("ORD-BO3", 50.0, "STANDARD", "VISA", "T-BO3-OK", "T-BO3");
+    assertThat(instance).hasActiveElements("Gateway_WaitForStock");
+
+    cancel("ORD-BO3");
+
+    assertThat(instance)
+        .isCompleted()
+        .hasCompletedElements("End_CancelledByCustomer");
+    Assertions.assertThat(orders.get("ORD-BO3").getStatus()).isEqualTo(OrderStatus.CANCELLED);
+    Assertions.assertThat(orders.get("ORD-BO3").isWaitingForStock()).isFalse();
+    Assertions.assertThat(inventory.product("T-BO3-OK").stock()).isEqualTo(10);
   }
 
   // ---------- Promotions ----------

@@ -34,7 +34,9 @@ public class NotificationWorker {
       @VariablesAsType OrderVariables order,
       @CustomHeaders Map<String, String> headers,
       @Variable(name = "recalledSku", optional = true) String recalledSku,
-      @Variable(name = "recallReason", optional = true) String recallReason) {
+      @Variable(name = "recallReason", optional = true) String recallReason,
+      @Variable(name = "backorderUntil", optional = true) String backorderUntil,
+      @Variable(name = "backorderWaits", optional = true) Integer backorderWaits) {
 
     String template = headers.getOrDefault("template", "GENERIC");
     Object missing = order.stockCheck() == null ? null : order.stockCheck().get("missingSkus");
@@ -42,6 +44,9 @@ public class NotificationWorker {
     String text = switch (template) {
       case "OUT_OF_STOCK" -> "Sorry, these items of order %s are out of stock: %s."
           .formatted(order.orderId(), missing);
+      case "ORDER_BACKORDERED" -> ("Some items of order %s are out of stock: %s. We ordered them and"
+          + " will continue as soon as they arrive (if they are not here by %s, the order is cancelled).")
+          .formatted(order.orderId(), missing, backorderUntil);
       case "ORDER_REJECTED" -> "Order %s was not approved. %s".formatted(
           order.orderId(), order.approvalComment() == null ? "" : order.approvalComment());
       case "PAYMENT_FAILED" -> "Payment for order %s was declined.".formatted(order.orderId());
@@ -55,6 +60,12 @@ public class NotificationWorker {
               order.transactionId() == null ? "" : "; your payment will be refunded");
       default -> "Update on order %s.".formatted(order.orderId());
     };
+
+    if ("ORDER_BACKORDERED".equals(template) && backorderWaits != null && backorderWaits > 1) {
+      // Waits again (the delivery was not enough): the customer already knows, don't repeat it
+      LOG.info("[notify-customer] order {} waits again for {}: customer already told", order.orderId(), missing);
+      return Map.of("lastNotification", template);
+    }
 
     // In a real app: send an email/SMS here (with the job key as deduplication id)
     if ("ORDER_RECALLED".equals(template) && recalledSku != null) {

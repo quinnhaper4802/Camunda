@@ -9,7 +9,8 @@ import org.springframework.validation.annotation.Validated;
 /** Settings under "app." in application.yaml (overridable with environment variables). */
 @Validated
 @ConfigurationProperties(prefix = "app")
-public record AppProperties(Security security, Ai ai, Ui ui, Inventory inventory, Returns returns) {
+public record AppProperties(Security security, Ai ai, Ui ui, Inventory inventory, Returns returns,
+    Backorders backorders) {
 
   /** Credentials for this app's own REST API. */
   public record Security(@NotBlank String username, @NotBlank String password) {}
@@ -25,6 +26,12 @@ public record AppProperties(Security security, Ai ai, Ui ui, Inventory inventory
    * has to send the item back (the return-process deadline timer).
    */
   public record Returns(@NotNull Duration window, @NotNull Duration shippingDeadline) {}
+
+  /**
+   * Back-orders: how long an order waits for out-of-stock items to be restocked before it is
+   * cancelled (counted from the first time it had to wait).
+   */
+  public record Backorders(@NotNull Duration maxWait) {}
 
   /** Links shown in the web dashboard (they differ between Camunda 8 Run and Docker Compose). */
   public record Ui(@NotBlank String operateUrl, @NotBlank String tasklistUrl, @NotBlank String webhookUrl) {}

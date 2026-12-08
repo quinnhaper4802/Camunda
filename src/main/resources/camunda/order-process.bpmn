@@ -70,6 +70,13 @@
       </bpmn:extensionElements>
     </bpmn:serviceTask>
 
+    <!-- Back-orders come back here once the missing stock arrived, and try again -->
+    <bpmn:exclusiveGateway id="Gateway_JoinReserve">
+      <bpmn:incoming>Flow_Price_Reserve</bpmn:incoming>
+      <bpmn:incoming>Flow_Resume_JoinReserve</bpmn:incoming>
+      <bpmn:outgoing>Flow_JoinReserve_Reserve</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+
     <!-- ===== Multi-instance: reserve stock per item, in parallel ===== -->
     <bpmn:serviceTask id="Task_ReserveStock" name="Reserve stock (per item)">
       <bpmn:extensionElements>
@@ -79,7 +86,7 @@
           <zeebe:input source="=null" target="reservation" />
         </zeebe:ioMapping>
       </bpmn:extensionElements>
-      <bpmn:incoming>Flow_Price_Reserve</bpmn:incoming>
+      <bpmn:incoming>Flow_JoinReserve_Reserve</bpmn:incoming>
       <bpmn:outgoing>Flow_Reserve_Check</bpmn:outgoing>
       <bpmn:multiInstanceLoopCharacteristics>
         <bpmn:extensionElements>
@@ -102,7 +109,7 @@
     <!-- ===== Script task (FEEL, runs inside the engine) ===== -->
     <bpmn:scriptTask id="Task_CheckReservations" name="Check reservations">
       <bpmn:extensionElements>
-        <zeebe:script expression="={&#10;  inStock: every r in reservations satisfies r.reserved,&#10;  missingSkus: reservations[reserved = false].sku&#10;}" resultVariable="stockCheck" />
+        <zeebe:script expression="={&#10;  inStock: every r in reservations satisfies r.reserved,&#10;  missingSkus: reservations[reserved = false].sku,&#10;  canWait: every r in reservations[reserved = false] satisfies r.backorderable = true&#10;}" resultVariable="stockCheck" />
       </bpmn:extensionElements>
       <bpmn:incoming>Flow_Reserve_Check</bpmn:incoming>
       <bpmn:outgoing>Flow_Check_InStock</bpmn:outgoing>
@@ -114,8 +121,72 @@
       <bpmn:outgoing>Flow_InStock_No</bpmn:outgoing>
     </bpmn:exclusiveGateway>
 
-    <bpmn:intermediateThrowEvent id="Event_ReleaseNoStock" name="Undo (stock, promo code)">
+    <!-- ===== Back-order: wait for the restock, with a deadline ===== -->
+    <bpmn:exclusiveGateway id="Gateway_CanBackorder" name="Can wait for restock?" default="Flow_CanBackorder_No">
       <bpmn:incoming>Flow_InStock_No</bpmn:incoming>
+      <bpmn:outgoing>Flow_CanBackorder_Yes</bpmn:outgoing>
+      <bpmn:outgoing>Flow_CanBackorder_No</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+
+    <!-- Records which SKUs the order waits for and until when, and orders them from the supplier -->
+    <bpmn:serviceTask id="Task_PlaceBackorder" name="Place back-order (restock missing items)">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="place-backorder" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_CanBackorder_Yes</bpmn:incoming>
+      <bpmn:outgoing>Flow_PlaceBackorder_Notify</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:serviceTask id="Task_NotifyBackordered" name="Notify customer: back-ordered">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="notify-customer" retries="3" />
+        <zeebe:taskHeaders>
+          <zeebe:header key="template" value="ORDER_BACKORDERED" />
+        </zeebe:taskHeaders>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_PlaceBackorder_Notify</bpmn:incoming>
+      <bpmn:outgoing>Flow_NotifyBackordered_Wait</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <!-- Event-based gateway: whichever comes first, the stock or the deadline -->
+    <bpmn:eventBasedGateway id="Gateway_WaitForStock" name="Wait for stock or deadline">
+      <bpmn:incoming>Flow_NotifyBackordered_Wait</bpmn:incoming>
+      <bpmn:outgoing>Flow_Wait_StockArrived</bpmn:outgoing>
+      <bpmn:outgoing>Flow_Wait_Deadline</bpmn:outgoing>
+    </bpmn:eventBasedGateway>
+
+    <!-- Published by restock-process ("Tell waiting orders") with correlation key = orderId -->
+    <bpmn:intermediateCatchEvent id="Event_StockArrived" name="Stock arrived">
+      <bpmn:incoming>Flow_Wait_StockArrived</bpmn:incoming>
+      <bpmn:outgoing>Flow_StockArrived_Resume</bpmn:outgoing>
+      <bpmn:messageEventDefinition id="MessageEventDefinition_StockArrived" messageRef="Message_StockArrived" />
+    </bpmn:intermediateCatchEvent>
+
+    <bpmn:serviceTask id="Task_ResumeBackorder" name="Resume back-order">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="resume-backorder" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_StockArrived_Resume</bpmn:incoming>
+      <bpmn:outgoing>Flow_Resume_JoinReserve</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:intermediateCatchEvent id="Timer_BackorderDeadline" name="Waited too long">
+      <bpmn:incoming>Flow_Wait_Deadline</bpmn:incoming>
+      <bpmn:outgoing>Flow_Deadline_GiveUp</bpmn:outgoing>
+      <bpmn:timerEventDefinition id="TimerEventDefinition_BackorderDeadline">
+        <!-- set once by "Place back-order" (app.backorders.max-wait after the first wait) -->
+        <bpmn:timeDate xsi:type="bpmn:tFormalExpression">=backorderUntil</bpmn:timeDate>
+      </bpmn:timerEventDefinition>
+    </bpmn:intermediateCatchEvent>
+
+    <bpmn:exclusiveGateway id="Gateway_JoinGiveUp">
+      <bpmn:incoming>Flow_CanBackorder_No</bpmn:incoming>
+      <bpmn:incoming>Flow_Deadline_GiveUp</bpmn:incoming>
+      <bpmn:outgoing>Flow_JoinGiveUp_Release</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+
+    <bpmn:intermediateThrowEvent id="Event_ReleaseNoStock" name="Undo (stock, promo code)">
+      <bpmn:incoming>Flow_JoinGiveUp_Release</bpmn:incoming>
       <bpmn:outgoing>Flow_ReleaseNoStock_Notify</bpmn:outgoing>
       <bpmn:compensateEventDefinition id="CompensateEventDefinition_Event_ReleaseNoStock" />
     </bpmn:intermediateThrowEvent>
@@ -503,13 +574,26 @@
     <bpmn:sequenceFlow id="Flow_Start_Register" sourceRef="StartEvent_OrderReceived" targetRef="Task_RegisterOrder" />
     <bpmn:sequenceFlow id="Flow_Register_Promotions" sourceRef="Task_RegisterOrder" targetRef="Task_FindPromotions" />
     <bpmn:sequenceFlow id="Flow_Promotions_Price" sourceRef="Task_FindPromotions" targetRef="Task_PriceOrder" />
-    <bpmn:sequenceFlow id="Flow_Price_Reserve" sourceRef="Task_PriceOrder" targetRef="Task_ReserveStock" />
+    <bpmn:sequenceFlow id="Flow_Price_Reserve" sourceRef="Task_PriceOrder" targetRef="Gateway_JoinReserve" />
+    <bpmn:sequenceFlow id="Flow_JoinReserve_Reserve" sourceRef="Gateway_JoinReserve" targetRef="Task_ReserveStock" />
     <bpmn:sequenceFlow id="Flow_Reserve_Check" sourceRef="Task_ReserveStock" targetRef="Task_CheckReservations" />
     <bpmn:sequenceFlow id="Flow_Check_InStock" sourceRef="Task_CheckReservations" targetRef="Gateway_InStock" />
     <bpmn:sequenceFlow id="Flow_InStock_Yes" name="yes" sourceRef="Gateway_InStock" targetRef="Task_DecideApproval">
       <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=stockCheck.inStock = true</bpmn:conditionExpression>
     </bpmn:sequenceFlow>
-    <bpmn:sequenceFlow id="Flow_InStock_No" name="no" sourceRef="Gateway_InStock" targetRef="Event_ReleaseNoStock" />
+    <bpmn:sequenceFlow id="Flow_InStock_No" name="no" sourceRef="Gateway_InStock" targetRef="Gateway_CanBackorder" />
+    <bpmn:sequenceFlow id="Flow_CanBackorder_Yes" name="yes" sourceRef="Gateway_CanBackorder" targetRef="Task_PlaceBackorder">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=stockCheck.canWait = true</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_CanBackorder_No" name="no" sourceRef="Gateway_CanBackorder" targetRef="Gateway_JoinGiveUp" />
+    <bpmn:sequenceFlow id="Flow_PlaceBackorder_Notify" sourceRef="Task_PlaceBackorder" targetRef="Task_NotifyBackordered" />
+    <bpmn:sequenceFlow id="Flow_NotifyBackordered_Wait" sourceRef="Task_NotifyBackordered" targetRef="Gateway_WaitForStock" />
+    <bpmn:sequenceFlow id="Flow_Wait_StockArrived" sourceRef="Gateway_WaitForStock" targetRef="Event_StockArrived" />
+    <bpmn:sequenceFlow id="Flow_StockArrived_Resume" sourceRef="Event_StockArrived" targetRef="Task_ResumeBackorder" />
+    <bpmn:sequenceFlow id="Flow_Resume_JoinReserve" sourceRef="Task_ResumeBackorder" targetRef="Gateway_JoinReserve" />
+    <bpmn:sequenceFlow id="Flow_Wait_Deadline" sourceRef="Gateway_WaitForStock" targetRef="Timer_BackorderDeadline" />
+    <bpmn:sequenceFlow id="Flow_Deadline_GiveUp" sourceRef="Timer_BackorderDeadline" targetRef="Gateway_JoinGiveUp" />
+    <bpmn:sequenceFlow id="Flow_JoinGiveUp_Release" sourceRef="Gateway_JoinGiveUp" targetRef="Event_ReleaseNoStock" />
     <bpmn:sequenceFlow id="Flow_ReleaseNoStock_Notify" sourceRef="Event_ReleaseNoStock" targetRef="Task_NotifyOutOfStock" />
     <bpmn:sequenceFlow id="Flow_NotifyOutOfStock_End" sourceRef="Task_NotifyOutOfStock" targetRef="End_OutOfStock" />
     <bpmn:sequenceFlow id="Flow_Decide_NeedsApproval" sourceRef="Task_DecideApproval" targetRef="Gateway_NeedsApproval" />
@@ -560,6 +644,12 @@
     </bpmn:extensionElements>
   </bpmn:message>
 
+  <bpmn:message id="Message_StockArrived" name="StockArrived">
+    <bpmn:extensionElements>
+      <zeebe:subscription correlationKey="=orderId" />
+    </bpmn:extensionElements>
+  </bpmn:message>
+
   <bpmn:signal id="Signal_ProductRecalled" name="ProductRecalled" />
 
   <bpmn:error id="Error_OrderRecalled" name="Order recalled" errorCode="ORDER_RECALLED" />
@@ -579,97 +669,91 @@
         <dc:Bounds x="230" y="220" width="100" height="80" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Task_ReserveStock_di" bpmnElement="Task_ReserveStock">
-        <dc:Bounds x="680" y="220" width="100" height="80" />
+        <dc:Bounds x="780" y="220" width="100" height="80" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Task_CheckReservations_di" bpmnElement="Task_CheckReservations">
-        <dc:Bounds x="830" y="220" width="100" height="80" />
+        <dc:Bounds x="930" y="220" width="100" height="80" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Gateway_InStock_di" bpmnElement="Gateway_InStock" isMarkerVisible="true">
-        <dc:Bounds x="985" y="235" width="50" height="50" />
-      </bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="Task_NotifyOutOfStock_di" bpmnElement="Task_NotifyOutOfStock">
-        <dc:Bounds x="960" y="390" width="100" height="80" />
-      </bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="End_OutOfStock_di" bpmnElement="End_OutOfStock">
-        <dc:Bounds x="1112" y="412" width="36" height="36" />
+        <dc:Bounds x="1085" y="235" width="50" height="50" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Task_DecideApproval_di" bpmnElement="Task_DecideApproval">
-        <dc:Bounds x="1090" y="220" width="100" height="80" />
+        <dc:Bounds x="1190" y="220" width="100" height="80" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Gateway_NeedsApproval_di" bpmnElement="Gateway_NeedsApproval" isMarkerVisible="true">
-        <dc:Bounds x="1245" y="235" width="50" height="50" />
+        <dc:Bounds x="1345" y="235" width="50" height="50" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Task_AiRiskReview_di" bpmnElement="Task_AiRiskReview">
-        <dc:Bounds x="1220" y="390" width="100" height="80" />
+        <dc:Bounds x="1320" y="390" width="100" height="80" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Task_MarkAiUnavailable_di" bpmnElement="Task_MarkAiUnavailable">
-        <dc:Bounds x="1220" y="530" width="100" height="80" />
+        <dc:Bounds x="1320" y="530" width="100" height="80" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Gateway_JoinAi_di" bpmnElement="Gateway_JoinAi" isMarkerVisible="true">
-        <dc:Bounds x="1375" y="405" width="50" height="50" />
+        <dc:Bounds x="1475" y="405" width="50" height="50" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="UserTask_ApproveOrder_di" bpmnElement="UserTask_ApproveOrder">
-        <dc:Bounds x="1470" y="390" width="100" height="80" />
+        <dc:Bounds x="1570" y="390" width="100" height="80" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Gateway_Approved_di" bpmnElement="Gateway_Approved" isMarkerVisible="true">
-        <dc:Bounds x="1625" y="405" width="50" height="50" />
+        <dc:Bounds x="1725" y="405" width="50" height="50" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Task_NotifyRejected_di" bpmnElement="Task_NotifyRejected">
-        <dc:Bounds x="1600" y="530" width="100" height="80" />
+        <dc:Bounds x="1700" y="530" width="100" height="80" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="End_Rejected_di" bpmnElement="End_Rejected">
-        <dc:Bounds x="1752" y="552" width="36" height="36" />
+        <dc:Bounds x="1852" y="552" width="36" height="36" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Gateway_JoinApproval_di" bpmnElement="Gateway_JoinApproval" isMarkerVisible="true">
-        <dc:Bounds x="1725" y="235" width="50" height="50" />
+        <dc:Bounds x="1825" y="235" width="50" height="50" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Task_RedeemGiftCard_di" bpmnElement="Task_RedeemGiftCard">
-        <dc:Bounds x="1820" y="220" width="100" height="80" />
+        <dc:Bounds x="1920" y="220" width="100" height="80" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Boundary_RestoreGiftCardOnCompensation_di" bpmnElement="Boundary_RestoreGiftCardOnCompensation">
-        <dc:Bounds x="1852" y="282" width="36" height="36" />
+        <dc:Bounds x="1952" y="282" width="36" height="36" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Task_RestoreGiftCard_di" bpmnElement="Task_RestoreGiftCard">
-        <dc:Bounds x="1820" y="390" width="100" height="80" />
+        <dc:Bounds x="1920" y="390" width="100" height="80" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Gateway_CardNeeded_di" bpmnElement="Gateway_CardNeeded" isMarkerVisible="true">
-        <dc:Bounds x="1965" y="235" width="50" height="50" />
+        <dc:Bounds x="2065" y="235" width="50" height="50" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Gateway_JoinPaid_di" bpmnElement="Gateway_JoinPaid" isMarkerVisible="true">
-        <dc:Bounds x="2205" y="235" width="50" height="50" />
+        <dc:Bounds x="2305" y="235" width="50" height="50" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Task_ChargeCard_di" bpmnElement="Task_ChargeCard">
-        <dc:Bounds x="2060" y="220" width="100" height="80" />
+        <dc:Bounds x="2160" y="220" width="100" height="80" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Task_NotifyPaymentFailed_di" bpmnElement="Task_NotifyPaymentFailed">
-        <dc:Bounds x="2060" y="20" width="100" height="80" />
+        <dc:Bounds x="2160" y="20" width="100" height="80" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="End_PaymentFailed_di" bpmnElement="End_PaymentFailed">
-        <dc:Bounds x="2212" y="42" width="36" height="36" />
+        <dc:Bounds x="2312" y="42" width="36" height="36" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Task_RefundPayment_di" bpmnElement="Task_RefundPayment">
-        <dc:Bounds x="2060" y="390" width="100" height="80" />
+        <dc:Bounds x="2160" y="390" width="100" height="80" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Task_GetUsdAmount_di" bpmnElement="Task_GetUsdAmount">
-        <dc:Bounds x="2380" y="220" width="100" height="80" />
+        <dc:Bounds x="2480" y="220" width="100" height="80" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Gateway_JoinRate_di" bpmnElement="Gateway_JoinRate" isMarkerVisible="true">
-        <dc:Bounds x="2525" y="235" width="50" height="50" />
+        <dc:Bounds x="2625" y="235" width="50" height="50" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="CallActivity_ShipAndDeliver_di" bpmnElement="CallActivity_ShipAndDeliver">
-        <dc:Bounds x="2620" y="220" width="100" height="80" />
+        <dc:Bounds x="2720" y="220" width="100" height="80" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Task_NotifyDelayed_di" bpmnElement="Task_NotifyDelayed">
-        <dc:Bounds x="2620" y="390" width="100" height="80" />
+        <dc:Bounds x="2720" y="390" width="100" height="80" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="End_DelayCommunicated_di" bpmnElement="End_DelayCommunicated">
-        <dc:Bounds x="2772" y="412" width="36" height="36" />
+        <dc:Bounds x="2872" y="412" width="36" height="36" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Task_NotifyCompleted_di" bpmnElement="Task_NotifyCompleted">
-        <dc:Bounds x="2780" y="220" width="100" height="80" />
+        <dc:Bounds x="2880" y="220" width="100" height="80" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="End_Completed_di" bpmnElement="End_Completed">
-        <dc:Bounds x="2942" y="242" width="36" height="36" />
+        <dc:Bounds x="3042" y="242" width="36" height="36" />
       </bpmndi:BPMNShape>
 
       <bpmndi:BPMNShape id="EventSubProcess_ProductRecalled_di" bpmnElement="EventSubProcess_ProductRecalled" isExpanded="true">
@@ -751,50 +835,44 @@
       </bpmndi:BPMNShape>
 
       <bpmndi:BPMNShape id="Boundary_AiUnavailable_di" bpmnElement="Boundary_AiUnavailable">
-        <dc:Bounds x="1252" y="452" width="36" height="36" />
+        <dc:Bounds x="1352" y="452" width="36" height="36" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Boundary_CardDeclined_di" bpmnElement="Boundary_CardDeclined">
-        <dc:Bounds x="2092" y="202" width="36" height="36" />
+        <dc:Bounds x="2192" y="202" width="36" height="36" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Boundary_RefundOnCompensation_di" bpmnElement="Boundary_RefundOnCompensation">
-        <dc:Bounds x="2092" y="282" width="36" height="36" />
+        <dc:Bounds x="2192" y="282" width="36" height="36" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Boundary_RateUnavailable_di" bpmnElement="Boundary_RateUnavailable">
-        <dc:Bounds x="2412" y="282" width="36" height="36" />
+        <dc:Bounds x="2512" y="282" width="36" height="36" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Boundary_DeliveryLate_di" bpmnElement="Boundary_DeliveryLate">
-        <dc:Bounds x="2652" y="282" width="36" height="36" />
+        <dc:Bounds x="2752" y="282" width="36" height="36" />
       </bpmndi:BPMNShape>
 
       <bpmndi:BPMNShape id="Boundary_ReleaseOnCompensation_di" bpmnElement="Boundary_ReleaseOnCompensation">
-        <dc:Bounds x="712" y="282" width="36" height="36" />
+        <dc:Bounds x="812" y="282" width="36" height="36" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Task_ReleaseStock_di" bpmnElement="Task_ReleaseStock">
-        <dc:Bounds x="680" y="390" width="100" height="80" />
-      </bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="Event_ReleaseNoStock_di" bpmnElement="Event_ReleaseNoStock">
-        <dc:Bounds x="992" y="320" width="36" height="36" />
+        <dc:Bounds x="780" y="390" width="100" height="80" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Event_ReleaseRejected_di" bpmnElement="Event_ReleaseRejected">
-        <dc:Bounds x="1632" y="474" width="36" height="36" />
+        <dc:Bounds x="1732" y="474" width="36" height="36" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Event_ReleasePaymentFailed_di" bpmnElement="Event_ReleasePaymentFailed">
-        <dc:Bounds x="2092" y="133" width="36" height="36" />
+        <dc:Bounds x="2192" y="133" width="36" height="36" />
       </bpmndi:BPMNShape>
-      <bpmndi:BPMNEdge id="Flow_ReleaseNoStock_Notify_di" bpmnElement="Flow_ReleaseNoStock_Notify">
-        <di:waypoint x="1010" y="356" /><di:waypoint x="1010" y="390" />
-      </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_ReleaseRejected_Notify_di" bpmnElement="Flow_ReleaseRejected_Notify">
-        <di:waypoint x="1650" y="510" /><di:waypoint x="1650" y="530" />
+        <di:waypoint x="1750" y="510" /><di:waypoint x="1750" y="530" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_ReleasePaymentFailed_Notify_di" bpmnElement="Flow_ReleasePaymentFailed_Notify">
-        <di:waypoint x="2110" y="133" /><di:waypoint x="2110" y="100" />
+        <di:waypoint x="2210" y="133" /><di:waypoint x="2210" y="100" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Association_Release_di" bpmnElement="Association_Release">
-        <di:waypoint x="730" y="318" /><di:waypoint x="730" y="390" />
+        <di:waypoint x="830" y="318" /><di:waypoint x="830" y="390" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Association_Refund_di" bpmnElement="Association_Refund">
-        <di:waypoint x="2110" y="318" /><di:waypoint x="2110" y="390" />
+        <di:waypoint x="2210" y="318" /><di:waypoint x="2210" y="390" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_Start_Register_di" bpmnElement="Flow_Start_Register">
         <di:waypoint x="188" y="260" /><di:waypoint x="230" y="260" />
@@ -819,108 +897,98 @@
         <di:waypoint x="480" y="260" />
         <di:waypoint x="530" y="260" />
       </bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="Flow_Price_Reserve_di" bpmnElement="Flow_Price_Reserve">
-        <di:waypoint x="630" y="260" />
-        <di:waypoint x="680" y="260" />
-      </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_Register_Promotions_di" bpmnElement="Flow_Register_Promotions">
         <di:waypoint x="330" y="260" /><di:waypoint x="380" y="260" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_Reserve_Check_di" bpmnElement="Flow_Reserve_Check">
-        <di:waypoint x="780" y="260" /><di:waypoint x="830" y="260" />
+        <di:waypoint x="880" y="260" /><di:waypoint x="930" y="260" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_Check_InStock_di" bpmnElement="Flow_Check_InStock">
-        <di:waypoint x="930" y="260" /><di:waypoint x="985" y="260" />
+        <di:waypoint x="1030" y="260" /><di:waypoint x="1085" y="260" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_InStock_Yes_di" bpmnElement="Flow_InStock_Yes">
-        <di:waypoint x="1035" y="260" /><di:waypoint x="1090" y="260" />
-      </bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="Flow_InStock_No_di" bpmnElement="Flow_InStock_No">
-        <di:waypoint x="1010" y="285" /><di:waypoint x="1010" y="320" />
-      </bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="Flow_NotifyOutOfStock_End_di" bpmnElement="Flow_NotifyOutOfStock_End">
-        <di:waypoint x="1060" y="430" /><di:waypoint x="1112" y="430" />
+        <di:waypoint x="1135" y="260" /><di:waypoint x="1190" y="260" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_Decide_NeedsApproval_di" bpmnElement="Flow_Decide_NeedsApproval">
-        <di:waypoint x="1190" y="260" /><di:waypoint x="1245" y="260" />
+        <di:waypoint x="1290" y="260" /><di:waypoint x="1345" y="260" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_NeedsApproval_Yes_di" bpmnElement="Flow_NeedsApproval_Yes">
-        <di:waypoint x="1270" y="285" /><di:waypoint x="1270" y="390" />
+        <di:waypoint x="1370" y="285" /><di:waypoint x="1370" y="390" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_NeedsApproval_No_di" bpmnElement="Flow_NeedsApproval_No">
-        <di:waypoint x="1295" y="260" /><di:waypoint x="1725" y="260" />
+        <di:waypoint x="1395" y="260" /><di:waypoint x="1825" y="260" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_Ai_JoinAi_di" bpmnElement="Flow_Ai_JoinAi">
-        <di:waypoint x="1320" y="430" /><di:waypoint x="1375" y="430" />
+        <di:waypoint x="1420" y="430" /><di:waypoint x="1475" y="430" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_AiUnavailable_di" bpmnElement="Flow_AiUnavailable">
-        <di:waypoint x="1270" y="488" /><di:waypoint x="1270" y="530" />
+        <di:waypoint x="1370" y="488" /><di:waypoint x="1370" y="530" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_MarkAi_JoinAi_di" bpmnElement="Flow_MarkAi_JoinAi">
-        <di:waypoint x="1320" y="570" /><di:waypoint x="1400" y="570" /><di:waypoint x="1400" y="455" />
+        <di:waypoint x="1420" y="570" /><di:waypoint x="1500" y="570" /><di:waypoint x="1500" y="455" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_JoinAi_Approve_di" bpmnElement="Flow_JoinAi_Approve">
-        <di:waypoint x="1425" y="430" /><di:waypoint x="1470" y="430" />
+        <di:waypoint x="1525" y="430" /><di:waypoint x="1570" y="430" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_Approve_Approved_di" bpmnElement="Flow_Approve_Approved">
-        <di:waypoint x="1570" y="430" /><di:waypoint x="1625" y="430" />
+        <di:waypoint x="1670" y="430" /><di:waypoint x="1725" y="430" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_Approved_Yes_di" bpmnElement="Flow_Approved_Yes">
-        <di:waypoint x="1675" y="430" /><di:waypoint x="1750" y="430" /><di:waypoint x="1750" y="285" />
+        <di:waypoint x="1775" y="430" /><di:waypoint x="1850" y="430" /><di:waypoint x="1850" y="285" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_Approved_No_di" bpmnElement="Flow_Approved_No">
-        <di:waypoint x="1650" y="455" /><di:waypoint x="1650" y="474" />
+        <di:waypoint x="1750" y="455" /><di:waypoint x="1750" y="474" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_NotifyRejected_End_di" bpmnElement="Flow_NotifyRejected_End">
-        <di:waypoint x="1700" y="570" /><di:waypoint x="1752" y="570" />
+        <di:waypoint x="1800" y="570" /><di:waypoint x="1852" y="570" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_JoinApproval_Charge_di" bpmnElement="Flow_JoinApproval_Charge">
-        <di:waypoint x="1775" y="260" /><di:waypoint x="1820" y="260" />
+        <di:waypoint x="1875" y="260" /><di:waypoint x="1920" y="260" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_CardDeclined_di" bpmnElement="Flow_CardDeclined">
-        <di:waypoint x="2110" y="202" /><di:waypoint x="2110" y="169" />
+        <di:waypoint x="2210" y="202" /><di:waypoint x="2210" y="169" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_NotifyPaymentFailed_End_di" bpmnElement="Flow_NotifyPaymentFailed_End">
-        <di:waypoint x="2160" y="60" /><di:waypoint x="2212" y="60" />
+        <di:waypoint x="2260" y="60" /><di:waypoint x="2312" y="60" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_Charge_Rate_di" bpmnElement="Flow_Charge_Rate">
-        <di:waypoint x="2160" y="260" /><di:waypoint x="2205" y="260" />
+        <di:waypoint x="2260" y="260" /><di:waypoint x="2305" y="260" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_JoinPaid_Rate_di" bpmnElement="Flow_JoinPaid_Rate">
-        <di:waypoint x="2255" y="260" /><di:waypoint x="2380" y="260" />
+        <di:waypoint x="2355" y="260" /><di:waypoint x="2480" y="260" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_GiftCard_CardNeeded_di" bpmnElement="Flow_GiftCard_CardNeeded">
-        <di:waypoint x="1920" y="260" /><di:waypoint x="1965" y="260" />
+        <di:waypoint x="2020" y="260" /><di:waypoint x="2065" y="260" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_CardNeeded_Yes_di" bpmnElement="Flow_CardNeeded_Yes">
-        <di:waypoint x="2015" y="260" /><di:waypoint x="2060" y="260" />
+        <di:waypoint x="2115" y="260" /><di:waypoint x="2160" y="260" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_CardNeeded_No_di" bpmnElement="Flow_CardNeeded_No">
-        <di:waypoint x="1990" y="285" /><di:waypoint x="1990" y="350" /><di:waypoint x="2230" y="350" /><di:waypoint x="2230" y="285" />
+        <di:waypoint x="2090" y="285" /><di:waypoint x="2090" y="350" /><di:waypoint x="2330" y="350" /><di:waypoint x="2330" y="285" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Association_RestoreGiftCard_di" bpmnElement="Association_RestoreGiftCard">
-        <di:waypoint x="1870" y="318" /><di:waypoint x="1870" y="390" />
+        <di:waypoint x="1970" y="318" /><di:waypoint x="1970" y="390" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_Rate_JoinRate_di" bpmnElement="Flow_Rate_JoinRate">
-        <di:waypoint x="2480" y="260" /><di:waypoint x="2525" y="260" />
+        <di:waypoint x="2580" y="260" /><di:waypoint x="2625" y="260" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_RateUnavailable_di" bpmnElement="Flow_RateUnavailable">
-        <di:waypoint x="2430" y="318" /><di:waypoint x="2430" y="360" /><di:waypoint x="2550" y="360" /><di:waypoint x="2550" y="285" />
+        <di:waypoint x="2530" y="318" /><di:waypoint x="2530" y="360" /><di:waypoint x="2650" y="360" /><di:waypoint x="2650" y="285" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_JoinRate_Ship_di" bpmnElement="Flow_JoinRate_Ship">
-        <di:waypoint x="2575" y="260" /><di:waypoint x="2620" y="260" />
+        <di:waypoint x="2675" y="260" /><di:waypoint x="2720" y="260" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_DeliveryLate_di" bpmnElement="Flow_DeliveryLate">
-        <di:waypoint x="2670" y="318" /><di:waypoint x="2670" y="390" />
+        <di:waypoint x="2770" y="318" /><di:waypoint x="2770" y="390" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_NotifyDelayed_End_di" bpmnElement="Flow_NotifyDelayed_End">
-        <di:waypoint x="2720" y="430" /><di:waypoint x="2772" y="430" />
+        <di:waypoint x="2820" y="430" /><di:waypoint x="2872" y="430" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_Ship_NotifyCompleted_di" bpmnElement="Flow_Ship_NotifyCompleted">
-        <di:waypoint x="2720" y="260" /><di:waypoint x="2780" y="260" />
+        <di:waypoint x="2820" y="260" /><di:waypoint x="2880" y="260" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_NotifyCompleted_End_di" bpmnElement="Flow_NotifyCompleted_End">
-        <di:waypoint x="2880" y="260" /><di:waypoint x="2942" y="260" />
+        <di:waypoint x="2980" y="260" /><di:waypoint x="3042" y="260" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_Cancel_Undo_di" bpmnElement="Flow_Cancel_Undo">
         <di:waypoint x="1546" y="780" /><di:waypoint x="1602" y="780" />
@@ -930,6 +998,97 @@
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_NotifyCancelled_End_di" bpmnElement="Flow_NotifyCancelled_End">
         <di:waypoint x="1800" y="780" /><di:waypoint x="1872" y="780" />
+      </bpmndi:BPMNEdge>
+      <!-- back-order loop (top row) -->
+      <bpmndi:BPMNShape id="Gateway_JoinReserve_di" bpmnElement="Gateway_JoinReserve" isMarkerVisible="true">
+        <dc:Bounds x="675" y="235" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Gateway_CanBackorder_di" bpmnElement="Gateway_CanBackorder" isMarkerVisible="true">
+        <dc:Bounds x="1085" y="105" width="50" height="50" />
+        <bpmndi:BPMNLabel><dc:Bounds x="1071" y="75" width="78" height="27" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_PlaceBackorder_di" bpmnElement="Task_PlaceBackorder">
+        <dc:Bounds x="960" y="90" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_NotifyBackordered_di" bpmnElement="Task_NotifyBackordered">
+        <dc:Bounds x="820" y="90" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Gateway_WaitForStock_di" bpmnElement="Gateway_WaitForStock">
+        <dc:Bounds x="745" y="105" width="50" height="50" />
+        <bpmndi:BPMNLabel><dc:Bounds x="730" y="160" width="80" height="27" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Event_StockArrived_di" bpmnElement="Event_StockArrived">
+        <dc:Bounds x="672" y="112" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="655" y="155" width="70" height="27" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_ResumeBackorder_di" bpmnElement="Task_ResumeBackorder">
+        <dc:Bounds x="530" y="90" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Timer_BackorderDeadline_di" bpmnElement="Timer_BackorderDeadline">
+        <dc:Bounds x="752" y="22" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="795" y="5" width="90" height="14" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Gateway_JoinGiveUp_di" bpmnElement="Gateway_JoinGiveUp" isMarkerVisible="true">
+        <dc:Bounds x="1160" y="105" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Event_ReleaseNoStock_di" bpmnElement="Event_ReleaseNoStock">
+        <dc:Bounds x="1252" y="112" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="1230" y="155" width="80" height="27" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_NotifyOutOfStock_di" bpmnElement="Task_NotifyOutOfStock">
+        <dc:Bounds x="1320" y="90" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="End_OutOfStock_di" bpmnElement="End_OutOfStock">
+        <dc:Bounds x="1472" y="112" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="1448" y="155" width="84" height="27" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Flow_Price_Reserve_di" bpmnElement="Flow_Price_Reserve">
+        <di:waypoint x="630" y="260" /><di:waypoint x="675" y="260" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_JoinReserve_Reserve_di" bpmnElement="Flow_JoinReserve_Reserve">
+        <di:waypoint x="725" y="260" /><di:waypoint x="780" y="260" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_InStock_No_di" bpmnElement="Flow_InStock_No">
+        <di:waypoint x="1110" y="235" /><di:waypoint x="1110" y="155" />
+        <bpmndi:BPMNLabel><dc:Bounds x="1115" y="200" width="15" height="14" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_CanBackorder_Yes_di" bpmnElement="Flow_CanBackorder_Yes">
+        <di:waypoint x="1085" y="130" /><di:waypoint x="1060" y="130" />
+        <bpmndi:BPMNLabel><dc:Bounds x="1060" y="112" width="19" height="14" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_CanBackorder_No_di" bpmnElement="Flow_CanBackorder_No">
+        <di:waypoint x="1135" y="130" /><di:waypoint x="1160" y="130" />
+        <bpmndi:BPMNLabel><dc:Bounds x="1138" y="112" width="15" height="14" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_PlaceBackorder_Notify_di" bpmnElement="Flow_PlaceBackorder_Notify">
+        <di:waypoint x="960" y="130" /><di:waypoint x="920" y="130" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_NotifyBackordered_Wait_di" bpmnElement="Flow_NotifyBackordered_Wait">
+        <di:waypoint x="820" y="130" /><di:waypoint x="795" y="130" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Wait_StockArrived_di" bpmnElement="Flow_Wait_StockArrived">
+        <di:waypoint x="745" y="130" /><di:waypoint x="708" y="130" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_StockArrived_Resume_di" bpmnElement="Flow_StockArrived_Resume">
+        <di:waypoint x="672" y="130" /><di:waypoint x="630" y="130" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Resume_JoinReserve_di" bpmnElement="Flow_Resume_JoinReserve">
+        <di:waypoint x="580" y="170" /><di:waypoint x="580" y="195" /><di:waypoint x="700" y="195" /><di:waypoint x="700" y="235" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Wait_Deadline_di" bpmnElement="Flow_Wait_Deadline">
+        <di:waypoint x="770" y="105" /><di:waypoint x="770" y="58" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Deadline_GiveUp_di" bpmnElement="Flow_Deadline_GiveUp">
+        <di:waypoint x="788" y="40" /><di:waypoint x="1185" y="40" /><di:waypoint x="1185" y="105" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_JoinGiveUp_Release_di" bpmnElement="Flow_JoinGiveUp_Release">
+        <di:waypoint x="1210" y="130" /><di:waypoint x="1252" y="130" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_ReleaseNoStock_Notify_di" bpmnElement="Flow_ReleaseNoStock_Notify">
+        <di:waypoint x="1288" y="130" /><di:waypoint x="1320" y="130" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_NotifyOutOfStock_End_di" bpmnElement="Flow_NotifyOutOfStock_End">
+        <di:waypoint x="1420" y="130" /><di:waypoint x="1472" y="130" />
       </bpmndi:BPMNEdge>
     </bpmndi:BPMNPlane>
   </bpmndi:BPMNDiagram>

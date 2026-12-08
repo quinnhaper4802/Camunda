@@ -1,12 +1,16 @@
 # Camunda 8 order demo (Spring Boot)
 
-A complete, runnable Camunda 8.8 sample: an order fulfillment process with job workers, DMN, a user task with a form, connectors (REST, inbound webhook, AI agent), multi-instance, a call activity, an event subprocess, compensation, escalation, an order database, real inventory with automatic restocking, customer returns with a warehouse inspection, promotions and promo codes, gift cards that pay part of an order (a saga with compensation), product recalls with a signal broadcast, subscriptions that place an order every N days (a long-running timer loop), a secured REST API, a web dashboard, Docker Compose and automated tests.
+A complete, runnable Camunda 8.8 sample: an order fulfillment process with job workers, DMN, a user task with a form, connectors (REST, inbound webhook, AI agent), multi-instance, a call activity, an event subprocess, compensation, escalation, an order database, real inventory with automatic restocking, back-orders that wait for the restock (process-to-process messages, a deadline), customer returns with a warehouse inspection, promotions and promo codes, gift cards that pay part of an order (a saga with compensation), product recalls with a signal broadcast, subscriptions that place an order every N days (a long-running timer loop), a secured REST API, a web dashboard, Docker Compose and automated tests.
 
 ```
 (Order received: API or webhook) → [Register order] → [Find automatic promotions] (DMN, COLLECT)
   → [Price order] (discounts + promo code) → [Reserve stock] ×N (multi-instance, one per item)
        └ compensation: [Release promo code]    └ compensation: [Release reserved stock]
-  → [Check reservations] → <In stock?> ─no→ (undo: stock, promo code) → [Notify: out of stock] → (Cancelled: no stock)
+  → [Check reservations] → <In stock?> ─no→ <Can wait for restock?> ─no→ (undo: stock, promo code) → [Notify: out of stock] → (Cancelled: no stock)
+                               │                     │yes
+                               │        [Place back-order] (restock what is missing) → [Notify: back-ordered] → <event-based gateway>
+                               │            ├─(message "StockArrived", key = orderId)→ [Resume back-order] → back to [Reserve stock]
+                               │            └─(deadline timer, =backorderUntil)→ give up: undo → [Notify: out of stock] → (Cancelled: no stock)
                                │yes
                      [Decide if approval is needed]  ← DMN
                                │
@@ -42,6 +46,7 @@ shipping-process: [Ship order] (uses up the reserved stock; retries, incident on
                      └─(10 min timer, non-interrupting)→ (throw DELIVERY_LATE escalation)
 
 restock-process:  (message "LowStock", key = SKU) → [Create purchase order] → (supplier delivery timer) → [Add delivered stock]
+                     → [Find orders waiting for it] → [Tell waiting orders: stock arrived] ×N (send task, publishes "StockArrived")
                      └─(NOT_REORDERABLE error)→ (Not reordered: discontinued)
 
 return-process:   (return requested) → [Create return label] → [Notify: label] → <event-based gateway>
@@ -93,6 +98,8 @@ subscription-process (one long-running instance per subscription, a loop):
 | Evaluate a DMN decision from your own app (price preview) | `process/PromotionDecision.java` |
 | DMN decision table | `src/main/resources/camunda/order-approval.dmn` |
 | User task form (shows the AI review) | `src/main/resources/camunda/approve-order.form` |
+| Back-orders: an event-based gateway that waits for a message or a deadline (`timeDate` from data), a loop back to an earlier step | `Gateway_CanBackorder`, `Gateway_WaitForStock`, `Event_StockArrived`, `Timer_BackorderDeadline` in `order-process.bpmn`; `workers/BackorderWorker.java` |
+| Process-to-process messaging: restock-process wakes every waiting order (multi-instance send task, correlation key `orderId`, TTL) | `Task_FindBackorders`, `Task_WakeBackorders` in `restock-process.bpmn`; `workers/BackorderWorker.java` |
 | Multi-instance task + script task (FEEL) | `Task_ReserveStock`, `Task_CheckReservations` in the BPMN; `workers/InventoryWorker.java` |
 | Inventory database with row locking (no overselling) and idempotent reservations | `inventory/InventoryService.java`, `inventory/ProductRepository.java` |
 | Compensation on a multi-instance task (release stock) + compensation throw events on failure paths | `Task_ReleaseStock`, `Event_Release*` in the BPMN |
@@ -159,7 +166,7 @@ subscription-process (one long-running instance per subscription, a loop):
 Open **http://localhost:8081/** and log in when the browser asks (`api` / `api-secret`, or your `APP_API_PASSWORD`). The page refreshes every 3 seconds and lets you:
 
 - see the latest 200 orders with status, amount in EUR and USD and source (API or webhook), and summary counts and revenue over all orders
-- filter by in progress, completed or not completed, and search
+- filter by in progress, completed, not completed or waiting for restock, and search
 - place a new order from a form, with one-click scenarios (happy path, out of stock, needs approval, VIP, card declined, shipping outage)
 - open an order to see where it is in the process (including the shipping child process), its incidents, and the AI risk review
 - **approve or reject** orders waiting for approval, with a comment (the same as Tasklist, without leaving the page)
@@ -177,13 +184,27 @@ The dashboard uses the same REST API as everyone else. Because the browser remem
 
 Stock lives in the app's database (`products` and `stock_reservations` tables). On first start the app creates demo products: `SKU-1` to `SKU-8` with stock, and `OOS-1`, `OOS-9`, `OOS-42`, which are discontinued with no stock.
 
-- **Reserve:** each order line reserves stock in its own parallel job. The product row is locked while it's checked and updated, so parallel orders can never oversell. A line without enough stock is marked unavailable with a reason, such as "Only 3 in stock", and the order ends as out of stock.
+- **Reserve:** each order line reserves stock in its own parallel job. The product row is locked while it's checked and updated, so parallel orders can never oversell. A line without enough stock is marked unavailable with a reason, such as "Only 3 in stock". If the product is still reordered, the order waits for the restock (see [Back-orders](#back-orders)); otherwise it ends as out of stock.
 - **Release (compensation):** if the order doesn't go through (out of stock, rejected, card declined, or cancelled by the customer before shipping), Camunda runs the compensation handler **Release reserved stock** and the units go back on the shelf.
 - **Use up:** when the order ships, its reservations become final and can't be released any more.
 - **Restock:** when a reservation brings a product to its reorder level, the app publishes the `LowStock` message with the SKU as correlation key. That starts **restock-process**: create a purchase order, wait for the supplier (a timer, 20 seconds by default), then add the delivered units. Camunda starts at most one restock per SKU at a time, so many orders hitting the level at once still order only once. A reorder quantity of 0 means discontinued: never restocked.
 - **Retries are safe:** every step is idempotent. Retried jobs don't reserve, release or add stock twice.
 
 In the dashboard, the **Inventory** tab lists stock, reserved units and status (In stock, Low, Out of stock, Restocking, Discontinued, Recalled, with the quarantined units). You can start a restock, edit stock and reorder settings, add products, or recall a product. Each order's details show its stock lines (Reserved, Shipped, Released or Unavailable).
+
+## Back-orders
+
+An order with an item that's out of stock (or not in stock in that quantity) no longer has to be cancelled. If every missing product **can be waited for**, the order goes on back-order: the product exists, isn't recalled and is still reordered (reorder quantity above 0). Unknown, discontinued and recalled products still cancel the order at once.
+
+1. **Place back-order** records which SKUs the order waits for and the **deadline** (`app.backorders.max-wait`, 7 days by default), and starts restock-process for each missing SKU. The items that are in stock stay reserved meanwhile.
+2. **Notify customer: back-ordered** tells the customer, once. If the order has to wait again, it isn't repeated.
+3. An **event-based gateway** waits for whichever comes first:
+   - **Stock arrived** (message `StockArrived`, correlation key = `orderId`): **Resume back-order** forgets the lines that couldn't be reserved, and the order goes back to **Reserve stock**. If the delivery wasn't enough (another order took it, or the order wants more than one delivery brings), it waits again, with the **same deadline**.
+   - **The deadline** (timer with `timeDate` = `backorderUntil`): the order is cancelled as out of stock, and the held items go back on the shelf (compensation).
+4. **Who sends "Stock arrived"?** restock-process. After **Add delivered stock**, **Find orders waiting for it** looks up the running orders on back-order for that SKU, and a multi-instance send task publishes one `StockArrived` message to each. The restock doesn't need to know where those orders are in their process: the message reaches the order by its correlation key. It is buffered for 10 minutes (TTL), so an order that is just about to start waiting still gets it.
+5. **Customers can still cancel** while waiting: the cancel event subprocess releases the held stock as usual.
+
+In the dashboard, a waiting order shows **Waiting for restock** under its status, the **Waiting for restock** filter lists them, the details show what it waits for and until when, and the Inventory tab shows how many orders wait for each product.
 
 ## Promotions
 
@@ -338,7 +359,8 @@ Send one order per scenario (add `-ConfirmDelivery` to also finish the happy pat
 | Scenario | Body changes | What happens |
 |---|---|---|
 | Several items | `items = @(@{sku="SKU-1";quantity=1}, @{sku="SKU-2";quantity=3})` | One "Reserve stock" job per item (multi-instance) |
-| Out of stock | a SKU starting with `OOS-`, or more units than in stock | Ends at "Order cancelled (no stock)"; stock of the other items is released |
+| Out of stock | a SKU starting with `OOS-` (discontinued) | Ends at "Order cancelled (no stock)"; stock of the other items is released |
+| Back-order | a product with stock 0 and a reorder quantity above 0 (add one in the Inventory tab) | Waits at "Wait for stock or deadline"; about 20 seconds later the restock wakes it and it ships |
 | Approval + AI review | `amount = 5000` | AI review, then a task in **Tasklist**: claim it, tick "Approve", complete |
 | VIP skips approval | `amount = 5000; customerTier = "VIP"` | DMN returns `needsApproval = false` |
 | Card declined | `paymentMethod = "DECLINED-CARD"` | BPMN error → "payment failed" path (no incident) |
@@ -357,7 +379,7 @@ With Camunda 8 Run and the app running, this script runs every scenario (API err
 .\scripts\verify-e2e.ps1
 ```
 
-It only creates new orders, subscriptions, gift cards and its own test products and promo codes (named `E2E-...`), and takes about 4-5 minutes. To also check that a return expires, start the app with a short deadline (`$env:APP_RETURN_SHIPPING_DEADLINE = "45s"`) and run the script with `-ReturnExpirySeconds 45`.
+It only creates new orders, subscriptions, gift cards and its own test products and promo codes (named `E2E-...`), and takes about 4-5 minutes. To also check that a return expires, start the app with a short deadline (`$env:APP_RETURN_SHIPPING_DEADLINE = "45s"`) and run the script with `-ReturnExpirySeconds 45`. Likewise for a back-order that gives up: `$env:APP_BACKORDER_MAX_WAIT = "45s"` and `-BackorderGiveUpSeconds 45`.
 
 ## Run the tests
 
@@ -367,8 +389,8 @@ mvn test
 
 - `OrderApiTest`: the REST API with security, validation, approval and error responses (no Camunda needed)
 - `DashboardTest`: dashboard login, static files, config, and the cross-site request protection
-- `OrderServiceTest`: the order database logic against in-memory H2
-- `InventoryServiceTest`: reserving, releasing, using up stock, reorder level, idempotent deliveries (H2)
+- `OrderServiceTest`: the order database logic against in-memory H2, including the back-order deadline that never moves
+- `InventoryServiceTest`: reserving, releasing, using up stock, reorder level, idempotent deliveries, which products an order can wait for (H2)
 - `InventoryApiTest`: the inventory API with validation, restock, 404 and 409
 - `ReturnServiceTest`: return rules (delivered only, window, one return per order) and idempotent refund and restock (H2)
 - `ReturnApiTest`: the returns API with validation, 404, 409 and the calls into Camunda
@@ -404,6 +426,7 @@ All settings are in `src/main/resources/application.yaml` and can be overridden 
 | `APP_SUPPLIER_LEAD_TIME` | `20s` | How long the simulated supplier takes to deliver a restock |
 | `APP_RETURN_WINDOW` | `14d` | How long after delivery a return can be requested |
 | `APP_RETURN_SHIPPING_DEADLINE` | `14d` | How long the customer then has to send the item back before the return expires |
+| `APP_BACKORDER_MAX_WAIT` | `7d` | How long an order waits for out-of-stock items to be restocked before it is cancelled |
 
 For Camunda SaaS, set `camunda.client.mode: saas` and the client credentials from the Console.
 

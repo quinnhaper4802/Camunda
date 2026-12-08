@@ -203,6 +203,7 @@ td .sub { display: block; color: var(--muted); font-size: 12px; }
 .price-preview .code-note { grid-column: 1 / -1; color: var(--warn); }
 .price-preview .code-note.ok { color: var(--ok); }
 td .sub.saving { color: var(--ok); }
+td .sub.warn-text { color: var(--warn); }
 
 /* Status badges */
 .badge { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 600; white-space: nowrap; background: var(--neutral-bg); color: var(--muted); }

@@ -139,4 +139,34 @@ class OrderServiceTest {
     service.recordPayment("GHOST", "TX-9");
     assertThat(service.latest(10)).isEmpty();
   }
+
+  // ---------- Back-orders ----------
+
+  @Test
+  void backorderKeepsItsFirstDeadlineAndEndsWithTheOrder() {
+    service.register("ORD-BO", null, "api", "ana@example.com", "STANDARD", 10.0);
+
+    java.time.Instant first = service.recordBackorder("ORD-BO", List.of("A", "B", "A"), java.time.Duration.ofDays(7));
+    assertThat(service.get("ORD-BO").getBackorderSkus()).containsExactly("A", "B");
+    assertThat(service.waitingFor("A")).containsExactly("ORD-BO");
+    assertThat(service.waitingFor("AB")).isEmpty(); // whole SKUs only
+
+    service.clearBackorder("ORD-BO");               // stock arrived
+    assertThat(service.waitingFor("A")).isEmpty();
+    java.time.Instant again = service.recordBackorder("ORD-BO", List.of("B"), java.time.Duration.ofDays(30));
+    assertThat(again).isEqualTo(first);              // waiting again doesn't move the deadline
+    assertThat(service.waitingFor("B")).containsExactly("ORD-BO");
+
+    service.recordNotification("ORD-BO", "ORDER_CANCELLED", null); // cancelled while waiting
+    assertThat(service.get("ORD-BO").isWaitingForStock()).isFalse();
+    assertThat(service.get("ORD-BO").getBackorderUntil()).isEqualTo(first);
+    assertThat(service.waitingFor("B")).isEmpty();
+  }
+
+  @Test
+  void backorderNotificationDoesNotChangeTheStatus() {
+    service.register("ORD-BO2", null, "api", "ana@example.com", "STANDARD", 10.0);
+    service.recordNotification("ORD-BO2", "ORDER_BACKORDERED", null);
+    assertThat(service.get("ORD-BO2").getStatus()).isEqualTo(OrderStatus.RECEIVED);
+  }
 }

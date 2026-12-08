@@ -27,7 +27,12 @@ public class InventoryService {
   }
 
   /** Result of reserving one order line. {@code restockNeeded}: start a restock for the SKU now. */
-  public record ReservationResult(String sku, int quantity, boolean reserved, String reason, boolean restockNeeded) {}
+  /**
+   * @param backorderable for a line that could not be reserved: true if the order can wait for a
+   *     restock (the product exists, is not recalled and is still reordered)
+   */
+  public record ReservationResult(String sku, int quantity, boolean reserved, String reason,
+      boolean restockNeeded, boolean backorderable) {}
 
   /** A product as shown in the API and dashboard. */
   public record ProductView(String sku, String name, int stock, int reserved, int reorderLevel,
@@ -45,8 +50,9 @@ public class InventoryService {
     var existing = reservations.findByOrderIdAndLineNo(orderId, lineNo);
     if (existing.isPresent()) { // retried job: same answer, no second stock movement
       StockReservationEntity r = existing.get();
-      return new ReservationResult(r.getSku(), r.getQuantity(), r.getStatus() != Status.UNAVAILABLE,
-          r.getReason(), false);
+      boolean reserved = r.getStatus() != Status.UNAVAILABLE;
+      return new ReservationResult(r.getSku(), r.getQuantity(), reserved, r.getReason(), false,
+          !reserved && backorderable(products.findById(r.getSku()).orElse(null)));
     }
 
     ProductEntity product = products.findForUpdate(sku).orElse(null);
@@ -55,7 +61,7 @@ public class InventoryService {
           : product.isRecalled() ? "Recalled"
           : product.getStock() == 0 ? "Out of stock" : "Only " + product.getStock() + " in stock";
       reservations.save(new StockReservationEntity(orderId, lineNo, sku, quantity, Status.UNAVAILABLE, reason));
-      return new ReservationResult(sku, quantity, false, reason, false);
+      return new ReservationResult(sku, quantity, false, reason, false, backorderable(product));
     }
 
     product.setStock(product.getStock() - quantity);
@@ -67,7 +73,23 @@ public class InventoryService {
     if (restockNeeded) {
       product.setRestockRequested(true); // only the first order that hits the level triggers it
     }
-    return new ReservationResult(sku, quantity, true, null, restockNeeded);
+    return new ReservationResult(sku, quantity, true, null, restockNeeded, false);
+  }
+
+  /** An order can wait for this product: it exists, is not recalled and the supplier still delivers it. */
+  private static boolean backorderable(ProductEntity product) {
+    return product != null && !product.isRecalled() && !product.isDiscontinued();
+  }
+
+  /**
+   * A back-ordered order tries again: forgets its lines that could not be reserved, so the next
+   * "Reserve stock" asks the warehouse again for them (reserved lines stay held). Returns how many.
+   */
+  @Transactional
+  public int forgetUnavailable(String orderId) {
+    List<StockReservationEntity> lines = reservations.findByOrderIdAndStatus(orderId, Status.UNAVAILABLE);
+    reservations.deleteAll(lines);
+    return lines.size();
   }
 
   /**

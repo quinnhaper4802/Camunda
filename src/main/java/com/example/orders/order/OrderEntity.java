@@ -77,6 +77,15 @@ public class OrderEntity {
   @Column(precision = 14, scale = 2)
   private BigDecimal giftCardAmount;
 
+  /**
+   * Back-order: the SKUs the order is waiting for, as ",SKU-1,SKU-2," (null when it is not
+   * waiting), and the deadline after which it gives up (set the first time it waits).
+   */
+  @Column(length = 512)
+  private String backorderSkus;
+
+  private Instant backorderUntil;
+
   /** When the order was delivered (status COMPLETED); starts the return window. */
   private Instant completedAt;
 
@@ -135,6 +144,15 @@ public class OrderEntity {
   public String getRecalledSku() { return recalledSku; }
   public String getGiftCardCode() { return giftCardCode; }
   public BigDecimal getGiftCardAmount() { return giftCardAmount; }
+  public Instant getBackorderUntil() { return backorderUntil; }
+
+  /** The SKUs the order is waiting for (empty when it is not on back-order). */
+  public java.util.List<String> getBackorderSkus() {
+    return backorderSkus == null ? java.util.List.of()
+        : java.util.Arrays.stream(backorderSkus.split(",")).filter(s -> !s.isEmpty()).toList();
+  }
+
+  public boolean isWaitingForStock() { return backorderSkus != null; }
   public Instant getCreatedAt() { return createdAt; }
   public Instant getUpdatedAt() { return updatedAt; }
   public Instant getCompletedAt() { return completedAt; }
@@ -152,6 +170,10 @@ public class OrderEntity {
     this.giftCardAmount = giftCardAmount;
   }
   void setCompletedAt(Instant completedAt) { this.completedAt = completedAt; }
+  void setBackorder(java.util.Collection<String> skus) {
+    this.backorderSkus = skus == null || skus.isEmpty() ? null : "," + String.join(",", skus) + ",";
+  }
+  void setBackorderUntil(Instant backorderUntil) { this.backorderUntil = backorderUntil; }
 
   void setPricing(BigDecimal discount, BigDecimal total, String promoCode, String promoCodeStatus,
       String promotions) {

@@ -142,4 +142,38 @@ class InventoryServiceTest {
     assertThat(inventory.product("MOUSE").stock()).isZero();
     assertThat(inventory.product("MOUSE").quarantined()).isEqualTo(10);
   }
+
+  // ---------- Back-orders ----------
+
+  @Test
+  void anOrderCanWaitForAProductThatIsReorderedButNotForOthers() {
+    inventory.save("EMPTY", "Out of stock, reordered", 0, 0, 5);
+
+    assertThat(inventory.reserve("ORD-B1", 1, "EMPTY", 1).backorderable()).isTrue();
+    assertThat(inventory.reserve("ORD-B1", 2, "MOUSE", 50).backorderable()).isTrue(); // only 10
+    assertThat(inventory.reserve("ORD-B1", 3, "RETRO", 5).backorderable()).isFalse(); // discontinued
+    assertThat(inventory.reserve("ORD-B1", 4, "NOPE", 1).backorderable()).isFalse();  // unknown
+    assertThat(inventory.reserve("ORD-B1", 1, "EMPTY", 1).backorderable()).isTrue();  // retried job: same answer
+    assertThat(inventory.reserve("ORD-B2", 1, "MOUSE", 1).backorderable()).isFalse(); // reserved: nothing to wait for
+
+    inventory.markRecalled("EMPTY");
+    assertThat(inventory.reserve("ORD-B3", 1, "EMPTY", 1).backorderable()).isFalse();
+  }
+
+  @Test
+  void aResumedBackorderAsksAgainOnlyForTheMissingLines() {
+    inventory.save("EMPTY", "Out of stock, reordered", 0, 0, 5);
+    inventory.reserve("ORD-B4", 1, "MOUSE", 2);
+    inventory.reserve("ORD-B4", 2, "EMPTY", 3);
+
+    assertThat(inventory.forgetUnavailable("ORD-B4")).isEqualTo(1);
+    inventory.addStock("EMPTY", 5, "PO-1");
+    ReservationResult again = inventory.reserve("ORD-B4", 2, "EMPTY", 3);
+
+    assertThat(again.reserved()).isTrue();
+    assertThat(inventory.product("EMPTY").stock()).isEqualTo(2);
+    assertThat(inventory.product("MOUSE").stock()).isEqualTo(8); // line 1 held all along, not taken twice
+    assertThat(inventory.reservations("ORD-B4")).extracting(InventoryService.ReservationView::status)
+        .containsExactly(Status.RESERVED, Status.RESERVED);
+  }
 }
