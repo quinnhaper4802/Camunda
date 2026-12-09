@@ -557,6 +557,8 @@ function select(orderId) {
   state.repair = null;
   $("dRepair").hidden = true;
   $("dShipWhy").hidden = true;
+  $("dTimeline").open = false;
+  $("dTimelineBody").innerHTML = "";
   $("dComment").value = "";
   $("dApprover").value = localStorage.getItem("approverName") || "";
   renderTable();
@@ -2115,6 +2117,58 @@ function loadShipWhy(order) {
     .catch(() => {});
 }
 
+// ---------- Timeline (element instance history) ----------
+
+/** 850 -> "0.9 s", 75000 -> "1 min 15 s", 7200000 -> "2 h 0 min". */
+function duration(ms) {
+  if (ms == null) return "–";
+  const s = ms / 1000;
+  if (s < 10) return `${s.toFixed(1)} s`;
+  if (s < 60) return `${Math.round(s)} s`;
+  if (s < 3600) return `${Math.floor(s / 60)} min ${Math.round(s % 60)} s`;
+  if (s < 86400) return `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min`;
+  return `${Math.floor(s / 86400)} d ${Math.floor((s % 86400) / 3600)} h`;
+}
+
+const CONTAINER_TYPES = new Set(["SUB_PROCESS", "EVENT_SUB_PROCESS", "AD_HOC_SUB_PROCESS", "CALL_ACTIVITY"]);
+const STEP_STATE = { ACTIVE: ["running", "info"], COMPLETED: ["done", "ok"], TERMINATED: ["stopped", "warn"] };
+const timeOnly = new Intl.DateTimeFormat("en", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+
+function loadTimeline() {
+  const id = state.selectedId;
+  if (!id || !$("dTimeline").open) return;
+  api(`/orders/${encodeURIComponent(id)}/timeline`)
+    .then((t) => { if (state.selectedId === id) renderTimeline(t); })
+    .catch((e) => { $("dTimelineBody").innerHTML = `<p class="small bad-text">${escapeHtml(e.message)}</p>`; });
+}
+
+function renderTimeline(t) {
+  if (!t.available) {
+    $("dTimelineBody").innerHTML = `<p class="small muted">${escapeHtml(t.message)}</p>`;
+    return;
+  }
+  const root = t.instances[0];
+  const longest = Math.max(1, ...t.entries.filter((e) => !CONTAINER_TYPES.has(e.type)).map((e) => e.durationMs || 0));
+  const head = `
+    <p class="small">${escapeHtml(root.processId)} v${escapeHtml(root.version)}: ${root.endedAt ? "took" : "running for"} <strong>${duration(root.durationMs)}</strong>
+      ${t.instances.length > 1 ? ` · called ${t.instances.slice(1).map((i) => `${escapeHtml(i.processId)} (${duration(i.durationMs)})`).join(", ")}` : ""}
+      ${t.slowest.length ? `<br>Longest: ${t.slowest.map((e) => `${escapeHtml(e.name)} <strong>${duration(e.durationMs)}</strong>`).join(", ")}` : ""}
+      ${t.instances.some((i) => i.truncated) ? '<br><span class="bad-text">Very long history: only the first 1000 entries per instance are shown.</span>' : ""}</p>`;
+  const rows = t.entries.map((e) => {
+    const [label, tone] = STEP_STATE[e.state] || [e.state.toLowerCase(), "info"];
+    const container = CONTAINER_TYPES.has(e.type);
+    return `
+    <li class="depth-${Math.min(e.depth, 3)}${container ? " container" : ""}">
+      <span class="tl-time">${e.startedAt ? escapeHtml(timeOnly.format(new Date(e.startedAt))) : ""}</span>
+      <span class="tl-name">${escapeHtml(e.name)}<span class="muted small"> ${escapeHtml(e.type.toLowerCase().replaceAll("_", " "))}${e.depth > 0 ? ` · ${escapeHtml(e.processId)}` : ""}</span></span>
+      <span class="badge ${tone}">${escapeHtml(label)}</span>
+      <span class="tl-dur">${container ? "" : `<progress max="${longest}" value="${e.durationMs || 0}"></progress>`}${duration(e.durationMs)}</span>
+      ${e.incident ? `<div class="tl-incident ${e.incident.state === "ACTIVE" ? "bad-text" : "muted"}">Incident (${escapeHtml(e.incident.state === "ACTIVE" ? "open" : e.incident.state.toLowerCase())}): ${escapeHtml(e.incident.message || e.incident.errorType)}</div>` : ""}
+    </li>`;
+  }).join("");
+  $("dTimelineBody").innerHTML = head + `<ol class="timeline-list">${rows}</ol>`;
+}
+
 function shippingText(order) {
   const s = order.shipping;
   if (!s) return null;
@@ -2333,6 +2387,7 @@ function init() {
   $("taskMe").value = localStorage.getItem("deskUser") || "Anna";
   $("taskMe").addEventListener("change", () => { localStorage.setItem("deskUser", taskMe()); loadTasks(); });
   $("taskGroup").addEventListener("change", loadTasks);
+  $("dTimeline").addEventListener("toggle", loadTimeline);
   document.querySelectorAll("[data-task-view]").forEach((c) => c.addEventListener("click", () => {
     state.taskView = c.dataset.taskView;
     loadTasks();

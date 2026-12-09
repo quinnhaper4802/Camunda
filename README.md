@@ -139,6 +139,7 @@ support-case:     (customer complained) → [Tell customer: we're on it]
 | Repair a running instance: process instance modification (terminate one element, activate another, from your own app), incident retry (set a variable, update the job's retries, resolve the incident) | `process/OpsProcessService.java` (`skipShipping`, `rerunAiReview`, `retryShipping`), `ops/RepairService.java` |
 | Process instance migration: mapping instructions built from both versions' BPMN (same id and type), one instance at a time, Camunda's refusal shown as the reason | `process/OpsProcessService.java` (`migrateVersion`, `migrateToLatest`), `process/MigrationPlanner.java` |
 | Bulk actions: batch operations (`newCreateBatchOperationCommand`: `resolveIncident`, `migrateProcessInstance` with mapping instructions) filtered by an exact list of instance keys, progress and per-instance results (`newBatchOperationGetRequest`, `newBatchOperationItemsSearchRequest`) | `process/BatchOperations.java`, `ops/BulkActionService.java`, `api/BulkController.java` |
+| Timeline: element instance history across a process instance and its children, with durations and incidents (`newElementInstanceSearchRequest`, `newIncidentSearchRequest`) | `process/Timeline.java`, `api/TimelineController.java` |
 | Task inbox: user task search across processes, claim/assign/unassign, priority and due date (`newUserTaskSearchRequest`, `newAssignUserTaskCommand`, `newUnassignUserTaskCommand`, `newUpdateUserTaskCommand`) | `process/TaskInbox.java`, `api/TaskController.java` |
 | Process heatmap: process definition statistics per step (`newProcessDefinitionElementStatisticsRequest`, filtered to running instances or a time window), the element instance search sorted by start date for who waits longest, the BPMN diagram interchange drawn as SVG | `process/HeatmapService.java`, `api/HeatmapController.java`; `loadHeatmap`, `drawDiagram` in `static/dashboard.js` |
 | Shipping carrier: a business rule task calling a decision requirements graph (two required decisions feed the carrier table), evaluating the graph from your own app, the decision instance search that explains what was decided | `src/main/resources/camunda/shipping-carrier.dmn`, `Task_ChooseCarrier` in `shipping-process.bpmn`; `process/ShippingDecision.java`, `api/ShippingController.java` |
@@ -216,6 +217,7 @@ Open **http://localhost:8081/** and log in when the browser asks (`api` / `api-s
 - **open a support case** for an order and handle it in the **Support** tab: refund part of the order, send a goodwill gift card or a replacement, schedule and log a call back, and close the case with a resolution
 - see the **Heatmap** tab: any process's diagram, shaded by how many instances sit at each step (running now, last 24 hours or all time), with incidents in red; click a step to see the orders waiting there longest
 - **repair a stuck order** from its details: retry a failed shipment, ship it by hand and skip the broken step, re-run the AI review, or move it to the newest process version; and move whole versions in the **Ops** tab, with the operator log of everything that was done
+- open an order's **Timeline**: every step with its start time and how long it took, the shipping steps it called, incidents (open or resolved) and the slowest steps
 - work through **every open user task** in the **Tasks** tab: claim, hand over, change priority or due date
 - start a **subscription** in the **Subscriptions** tab (with a 2-minute demo interval), see its next order date and the orders it placed, and skip, pause, resume or cancel it
 
@@ -479,6 +481,16 @@ For many orders at once, the **Ops** tab lists running orders **with an incident
 - Batch operations run in the background. The list under the table follows each one (`GET /ops/bulk`, every 2 seconds while one is running): Camunda's state, a progress bar and each instance's result, with Camunda's error for an instance that failed (for example a migration it refuses). The search data can say a batch finished before its items arrive, so the app shows it as running until they do.
 - Each batch is kept in the `bulk_actions` table, and every order it touched gets an entry in the operator log.
 
+## Timeline
+
+The order details have a **Timeline**: the history Operate shows for an instance, in the dashboard and through the API (`GET /orders/{id}/timeline`, also for returns and support cases).
+
+- It reads every **element instance** of the order's process instance and of the instances it called (`newElementInstanceSearchRequest` per instance, children through `parentProcessInstanceKey`), sorted by start time. Flows, gateways and Camunda's wrappers are left out.
+- Each step has its state (running, done, stopped), its start, its end and its **duration**; a running step counts until now. Waits are steps too: the time at "Wait for delivery confirmation" or "Approve order" is how long the order waited for the customer or an approver.
+- **Incidents** (`newIncidentSearchRequest`, any state) are shown at the step they happened at, open or resolved. An order whose shipping failed and was retried shows "Ship order" done, with the resolved "Shipping provider unavailable" incident.
+- **Longest**: the three steps that took longest. Sub-processes and call activities are left out, since their time is the time of the steps inside them.
+- Event sub-processes that ran (a recall check, a late-delivery escalation) appear where they happened.
+
 ## Task inbox
 
 People work on three kinds of user tasks: **Approve order** (groups `approvers`, later `managers`), **Inspect returned item** and **Call the customer** (group `support`). Tasklist shows them all; the dashboard's **Tasks** tab does the same for this app, with each task's order, return or case one click away:
@@ -603,6 +615,7 @@ The first order is placed right away. Requests are messages correlated by `subsc
 | `GET /ops/heatmap/{processId}/diagram` | The newest version's BPMN XML | 200, 409 |
 | `POST /shipping/quote` | Body `{"shippingCountry": "NL", "expressShipping": false, "items": [...]}`: evaluates the `shipping-carrier` decisions; `choice` (carrier, service, cost, days) and every evaluated decision with inputs and matched rule | 200, 400 |
 | `GET /orders/{id}/shipping-decision` | What "Choose carrier" decided for the order, decision by decision; `decided: false` before the order ships | 200, 404 |
+| `GET /orders/{id}/timeline` | Every step of the order's process instance and the instances it called: state, start, end, `durationMs`, incident; the instances; the 3 `slowest` steps. Also `GET /returns/{id}/timeline` and `GET /support-cases/{id}/timeline` | 200, 404 |
 | `GET /tasks?view=ALL&me=Anna&group=approvers&limit=50` | Open user tasks of the app's processes (`view`: `ALL`, `UNASSIGNED`, `MINE` for `me`, `OVERDUE`), with what each is about; counts `open`, `unassigned`, `overdue` | 200, 400 |
 | `GET /tasks/{userTaskKey}` | One open task | 200, 404, 409 |
 | `POST /tasks/{userTaskKey}/assignment` | Body `{"assignee": "Anna", "override": false}`: claim or assign; someone else's task needs `override: true` | 200, 400, 404, 409 |

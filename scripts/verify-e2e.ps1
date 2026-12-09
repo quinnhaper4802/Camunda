@@ -1082,6 +1082,34 @@ if ($task) {
   Check "a cancelled order's task is no longer open: 409" ($gone -eq 409)
 }
 
+Write-Host "`n31. Timeline (element instance history with durations)"
+# Polls a timeline until the condition holds (the search data fills in over a few seconds)
+function Wait-Timeline($path, [scriptblock]$condition) {
+  $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+  do {
+    try { $t = Invoke-RestMethod -Uri "$BaseUrl$path" -Headers $auth; if (& $condition $t) { return $t } } catch { }
+    Start-Sleep -Milliseconds 1000
+  } while ((Get-Date) -lt $deadline)
+  return $t
+}
+function Steps($t, $name) { @($t.entries | ForEach-Object { $_ } | Where-Object { $_.name -eq $name }) }
+$tl = Wait-Timeline "/orders/$happy/timeline" { param($t) $t.available -and $t.instances[0].endedAt -and (Steps $t "Wait for delivery confirmation").Count -gt 0 }
+$entries = @($tl.entries | ForEach-Object { $_ })
+$starts = @($entries | ForEach-Object { [datetime]$_.startedAt })
+$sorted = $true; for ($i = 1; $i -lt $starts.Count; $i++) { if ($starts[$i] -lt $starts[$i - 1]) { $sorted = $false } }
+Check "timeline of a completed order: order-process and the shipping-process it called, both ended, with durations" ($tl.available -and $tl.instances[0].processId -eq "order-process" -and $tl.instances[0].state -eq "COMPLETED" -and $tl.instances[0].durationMs -gt 0 -and @($tl.instances | ForEach-Object { $_ } | Where-Object { $_.processId -eq "shipping-process" -and $_.endedAt }).Count -eq 1)
+Check "its steps: in start order, the shipping steps one level in, no flows or gateways" ($sorted -and (Steps $tl "Register order")[0].state -eq "COMPLETED" -and (Steps $tl "Register order")[0].durationMs -ge 0 -and (Steps $tl "Ship order")[0].depth -eq 1 -and (Steps $tl "Wait for delivery confirmation")[0].state -eq "COMPLETED" -and @($entries | Where-Object { $_.type -in @("SEQUENCE_FLOW", "EXCLUSIVE_GATEWAY", "PARALLEL_GATEWAY", "PROCESS") }).Count -eq 0)
+Check "the slowest steps: at most 3, longest first, no call activity or sub-process" (@($tl.slowest).Count -ge 1 -and @($tl.slowest).Count -le 3 -and @($tl.slowest | Where-Object { $_.type -in @("CALL_ACTIVITY", "SUB_PROCESS") }).Count -eq 0 -and $tl.slowest[0].durationMs -ge $tl.slowest[-1].durationMs)
+$tl = Wait-Timeline "/orders/$outage/timeline" { param($t) @(Steps $t "Ship order" | Where-Object { $_.incident }).Count -gt 0 }
+$ship = @(Steps $tl "Ship order")[0]
+Check "an order stuck at shipping: 'Ship order' still running, with its open incident" ($ship -and $ship.state -eq "ACTIVE" -and $ship.incident.state -eq "ACTIVE" -and $ship.incident.message -and $ship.durationMs -gt 0)
+$tl = Wait-Timeline "/orders/$bk1/timeline" { param($t) @(Steps $t "Ship order" | Where-Object { $_.incident -and $_.incident.state -eq "RESOLVED" -and $_.state -eq "COMPLETED" }).Count -gt 0 }
+Check "an order the bulk retry repaired: 'Ship order' done, its incident resolved" (@(Steps $tl "Ship order" | Where-Object { $_.incident -and $_.incident.state -eq "RESOLVED" -and $_.state -eq "COMPLETED" }).Count -gt 0)
+$tl = Wait-Timeline "/returns/$phRet/timeline" { param($t) $t.available }
+$tc = Wait-Timeline "/support-cases/$case/timeline" { param($t) $t.available }
+Check "returns and support cases have a timeline too" ($tl.instances[0].processId -eq "return-process" -and $tc.instances[0].processId -eq "support-case" -and @($tc.entries).Count -gt 0)
+Check "timeline of an unknown order: 404" ((Get-StatusCode GET "$BaseUrl/orders/NOPE-123/timeline") -eq 404)
+
 Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc repairs=$rp1,$rp2,$rp3 heatmap=$hm1 shipping=$sc1 photos=$phRet bulk=$bk1,$bk2,$bk3 tasks=$tk1"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."
 if ($script:failures -gt 0) { Write-Host "`n$($script:failures) check(s) FAILED" -ForegroundColor Red; exit 1 }
