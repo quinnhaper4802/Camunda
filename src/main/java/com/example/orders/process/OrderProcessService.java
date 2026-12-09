@@ -100,17 +100,37 @@ public class OrderProcessService {
    *
    * @throws OrderConflictException if the order isn't waiting for approval
    */
-  public void decideApproval(Long processInstanceKey, boolean approved, String comment) {
+  public void decideApproval(Long processInstanceKey, boolean approved, String comment, String approver) {
     if (processInstanceKey == null) {
       throw new OrderConflictException("The order has no process instance yet.");
+    }
+    long taskKey = findOpenUserTask(processInstanceKey, APPROVAL_TASK).orElseThrow(() -> new OrderConflictException(
+        "The order is not waiting for approval (or Camunda's search data hasn't caught up yet)."));
+    if (approver != null && !approver.isBlank()) {
+      // Like claiming it in Tasklist: the task listener checks the assignee (four-eyes rule)
+      camunda.newAssignUserTaskCommand(taskKey).assignee(approver.trim()).allowOverride(true).send().join();
     }
     Map<String, Object> variables = new HashMap<>();
     variables.put("approved", approved);
     variables.put("approvalComment", comment == null ? "" : comment);
-    if (!completeOpenUserTask(processInstanceKey, APPROVAL_TASK, variables)) {
-      throw new OrderConflictException(
-          "The order is not waiting for approval (or Camunda's search data hasn't caught up yet).");
+    try {
+      camunda.newCompleteUserTaskCommand(taskKey).variables(variables).send().join();
+    } catch (ClientException e) {
+      String denial = deniedReason(e.getMessage());
+      if (denial != null) {
+        throw new OrderConflictException(denial);
+      }
+      throw e;
     }
+  }
+
+  /** The reason a task listener gave for denying a completion, if that's what the error is. */
+  static String deniedReason(String message) {
+    if (message == null || !message.toLowerCase(java.util.Locale.ROOT).contains("denied")) {
+      return null;
+    }
+    var m = java.util.regex.Pattern.compile("[Rr]eason to deny: '([^']*)'").matcher(message);
+    return m.find() ? m.group(1) : "The approval was denied by a task listener.";
   }
 
   /**

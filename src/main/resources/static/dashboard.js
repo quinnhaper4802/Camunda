@@ -454,6 +454,7 @@ function select(orderId) {
   state.selectedId = orderId;
   state.detail = null;
   $("dComment").value = "";
+  $("dApprover").value = localStorage.getItem("approverName") || "";
   renderTable();
   $("detailPlaceholder").hidden = true;
   $("detailBody").hidden = false;
@@ -472,6 +473,19 @@ function fraudChecksText(order) {
   if (!checks.length) return null;
   return checks.map((c) => `${FRAUD_CHECK_LABEL[c.check] || c.check}: ${c.reason}${c.blocked ? " (blocked)" : c.flagged ? " (red flag)" : ""}`)
     .join("; ") + (order.lastNotification === "ORDER_BLOCKED" ? ". Order blocked." : "");
+}
+
+/** Four-eyes rule: how many people must approve and who already decided. */
+function deciders(order) {
+  return Object.entries(order.approvalDecidedBy || {}).sort(([a], [b]) => a - b).map(([, name]) => name);
+}
+
+function fourEyesText(order) {
+  if ((order.approvalsNeeded || 0) < 2) return "";
+  const done = deciders(order);
+  return done.length
+    ? `Four-eyes rule: ${done.join(", ")} approved. A second person must decide now (not ${done.join(" or ")}).`
+    : "Four-eyes rule: two different people must approve this order. Give your name to decide.";
 }
 
 /** Approval deadlines: who may decide, by when, and what the timers did so far. */
@@ -519,6 +533,9 @@ function renderDetail() {
   const redFlags = (order.fraudChecks || []).filter((c) => c.flagged).map((c) => c.reason);
   $("dFraudNote").hidden = !waitingApproval || redFlags.length === 0;
   $("dFraudNote").textContent = `Fraud checks raised a red flag: ${redFlags.join("; ")}`;
+  const fourEyes = waitingApproval ? fourEyesText(order) : "";
+  $("dFourEyes").hidden = !fourEyes;
+  $("dFourEyes").textContent = fourEyes;
 
   // Incidents
   const incidents = process.incidents || [];
@@ -567,6 +584,7 @@ function renderDetail() {
       ? `Waiting for ${order.backorderSkus.join(", ")} until ${dateTime.format(new Date(order.backorderUntil))}; cancelled if not restocked by then`
       : order.backorderUntil ? (order.status === "CANCELLED_NO_STOCK" ? "Waited for a restock that did not come in time" : "Waited for a restock") : null],
     ["Fraud checks", fraudChecksText(order)],
+    ["Decided by", deciders(order).filter((n) => n !== "unknown").join(", ") || null],
     ["Approval deadline", order.approvalDueAt && !waitingApproval ? approvalHistory(order) : null],
     ["Recalled product", order.recalledSku ? `${order.recalledSku}: order stopped by the recall` : null],
     ["Tracking", order.trackingNumber],
@@ -660,9 +678,16 @@ async function runAction(button, label, request, success) {
 function decide(approved) {
   const id = state.selectedId;
   const button = approved ? $("btnApprove") : $("btnReject");
+  const approver = $("dApprover").value.trim();
+  if (approver) localStorage.setItem("approverName", approver);
+  const order = state.detail && state.detail.order;
+  const firstOfTwo = order && order.approvalsNeeded > 1 && deciders(order).length === 0;
   runAction(button, approved ? "Approving…" : "Rejecting…",
-    () => api(`/orders/${encodeURIComponent(id)}/approval`, { method: "POST", body: { approved, comment: $("dComment").value.trim() } }),
-    approved ? `${id} approved: payment and shipping start now` : `${id} rejected: the customer is told`)
+    () => api(`/orders/${encodeURIComponent(id)}/approval`, { method: "POST",
+      body: { approved, comment: $("dComment").value.trim(), approver: approver || null } }),
+    !approved ? `${id} rejected: the customer is told`
+      : firstOfTwo ? `${id}: first approval recorded; a second person must approve`
+      : `${id} approved: payment and shipping start now`)
     .then(() => { $("dComment").value = ""; });
 }
 

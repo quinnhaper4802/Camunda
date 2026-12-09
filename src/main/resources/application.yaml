@@ -65,6 +65,8 @@ app:
     remind-every: ${APP_APPROVAL_REMIND_EVERY:2m}
     # ...and hands the task over to the group "managers" if nobody decided after this long
     escalate-after: ${APP_APPROVAL_ESCALATE_AFTER:5m}
+    # Orders from this amount (EUR) need two different approvers (four-eyes rule)
+    four-eyes-from: ${APP_APPROVAL_FOUR_EYES_FROM:10000}
   fraud:
     # Orders from these e-mail domains are blocked (comma-separated)
     blocked-domains: ${APP_FRAUD_BLOCKED_DOMAINS:blocked.test}

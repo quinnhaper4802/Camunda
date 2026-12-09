@@ -170,7 +170,7 @@ class OrderProcessTest {
 
     // Same call as POST /orders/{id}/approval; retried because the search data lags a moment
     org.awaitility.Awaitility.await().ignoreExceptions().untilAsserted(() ->
-        orderProcess.decideApproval(instance.getProcessInstanceKey(), true, "Known customer"));
+        orderProcess.decideApproval(instance.getProcessInstanceKey(), true, "Known customer", null));
 
     assertThat(instance)
         .hasCompletedElements("UserTask_ApproveOrder", "Task_ChargeCard")
@@ -186,6 +186,43 @@ class OrderProcessTest {
         .hasActiveElements("CallActivity_ShipAndDeliver")
         .hasNotActivatedElements("UserTask_ApproveOrder", "Task_AiRiskReview")
         .hasVariable("needsApproval", false);
+  }
+
+  // ---------- Four-eyes approval (sequential multi-instance, task listener) ----------
+
+  @Test
+  void veryLargeOrderNeedsTwoDifferentApprovers() {
+    ProcessInstanceEvent instance = startOrder("ORD-4E1", 12000.0, "STANDARD", "VISA", "SKU-1");
+    assertThat(instance).hasActiveElements("UserTask_ApproveOrder").hasVariable("approvalRounds", List.of(1, 2));
+    long key = instance.getProcessInstanceKey();
+
+    org.awaitility.Awaitility.await().ignoreExceptions().untilAsserted(() ->
+        orderProcess.decideApproval(key, true, "Round 1", "anna"));
+
+    // The same person can't decide round 2: the task listener denies the completion
+    org.awaitility.Awaitility.await().untilAsserted(() ->
+        Assertions.assertThatThrownBy(() -> orderProcess.decideApproval(key, true, null, "Anna"))
+            .isInstanceOf(com.example.orders.order.OrderConflictException.class)
+            .hasMessageContaining("four-eyes rule"));
+    assertThat(instance).hasActiveElements("UserTask_ApproveOrder").hasNotActivatedElements("Task_ChargeCard");
+
+    orderProcess.decideApproval(key, true, "Round 2", "bob");
+    assertThat(instance).hasActiveElements("CallActivity_ShipAndDeliver");
+    Assertions.assertThat(orders.get("ORD-4E1").getApprovalDecidedBy()).containsValues("anna", "bob");
+  }
+
+  @Test
+  void rejectionInTheFirstRoundEndsTheFourEyesApproval() {
+    ProcessInstanceEvent instance = startOrder("ORD-4E2", 12000.0, "STANDARD", "VISA", "SKU-1");
+    assertThat(instance).hasActiveElements("UserTask_ApproveOrder");
+
+    org.awaitility.Awaitility.await().ignoreExceptions().untilAsserted(() ->
+        orderProcess.decideApproval(instance.getProcessInstanceKey(), false, "Too risky", "anna"));
+
+    assertThat(instance) // completion condition "approved = false": no second round
+        .isCompleted()
+        .hasCompletedElements("End_Rejected");
+    Assertions.assertThat(orders.get("ORD-4E2").getApprovalDecidedBy()).containsOnlyKeys(1);
   }
 
   // ---------- Fraud checks (inclusive gateway, terminate end event) ----------

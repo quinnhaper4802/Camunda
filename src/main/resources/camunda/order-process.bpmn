@@ -396,18 +396,28 @@
 
     <!-- ===== Human-in-the-loop ===== -->
     <bpmn:userTask id="UserTask_ApproveOrder" name="Approve order">
-      <bpmn:documentation>Offered to the group "approvers" with a due date. Non-interrupting timers remind them (up to 3 times) and, if nobody decides in time, hand the task over to the group "managers". The task itself stays open the whole time.</bpmn:documentation>
+      <bpmn:documentation>Offered to the group "approvers" with a due date. Non-interrupting timers remind them (up to 3 times) and, if nobody decides in time, hand the task over to the group "managers". The task itself stays open the whole time. Four-eyes rule: very large orders run the task twice in a row (sequential multi-instance over approvalRounds), and the task listener refuses a second decision by the person who made the first. A rejection ends the rounds early (completion condition).</bpmn:documentation>
       <bpmn:extensionElements>
         <zeebe:userTask />
         <zeebe:formDefinition formId="approve-order" />
-        <zeebe:assignmentDefinition candidateGroups="approvers" />
-        <zeebe:taskSchedule dueDate="=now() + duration(approvalEscalateAfter)" />
+        <zeebe:assignmentDefinition candidateGroups="=if approvalEscalated = true then [&#34;managers&#34;] else [&#34;approvers&#34;]" />
+        <zeebe:priorityDefinition priority="=if approvalEscalated = true then 90 else 50" />
+        <zeebe:taskSchedule dueDate="=approvalDueAt" />
         <zeebe:executionListeners>
           <zeebe:executionListener eventType="start" type="approval-opened" retries="3" />
         </zeebe:executionListeners>
+        <zeebe:taskListeners>
+          <zeebe:taskListener eventType="completing" type="approval-four-eyes" retries="3" />
+        </zeebe:taskListeners>
       </bpmn:extensionElements>
       <bpmn:incoming>Flow_JoinAi_Approve</bpmn:incoming>
       <bpmn:outgoing>Flow_Approve_Approved</bpmn:outgoing>
+      <bpmn:multiInstanceLoopCharacteristics isSequential="true">
+        <bpmn:extensionElements>
+          <zeebe:loopCharacteristics inputCollection="=approvalRounds" inputElement="approvalRound" />
+        </bpmn:extensionElements>
+        <bpmn:completionCondition xsi:type="bpmn:tFormalExpression">=approved = false</bpmn:completionCondition>
+      </bpmn:multiInstanceLoopCharacteristics>
     </bpmn:userTask>
 
     <bpmn:boundaryEvent id="Timer_RemindApprovers" name="Remind (up to 3x)" cancelActivity="false" attachedToRef="UserTask_ApproveOrder">

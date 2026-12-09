@@ -193,7 +193,7 @@ class OrderServiceTest {
     assertThat(service.get("ORD-AP").getApprovalDueAt()).isNull();
     assertThat(service.get("ORD-AP").getApprovalReminders()).isZero();
 
-    service.recordApprovalOpened("ORD-AP", java.time.Instant.parse("2026-12-08T10:05:00.123Z"), "approvers");
+    service.recordApprovalOpened("ORD-AP", java.time.Instant.parse("2026-12-08T10:05:00.123Z"), "approvers", 1);
     assertThat(service.get("ORD-AP").getApprovalDueAt()).isEqualTo(java.time.Instant.parse("2026-12-08T10:05:00Z"));
     assertThat(service.get("ORD-AP").getApprovalGroup()).isEqualTo("approvers");
 
@@ -208,6 +208,26 @@ class OrderServiceTest {
     assertThat(order.getStatus()).isEqualTo(OrderStatus.RECEIVED); // deadlines don't change the status
 
     assertThat(service.recordApprovalReminder("ORD-NOPE")).isNull(); // unknown orders are skipped
+  }
+
+  @Test
+  void fourEyesRuleNeedsADifferentPersonForTheSecondRound() {
+    service.register("ORD-4E", null, "api", "ana@example.com", "STANDARD", 12000.0);
+    java.time.Instant first = service.recordApprovalOpened("ORD-4E", java.time.Instant.parse("2026-12-08T10:05:00Z"), "approvers", 2);
+    service.recordApprovalEscalated("ORD-4E", "managers");
+    java.time.Instant second = service.recordApprovalOpened("ORD-4E", java.time.Instant.parse("2026-12-08T10:09:00Z"), "approvers", 2);
+    assertThat(second).isEqualTo(first);                                      // round 2 keeps the deadline...
+    assertThat(service.get("ORD-4E").getApprovalGroup()).isEqualTo("managers"); // ...and the hand-over
+    assertThat(service.get("ORD-4E").getApprovalsNeeded()).isEqualTo(2);
+
+    assertThat(service.claimApprovalRound("ORD-4E", 1, "Anna")).isNull();
+    assertThat(service.claimApprovalRound("ORD-4E", 1, "Anna")).isNull();     // retried listener job: fine
+    assertThat(service.claimApprovalRound("ORD-4E", 2, "anna"))               // any case
+        .isEqualTo("Anna already decided round 1 of this order; a second person must decide round 2 (four-eyes rule)");
+    assertThat(service.claimApprovalRound("ORD-4E", 2, "Bob")).isNull();
+    assertThat(service.get("ORD-4E").getApprovalDecidedBy()).containsExactly(
+        java.util.Map.entry(1, "Anna"), java.util.Map.entry(2, "Bob"));
+    assertThat(service.claimApprovalRound("ORD-NOPE", 1, "Anna")).isNull(); // unknown order: no rule to apply
   }
 
   @Test

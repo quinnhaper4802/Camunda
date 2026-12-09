@@ -237,7 +237,30 @@ class OrderApiTest {
             .content("{\"approved\": true, \"comment\": \"Known customer\"}"))
         .andExpect(status().isAccepted())
         .andExpect(jsonPath("$.approved").value(true));
-    verify(process).decideApproval(5L, true, "Known customer");
+    verify(process).decideApproval(5L, true, "Known customer", null);
+  }
+
+  @Test
+  void approvalPassesTheApproverAndADenialBecomes409() throws Exception {
+    OrderEntity order = mock(OrderEntity.class);
+    when(order.getStatus()).thenReturn(OrderStatus.RECEIVED);
+    when(order.getProcessInstanceKey()).thenReturn(9L);
+    when(orders.get("ORD-9")).thenReturn(order);
+    org.mockito.Mockito.doThrow(new OrderConflictException("Anna already decided round 1 of this order"))
+        .when(process).decideApproval(9L, true, null, "Anna");
+
+    mvc.perform(post("/orders/ORD-9/approval").with(auth()).contentType(MediaType.APPLICATION_JSON)
+            .content("{\"approved\": true, \"approver\": \"Anna\"}"))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.detail").value("Anna already decided round 1 of this order"));
+  }
+
+  @Test
+  void approverNameIsLimitedTo60Characters() throws Exception {
+    mvc.perform(post("/orders/ORD-6/approval").with(auth()).contentType(MediaType.APPLICATION_JSON)
+            .content("{\"approved\": true, \"approver\": \"" + "x".repeat(61) + "\"}"))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.errors.approver").exists());
   }
 
   @Test
@@ -255,7 +278,7 @@ class OrderApiTest {
     when(order.getProcessInstanceKey()).thenReturn(8L);
     when(orders.get("ORD-7")).thenReturn(order);
     org.mockito.Mockito.doThrow(new OrderConflictException("not waiting for approval"))
-        .when(process).decideApproval(8L, false, null);
+        .when(process).decideApproval(8L, false, null, null);
 
     mvc.perform(post("/orders/ORD-7/approval").with(auth()).contentType(MediaType.APPLICATION_JSON)
             .content("{\"approved\": false}"))

@@ -101,6 +101,12 @@ public class OrderEntity {
 
   private Integer approvalReminders;
 
+  /** Approval rounds needed (2 = four-eyes rule) and who decided each, as "1:name" lines. */
+  private Integer approvalsNeeded;
+
+  @Column(length = 400)
+  private String approvalDecidedBy;
+
   private Instant approvalEscalatedAt;
 
   /** When the order was delivered (status COMPLETED); starts the return window. */
@@ -180,6 +186,19 @@ public class OrderEntity {
   public String getApprovalGroup() { return approvalGroup; }
   public int getApprovalReminders() { return approvalReminders == null ? 0 : approvalReminders; }
   public Instant getApprovalEscalatedAt() { return approvalEscalatedAt; }
+  public int getApprovalsNeeded() { return approvalsNeeded == null ? 0 : approvalsNeeded; }
+
+  /** Who decided each approval round so far, in round order. */
+  public java.util.SortedMap<Integer, String> getApprovalDecidedBy() {
+    java.util.SortedMap<Integer, String> byRound = new java.util.TreeMap<>();
+    if (approvalDecidedBy != null) {
+      approvalDecidedBy.lines().filter(l -> l.contains(":")).forEach(l -> {
+        int colon = l.indexOf(':');
+        byRound.put(Integer.parseInt(l.substring(0, colon)), l.substring(colon + 1));
+      });
+    }
+    return byRound;
+  }
   public Instant getCreatedAt() { return createdAt; }
   public Instant getUpdatedAt() { return updatedAt; }
   public Instant getCompletedAt() { return completedAt; }
@@ -201,9 +220,12 @@ public class OrderEntity {
     this.backorderSkus = skus == null || skus.isEmpty() ? null : "," + String.join(",", skus) + ",";
   }
   void setBackorderUntil(Instant backorderUntil) { this.backorderUntil = backorderUntil; }
+  /** Set once: a second round (four-eyes) keeps the first round's due date and group. */
   void setApproval(Instant dueAt, String group) {
-    this.approvalDueAt = dueAt;
-    this.approvalGroup = group;
+    if (this.approvalDueAt == null) {
+      this.approvalDueAt = dueAt;
+      this.approvalGroup = group;
+    }
   }
   /** Adds the result, replacing an earlier one of the same check (a retried job). */
   void putFraudCheck(FraudCheck result) {
@@ -211,6 +233,13 @@ public class OrderEntity {
     all.removeIf(c -> c.check().equals(result.check()));
     all.add(result);
     this.fraudChecks = String.join("\n", all.stream().map(FraudCheck::toLine).toList());
+  }
+  void setApprovalsNeeded(int rounds) { this.approvalsNeeded = rounds; }
+  void putApprovalDecider(int round, String name) {
+    var byRound = getApprovalDecidedBy();
+    byRound.put(round, name.replace("\n", " ").replace(":", " "));
+    this.approvalDecidedBy = String.join("\n",
+        byRound.entrySet().stream().map(e -> e.getKey() + ":" + e.getValue()).toList());
   }
   void addApprovalReminder() { this.approvalReminders = getApprovalReminders() + 1; }
   void setApprovalEscalated(String group, Instant at) {

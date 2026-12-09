@@ -139,7 +139,8 @@ public class OrderController {
   public ResponseEntity<Map<String, Object>> decideApproval(
       @PathVariable String orderId, @Valid @RequestBody ApprovalRequest decision) {
     OrderEntity order = requireRunning(orderId, "approve");
-    process.decideApproval(order.getProcessInstanceKey(), decision.approved(), decision.comment());
+    process.decideApproval(order.getProcessInstanceKey(), decision.approved(), decision.comment(),
+        decision.approver());
     return ResponseEntity.accepted().body(Map.of("orderId", orderId, "approved", decision.approved()));
   }
 

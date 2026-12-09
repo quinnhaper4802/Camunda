@@ -44,8 +44,10 @@ public record AppProperties(Security security, Ai ai, Ui ui, Inventory inventory
   /**
    * Manual approval: the approvers are reminded this often (up to 3 times), and the task is
    * handed over to the managers if nobody decided after escalateAfter (also the task's due date).
+   * From fourEyesFrom (EUR), two different people must approve.
    */
-  public record Approval(@NotNull Duration remindEvery, @NotNull Duration escalateAfter) {}
+  public record Approval(@NotNull Duration remindEvery, @NotNull Duration escalateAfter,
+      @NotNull java.math.BigDecimal fourEyesFrom) {}
 
   /**
    * Fraud checks: e-mail domains that are refused outright, and how many other orders from the

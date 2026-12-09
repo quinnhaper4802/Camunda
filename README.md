@@ -23,6 +23,7 @@ A complete, runnable Camunda 8.8 sample: an order fulfillment process with job w
                                │no                 └─(AI unavailable)→ [Mark AI review unavailable]
                                │                   ▼
                                │            [Approve order] (user task for "approvers", due date, shows the AI review) ─rejected→ (undo) → (Rejected)
+                               │                   │  ×2 in a row from 10,000 EUR (four-eyes rule; a task listener refuses the same person twice)
                                │                   ├─(every 2 min, max 3, non-interrupting)→ [Remind approvers]
                                │                   ├─(after 5 min, non-interrupting)→ [Hand over to managers] (candidate group "managers", priority 90)
                                ▼                   │approved
@@ -96,6 +97,7 @@ subscription-process (one long-running instance per subscription, a loop):
 | DMN decides the rule, FEEL applies it: `supplier-choice` says FASTEST or CHEAPEST, a script task sorts the quotes with `sort(list, function)` | `src/main/resources/camunda/supplier-choice.dmn`, `Task_PickQuote` in `restock-process.bpmn` |
 | Approval deadlines: user task candidate group and due date (`zeebe:assignmentDefinition`, `zeebe:taskSchedule` with FEEL), an execution listener, non-interrupting boundary timers (a time cycle `R3/...` and a duration), changing an open user task from a worker (`newUpdateUserTaskCommand`) | `UserTask_ApproveOrder`, `Timer_RemindApprovers`, `Timer_ApprovalOverdue` in `order-process.bpmn`; `workers/ApprovalWorker.java` |
 | Fraud checks: inclusive gateway (split runs every branch whose condition is true, join waits for exactly those, default flow when none applies), terminate end event inside an embedded sub-process, sub-process input/output mappings that sum up the results in FEEL | `SubProcess_FraudChecks`, `Gateway_FraudSplit`, `End_Blocklisted` in `order-process.bpmn`; `workers/FraudWorker.java`, `fraud/FraudService.java`; rule `Rule_FraudSignal` in `order-approval.dmn` |
+| Four-eyes approval: sequential multi-instance user task (`inputCollection = approvalRounds`, completion condition `approved = false`), a task listener (`completing`) that denies a completion, the assignee as the decider, candidate group and priority as FEEL expressions | `UserTask_ApproveOrder` in `order-process.bpmn`; `ApprovalWorker.fourEyes`, `OrderProcessService.decideApproval` |
 | Restock process (message start event with correlation key) | `src/main/resources/camunda/restock-process.bpmn`; `workers/RestockWorker.java`, `inventory/RestockTrigger.java` |
 | Return process (event-based gateway: message vs. timer, user task, gateway on form data) | `src/main/resources/camunda/return-process.bpmn`, `inspect-return.form`; `workers/ReturnWorker.java` |
 | Return rules (only delivered orders, return window, one open return per order) | `returns/ReturnService.java` |
@@ -243,13 +245,24 @@ Try it in the dashboard with the **Suspicious e-mail** (approval) and **Blocked 
 
 A large order should not wait for approval forever. **Approve order** now has a deadline and keeps nagging until someone decides:
 
-1. The user task is offered to the **candidate group** `approvers` and gets a **due date** (`=now() + duration(approvalEscalateAfter)`, 5 minutes by default). Both show in Tasklist.
-2. An **execution listener** (event `start`, job type `approval-opened`) runs as the task opens and records the due date on the order. A listener works like a service task, but it isn't a box in the diagram.
+1. The user task is offered to the **candidate group** `approvers` and gets a **due date** (5 minutes by default). Both show in Tasklist.
+2. An **execution listener** (event `start`, job type `approval-opened`) runs as the task opens, records the due date on the order and returns it as `approvalDueAt`, which the task's due date reads. A listener works like a service task, but it isn't a box in the diagram.
 3. **Remind (up to 3x)** is a **non-interrupting boundary timer** with a **time cycle** (`="R3/" + approvalRemindEvery`, every 2 minutes). Each time it fires, a new token runs **Remind approvers** while the task stays open. A real system would e-mail the group; the demo logs it and counts the reminders.
-4. **Not decided in time** is a second non-interrupting timer (`=approvalEscalateAfter`). **Hand over to managers** finds the open task and **updates** it: candidate group `managers`, priority 90. It is the same task with the same form and data. Only who sees it in Tasklist changes. Reminders after that go to the managers.
+4. **Not decided in time** is a second non-interrupting timer (`=approvalEscalateAfter`). **Hand over to managers** finds the open task and **updates** it: candidate group `managers`, priority 90. It also sets `approvalEscalated`, which the task's candidate group and priority read as FEEL expressions, so a second approval round (four-eyes rule) goes to the managers too. It is the same task with the same form and data. Only who sees it in Tasklist changes. Reminders after that go to the managers.
 5. Whoever decides completes the task as before (Tasklist, the dashboard or `POST /orders/{id}/approval`). Completing it cancels the timers that haven't fired yet.
 
 The timings come from `register-order` as process variables (`approvalRemindEvery`, `approvalEscalateAfter`), so they also apply to orders that start from the webhook. Set `APP_APPROVAL_REMIND_EVERY` and `APP_APPROVAL_ESCALATE_AFTER` (for example `10s` and `30s`) to watch it happen in a minute. The order's JSON has `approvalDueAt`, `approvalGroup`, `approvalReminders` and `approvalEscalatedAt`.
+
+## Four-eyes approval
+
+From 10,000 EUR (`APP_APPROVAL_FOUR_EYES_FROM`), one approver isn't enough: two **different** people must approve.
+
+1. `register-order` returns `approvalRounds`: `[1]`, or `[1, 2]` from that amount.
+2. **Approve order** is a **sequential multi-instance** user task over `approvalRounds`: round 2 opens only after round 1 is done. The **completion condition** `=approved = false` ends the rounds early, so one rejection is enough. Reminders, the hand-over and the due date cover both rounds, because the boundary timers sit on the whole multi-instance.
+3. A **task listener** (event `completing`, job type `approval-four-eyes`) runs whenever someone completes the task, in Tasklist or through this app, before the completion counts. It reads the task's **assignee** (whoever claimed it in Tasklist, or the name given in the dashboard) and **denies** the completion if that person already decided the other round. A denied task simply stays open, and the API answers 409 with the listener's reason.
+4. Orders with one round accept anyone, also without a name, like before.
+
+In the dashboard, the approval box has a **Your name** field (remembered in the browser) and shows who approved so far. The API takes it as `approver`: `POST /orders/{id}/approval` with `{"approved": true, "approver": "Anna"}`. Through the API the app first assigns the task to that name (like claiming it in Tasklist), then completes it. In Tasklist, round 2 needs a second user: the same user completing both rounds is refused.
 
 ## Supplier quotes
 
@@ -360,7 +373,7 @@ The first order is placed right away. Requests are messages correlated by `subsc
 | `GET /orders/{id}` | The order record plus live process status (active steps, incidents) from Camunda | 200, 404 |
 | `POST /orders/{id}/delivery-confirmed` | Publishes the `DeliveryConfirmed` message | 202, 404, 409 if the order already ended |
 | `POST /orders/{id}/cancel` | Publishes `CancelOrder`: cancels and refunds if already charged | 202, 404, 409 if the order already ended |
-| `POST /orders/{id}/approval` | Body `{"approved": true, "comment": "..."}`: completes the "Approve order" user task | 202, 400, 404, 409 if not waiting for approval |
+| `POST /orders/{id}/approval` | Body `{"approved": true, "comment": "...", "approver": "Anna"}`: completes the "Approve order" user task (`approver` is required from 10,000 EUR, four-eyes rule) | 202, 400, 404, 409 if not waiting for approval or refused by the four-eyes rule |
 | `GET /orders/{id}` → `reservations` | Stock lines of the order: SKU, quantity, status and reason | |
 | `GET /orders/{id}` → `process.aiReview` | The AI risk review result (recommendation, risk score, reason) once the step ran | |
 | `GET /orders/{id}` → `returns`, `returnWindowEndsAt` | The order's returns, and when its return window ends (null unless delivered) | |
@@ -444,7 +457,7 @@ Send one order per scenario (add `-ConfirmDelivery` to also finish the happy pat
 
 ## Check everything end to end
 
-With Camunda 8 Run and the app running, this script runs every scenario (API errors, dashboard login, cross-site protection, multi-instance, REST connector, approval through the API, cancellation with and without refund, card declined, incident, webhook, stock reserve/release/use-up, no overselling, automatic restock, returns with refund, restock, damage and rejection, promotions and promo codes, product recall, subscriptions with their timer, skip, pause, resume and cancel, gift cards with partial and full payment, compensation and a return, back-orders, supplier quotes, approval deadlines and fraud checks) and checks the results:
+With Camunda 8 Run and the app running, this script runs every scenario (API errors, dashboard login, cross-site protection, multi-instance, REST connector, approval through the API, cancellation with and without refund, card declined, incident, webhook, stock reserve/release/use-up, no overselling, automatic restock, returns with refund, restock, damage and rejection, promotions and promo codes, product recall, subscriptions with their timer, skip, pause, resume and cancel, gift cards with partial and full payment, compensation and a return, back-orders, supplier quotes, approval deadlines, fraud checks and four-eyes approval) and checks the results:
 
 ```powershell
 .\scripts\verify-e2e.ps1
@@ -458,7 +471,8 @@ It only creates new orders, subscriptions, gift cards and its own test products 
 mvn test
 ```
 
-- `OrderApiTest`: the REST API with security, validation, approval and error responses (no Camunda needed)
+- `OrderApiTest`: the REST API with security, validation, approval (including the approver and a four-eyes refusal) and error responses (no Camunda needed)
+- `RegistrationWorkerTest`, `ApprovalDenialTest`: when the four-eyes rule applies, and reading a task listener's reason out of Camunda's error
 - `DashboardTest`: dashboard login, static files, config, and the cross-site request protection
 - `OrderServiceTest`: the order database logic against in-memory H2, including the back-order deadline that never moves and the approval reminders and hand-over
 - `InventoryServiceTest`: reserving, releasing, using up stock, reorder level, idempotent deliveries, which products an order can wait for (H2)
@@ -506,6 +520,7 @@ All settings are in `src/main/resources/application.yaml` and can be overridden 
 | `APP_BACKORDER_MAX_WAIT` | `7d` | How long an order waits for out-of-stock items to be restocked before it is cancelled |
 | `APP_APPROVAL_REMIND_EVERY` | `2m` | How often "Approve order" reminds whoever may decide (up to 3 times) |
 | `APP_APPROVAL_ESCALATE_AFTER` | `5m` | When the approval is due; after that it is handed over to the group `managers` |
+| `APP_APPROVAL_FOUR_EYES_FROM` | `10000` | From this amount (EUR), two different people must approve |
 | `APP_FRAUD_BLOCKED_DOMAINS` | `blocked.test` | E-mail domains whose orders are blocked (comma-separated) |
 | `APP_FRAUD_VELOCITY_LIMIT`, `APP_FRAUD_VELOCITY_WINDOW` | `5`, `10m` | This many other orders from one address within the window are a red flag (checked from 500 EUR) |
 

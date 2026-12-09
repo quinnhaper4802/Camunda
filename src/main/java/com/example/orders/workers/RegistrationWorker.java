@@ -1,6 +1,7 @@
 package com.example.orders.workers;
 
 import com.example.orders.config.AppProperties;
+import java.util.List;
 import java.util.Map;
 import com.example.orders.model.OrderVariables;
 import com.example.orders.order.OrderService;
@@ -32,8 +33,9 @@ public class RegistrationWorker {
   }
 
   /**
-   * Also returns the approval timings as process variables (ISO 8601 durations), so the timers
-   * on "Approve order" read them whichever way the order came in.
+   * Also returns the approval timings as process variables (ISO 8601 durations) and the approval
+   * rounds ([1], or [1, 2] for the four-eyes rule), so "Approve order" reads them whichever way
+   * the order came in.
    */
   @JobWorker(type = "register-order")
   public Map<String, Object> register(ActivatedJob job, @VariablesAsType OrderVariables order) {
@@ -45,6 +47,14 @@ public class RegistrationWorker {
         order.orderId(), source, job.getProcessInstanceKey());
     return Map.of(
         "approvalRemindEvery", properties.approval().remindEvery().toString(),
-        "approvalEscalateAfter", properties.approval().escalateAfter().toString());
+        "approvalEscalateAfter", properties.approval().escalateAfter().toString(),
+        "approvalRounds", approvalRounds(order.amount()));
+  }
+
+  /** One approval round, or two (four-eyes rule) from app.approval.four-eyes-from. */
+  List<Integer> approvalRounds(Double amount) {
+    boolean fourEyes = amount != null
+        && java.math.BigDecimal.valueOf(amount).compareTo(properties.approval().fourEyesFrom()) >= 0;
+    return fourEyes ? List.of(1, 2) : List.of(1);
   }
 }

@@ -87,6 +87,7 @@
             <h3>Waiting for your approval</h3>
             <p class="deadline" id="dApprovalDue" hidden></p>
             <p class="fraud-note" id="dFraudNote" hidden></p>
+            <p class="four-eyes" id="dFourEyes" hidden></p>
             <div class="ai" id="dAi" hidden>
               <div class="ai-head">
                 <span>AI risk review</span>
@@ -98,6 +99,8 @@
               </div>
               <p id="dAiReason"></p>
             </div>
+            <label for="dApprover">Your name <span class="muted" id="dApproverHint">(optional; required for orders that need two approvers)</span></label>
+            <input id="dApprover" maxlength="60" autocomplete="name" placeholder="e.g. Anna">
             <label for="dComment">Comment (optional)</label>
             <textarea id="dComment" rows="2" maxlength="500" placeholder="Why you decided this way"></textarea>
             <div class="actions">

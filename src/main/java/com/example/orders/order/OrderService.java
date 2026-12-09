@@ -205,10 +205,43 @@ public class OrderService {
     return repository.countOtherGiftCardCustomers(giftCardCode, email);
   }
 
-  /** "Approve order" was opened for this group and is due at dueAt. */
+  /**
+   * "Approve order" was opened for this group, due at dueAt, with this many rounds. A second round
+   * keeps the first round's due date and group.
+   *
+   * @return the due date that applies (the first round's)
+   */
   @Transactional
-  public void recordApprovalOpened(String orderId, Instant dueAt, String group) {
-    update(orderId, order -> order.setApproval(dueAt.truncatedTo(ChronoUnit.SECONDS), group));
+  public Instant recordApprovalOpened(String orderId, Instant dueAt, String group, int rounds) {
+    Instant due = dueAt.truncatedTo(ChronoUnit.SECONDS);
+    OrderEntity order = repository.findForUpdate(orderId).orElse(null);
+    if (order == null) {
+      LOG.warn("Order {} is not in the database; approval not recorded", orderId);
+      return due;
+    }
+    order.setApproval(due, group);
+    order.setApprovalsNeeded(rounds);
+    return order.getApprovalDueAt();
+  }
+
+  /**
+   * Four-eyes rule: who may decide this round. Records the decider and returns null, or returns
+   * why not (the person already decided another round of this order).
+   */
+  @Transactional
+  public String claimApprovalRound(String orderId, int round, String decider) {
+    OrderEntity order = repository.findForUpdate(orderId).orElse(null);
+    if (order == null) {
+      return null;
+    }
+    for (var earlier : order.getApprovalDecidedBy().entrySet()) {
+      if (earlier.getKey() != round && earlier.getValue().equalsIgnoreCase(decider)) {
+        return "%s already decided round %d of this order; a second person must decide round %d (four-eyes rule)"
+            .formatted(earlier.getValue(), earlier.getKey(), round);
+      }
+    }
+    order.putApprovalDecider(round, decider);
+    return null;
   }
 
   /**

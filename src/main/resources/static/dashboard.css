@@ -291,3 +291,7 @@ dialog form { padding: 20px 22px; }
 
 /* Red flags from the fraud checks, in the "Waiting for your approval" callout */
 .fraud-note { margin: 0 0 10px; font-size: 13px; color: var(--warn); font-weight: 600; }
+
+/* Four-eyes rule line in the "Waiting for your approval" callout */
+.four-eyes { margin: 0 0 10px; font-size: 13px; font-weight: 600; }
+#dApprover { width: 100%; margin-bottom: 8px; }

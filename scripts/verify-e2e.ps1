@@ -619,7 +619,48 @@ Check "5 other orders from a disposable address: velocity + e-mail = two red fla
 # Clean up: the flagged small orders wait for approval; cancel them
 @($frFlag) + $frFast | ForEach-Object { try { Post-Action $_ "cancel" } catch { } }
 
-Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo"
+Write-Host "`n21. Four-eyes approval (sequential multi-instance user task; a task listener refuses the same person twice)"
+function Post-Decision($orderId, $body) {
+  try {
+    Invoke-RestMethod -Method Post -Uri "$BaseUrl/orders/$orderId/approval" -Headers $auth -ContentType "application/json" `
+      -Body ($body | ConvertTo-Json) | Out-Null
+    return @{ code = 202; detail = "" }
+  } catch {
+    $body = "$($_.ErrorDetails.Message)"
+    if (-not $body) {  # Windows PowerShell 5.1 often leaves ErrorDetails empty: read the response body
+      try { $body = (New-Object IO.StreamReader($_.Exception.Response.GetResponseStream())).ReadToEnd() } catch { }
+    }
+    $detail = ""; try { $detail = ($body | ConvertFrom-Json).detail } catch { }
+    return @{ code = [int]$_.Exception.Response.StatusCode; detail = "$detail" }
+  }
+}
+# Retries until the answer matches (the task search lags a moment behind the engine: 409 "not waiting" until then)
+function Wait-Decision($orderId, $body, [scriptblock]$expected) {
+  $deadline = (Get-Date).AddSeconds(20)
+  do { $r = Post-Decision $orderId $body; if (& $expected $r) { return $r }; Start-Sleep -Seconds 1 } until ((Get-Date) -gt $deadline)
+  return $r
+}
+$fe = New-Order @{ customerEmail = "big-$(Get-Random -Maximum 99999999)@example.com"; amount = 12000; items = $item }
+$o = Wait-Order $fe { param($o) (Has-Step $o "UserTask_ApproveOrder") -and $o.order.approvalsNeeded -gt 0 }
+Check "12,000 EUR: two approval rounds (four-eyes rule)" ($o.order.approvalsNeeded -eq 2)
+$r = Wait-Decision $fe @{ approved = $true } { param($r) $r.detail -like "*Four-eyes*" }
+Check "deciding without a name: 409, the task listener needs to know who decides" ($r.code -eq 409 -and $r.detail -like "*give your name*")
+$r = Wait-Decision $fe @{ approved = $true; approver = "Anna E2E" } { param($r) $r.code -eq 202 }
+Check "first approval by Anna accepted" ($r.code -eq 202)
+$o = Wait-Order $fe { param($o) $o.order.approvalDecidedBy.'1' -eq "Anna E2E" -and (Has-Step $o "UserTask_ApproveOrder") }
+Check "round 2 is open, Anna recorded for round 1" ($o.order.approvalDecidedBy.'1' -eq "Anna E2E" -and (Has-Step $o "UserTask_ApproveOrder") -and -not $o.order.transactionId)
+$r = Wait-Decision $fe @{ approved = $true; approver = "anna e2e" } { param($r) $r.detail -like "*four-eyes rule*" }
+Check "Anna again (any case): 409, denied by the task listener" ($r.code -eq 409 -and $r.detail -like "*already decided round 1*")
+$r = Wait-Decision $fe @{ approved = $true; approver = "Bob E2E" } { param($r) $r.code -eq 202 }
+Check "second approval by Bob accepted" ($r.code -eq 202)
+$o = Wait-Order $fe { param($o) Has-Step $o "ReceiveTask_AwaitDelivery" }
+Check "both approved: paid and shipping, decided by Anna and Bob" ((Has-Step $o "ReceiveTask_AwaitDelivery") -and $o.order.transactionId -and $o.order.approvalDecidedBy.'2' -eq "Bob E2E")
+$feNo = New-Order @{ customerEmail = "big-$(Get-Random -Maximum 99999999)@example.com"; amount = 15000; items = $item }
+$r = Wait-Decision $feNo @{ approved = $false; approver = "Anna E2E"; comment = "too risky" } { param($r) $r.code -eq 202 }
+$o = Wait-Order $feNo { param($o) $o.order.status -eq "REJECTED" }
+Check "rejected in round 1: no second round (completion condition), order rejected" ($r.code -eq 202 -and $o.order.status -eq "REJECTED" -and -not $o.order.approvalDecidedBy.'2')
+
+Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."
 if ($script:failures -gt 0) { Write-Host "`n$($script:failures) check(s) FAILED" -ForegroundColor Red; exit 1 }
 Write-Host "`nAll checks passed" -ForegroundColor Green
