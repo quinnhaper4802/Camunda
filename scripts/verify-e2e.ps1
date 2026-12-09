@@ -1311,6 +1311,21 @@ do {
 } while ((Get-Date) -lt $deadline)
 Check "completed: nothing active, it ended at an end event, more flows taken than before" ($pc.state -eq "COMPLETED" -and @($pc.steps | Where-Object { $_.active -gt 0 }).Count -eq 0 -and @($pc.steps | Where-Object { $_.type -eq "END_EVENT" -and $_.completed -ge 1 }).Count -ge 1 -and @($pc.flows).Count -gt @($pa.flows).Count)
 
+Write-Host "`n38. Cycle times (how long instances take, by outcome, and where the time goes)"
+$ct = Invoke-RestMethod -Uri "$BaseUrl/ops/cycle-times/order-process?window=DAY&targetMinutes=43200" -Headers $auth
+$st = $ct.stats
+Check "completed orders of the last 24 hours, with percentiles in order (p50 <= p90 <= p95 <= longest)" ($ct.completed -ge 1 -and $st.measured -ge 1 -and $st.p50Ms -le $st.p90Ms -and $st.p90Ms -le $st.p95Ms -and $st.p95Ms -le $st.maxMs)
+$distSum = ($ct.distribution | ForEach-Object { $_.count } | Measure-Object -Sum).Sum
+$outSum = ($ct.outcomes | ForEach-Object { $_.count } | Measure-Object -Sum).Sum
+Check "every measured order is in the distribution once, and in one outcome (the end event it finished at)" ($distSum -eq $st.measured -and $outSum -eq $st.measured -and @($ct.outcomes | Where-Object { $_.name -eq "Order completed" -and $_.endEvent }).Count -eq 1) "dist=$distSum outcomes=$outSum measured=$($st.measured)"
+Check "a 30-day target: every order within it" ($ct.withinTarget -eq $st.measured)
+$reg = @($ct.steps | Where-Object { $_.elementId -eq "Task_RegisterOrder" })[0]
+$camRunning = (Invoke-RestMethod -Method Post -Uri "$CamundaUrl/v2/process-instances/search" -ContentType "application/json" -Body '{"filter": {"processDefinitionId": "order-process", "state": "ACTIVE"}, "page": {"limit": 1}}').page.totalItems
+Check "steps measured (Register order among them), running orders as Camunda counts them, oldest first" ($reg.count -ge 1 -and $reg.p50Ms -le $reg.maxMs -and [math]::Abs($ct.running - $camRunning) -le 5 -and (@($ct.oldestRunning).Count -lt 2 -or $ct.oldestRunning[0].durationMs -ge $ct.oldestRunning[-1].durationMs)) "running=$($ct.running) camunda=$camRunning"
+$cs = Invoke-RestMethod -Uri "$BaseUrl/ops/cycle-times/shipping-process?window=WEEK" -Headers $auth
+Check "shipping-process: delivered shipments, waiting for the confirmation is a step" ($cs.completed -ge 1 -and @($cs.outcomes | Where-Object { $_.name -eq "Delivered" }).Count -eq 1 -and @($cs.steps | Where-Object { $_.elementId -eq "ReceiveTask_AwaitDelivery" }).Count -eq 1)
+Check "cycle times: unknown process 404, unknown window 400, target 0 400" ((Get-StatusCode GET "$BaseUrl/ops/cycle-times/nope") -eq 404 -and (Get-StatusCode GET "$BaseUrl/ops/cycle-times/order-process?window=YEAR") -eq 400 -and (Get-StatusCode GET "$BaseUrl/ops/cycle-times/order-process?targetMinutes=0") -eq 400)
+
 Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc repairs=$rp1,$rp2,$rp3 heatmap=$hm1 shipping=$sc1 photos=$phRet bulk=$bk1,$bk2,$bk3 tasks=$tk1 rates=$rtOrder messages=$msgOrder variables=$varOrder path=$pathOrder"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."
 if ($script:failures -gt 0) { Write-Host "`n$($script:failures) check(s) FAILED" -ForegroundColor Red; exit 1 }

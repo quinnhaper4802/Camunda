@@ -499,6 +499,18 @@
           <ul class="stock-lines" id="hmWaiting"></ul>
         </div>
       </div>
+
+      <h3 class="ops-sub">How long it takes <span class="muted small">(cycle times of the process picked above)</span></h3>
+      <p class="muted small">Instances that completed in the window: how long they took from start to end, by the end event they reached (the outcome), the slowest, how the running ones compare and which steps the time goes to (tasks and waits, measured on their own element instances). Long waits are normal where a person or the customer acts, such as the approval or the delivery confirmation.</p>
+      <div class="hm-controls">
+        <label class="inline-label">Window
+          <select id="ctWindow"><option value="DAY">Last 24 hours</option><option value="WEEK" selected>Last 7 days</option><option value="MONTH">Last 30 days</option></select>
+        </label>
+        <label class="inline-label">Target (minutes, optional)
+          <input id="ctTarget" type="number" min="1" max="43200" step="1" placeholder="e.g. 15" inputmode="numeric">
+        </label>
+      </div>
+      <div id="ctBody"><p class="muted small">Loading…</p></div>
     </section>
 
     <section class="panel tasks" id="viewTasks" aria-label="Task inbox" hidden>

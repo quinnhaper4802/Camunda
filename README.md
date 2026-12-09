@@ -141,6 +141,7 @@ support-case:     (customer complained) → [Tell customer: we're on it]
 | Bulk actions: batch operations (`newCreateBatchOperationCommand`: `resolveIncident`, `migrateProcessInstance` with mapping instructions) filtered by an exact list of instance keys, progress and per-instance results (`newBatchOperationGetRequest`, `newBatchOperationItemsSearchRequest`) | `process/BatchOperations.java`, `ops/BulkActionService.java`, `api/BulkController.java` |
 | Decision insights: decision instance search and get (matched rules), counts per decision, decision tables read from the DRD XML (`newDecisionInstanceSearchRequest`, `newDecisionInstanceGetRequest`) | `process/DecisionInsights.java`, `api/DecisionController.java` |
 | Shipping rates editor: DMN XML read from Camunda, edited and deployed as a new version, earlier versions deployed again (`newDecisionDefinitionSearchRequest`, `newDecisionRequirementsGetXmlRequest`, `newDeployResourceCommand`) | `shipping/ShippingRates.java`, `api/RatesController.java` |
+| Cycle times: process instances by end date, end events matched to the instance end, step durations per element type (`newProcessInstanceSearchRequest`, `newElementInstanceSearchRequest`) | `process/CycleTimes.java`, `api/CycleTimeController.java` |
 | Path on the diagram: element instances per element, sequence flows taken, the BPMN of the instance's own version (`newProcessInstanceSequenceFlowsRequest`, `newProcessDefinitionGetXmlRequest`) | `process/InstancePath.java`, `api/PathController.java` |
 | Process variables: variable search by scope, variable get, setting a local variable (`newVariableSearchRequest`, `newVariableGetRequest`, `newSetVariablesCommand(...).local(true)`) | `process/VariableInspector.java`, `api/VariableController.java` |
 | Messages: message subscription and correlated message subscription search, correlating a message (`newMessageSubscriptionSearchRequest`, `newCorrelatedMessageSubscriptionSearchRequest`, `newCorrelateMessageCommand`) | `process/MessageSubscriptions.java`, `api/MessageController.java` |
@@ -228,6 +229,7 @@ Open **http://localhost:8081/** and log in when the browser asks (`api` / `api-s
 - see what every **job worker and connector** is doing in the **Ops** tab: jobs working, retrying, out of retries, BPMN errors and done, per job type
 - look at an order's **process variables** by scope and change one while its scope runs
 - see which instances **wait for which message** (with the correlation key) in the **Ops** tab and in an order's **Messages** box, and send a message to the instance that waits for it
+- see **how long** each process takes in the **Heatmap** tab: percentiles, by outcome, the slowest, running instances that take too long, and which steps the time goes to
 - see an order's **path on the diagram**: the steps it went through and the sequence flows it took, on the version it runs on, and the same for its shipping instance
 - open an order's **Timeline**: every step with its start time and how long it took, the shipping steps it called, incidents (open or resolved) and the slowest steps
 - work through **every open user task** in the **Tasks** tab: claim, hand over, change priority or due date
@@ -586,6 +588,17 @@ The **Heatmap** tab answers "where are my orders, and where do they get stuck?" 
 
 Two things to know about the statistics: an element that has an incident is counted under `incidents`, not under `active`, so "here" is active + incidents; and steps can't be added up to the number of instances (a sub-process and the task inside it both count), so the instance totals come from a process instance search. Like all search data, the counts lag a moment behind the engine. The tab refreshes every 15 seconds while it's open.
 
+### How long it takes (cycle times)
+
+Under the heatmap, **How long it takes** answers "how long do orders take, and where does the time go?" for the process picked above (`GET /ops/cycle-times/{processId}?window=DAY|WEEK|MONTH&targetMinutes=15`):
+
+- **Completed instances** of the window (`newProcessInstanceSearchRequest`, state `COMPLETED`, `endDate` from the window's start): the median, p90, p95, longest and average from start to end, and a distribution from "≤ 10 s" to "> 1 day". With a **target**, the share that finished within it.
+- **By outcome**: the end event each instance finished at, with its count and times, such as "Order completed" against "Order cancelled (no stock)". An instance passes several end events (its sub-processes', an event sub-process's "Not affected"), so the outcome is the end event that ended together with the instance.
+- **The slowest** completed instances and the **running** ones that have run longest, and how many running instances are already older than the window's p90.
+- **Where the time goes**: tasks and waits (service, user, receive, send, business rule tasks, catch events) measured on their own element instances, by total time, with count, p50, p90 and longest. A slow job worker, a long approval or a parcel that waits for its confirmation shows here. A step can also take long because no worker was running (while the app restarts, for example): the job waits until one picks it up.
+
+Up to 5,000 of the latest completed instances are measured (all are counted); steps and outcomes are read for the same period, up to 10,000 step instances per type. The result is kept for 15 seconds.
+
 ## Shipping carrier and cost
 
 Shipping-process starts with **Choose carrier**, a business rule task that calls `shipping-carrier`. That decision is the top of a small **decision requirements graph** (DRD, in `shipping-carrier.dmn`): it needs two other decisions, and Camunda evaluates those first and hands their results in under their decision ids.
@@ -713,6 +726,7 @@ The first order is placed right away. Requests are messages correlated by `subsc
 | `GET /ops/messages` | Every message of the app's processes: elements that receive it, correlation key expression, instances waiting now, messages received, last received; the latest messages received | 200 |
 | `GET /ops/messages/declared` | The elements of the BPMN files that receive a message | 200 |
 | `POST /ops/messages/correlate` | Correlate a message: `{"messageName": "DeliveryConfirmed", "correlationKey": "ORD-…", "variables": {}}`. Returns the instance that got it. 404 when nobody waits, 400 for start messages and unknown names | 200, 400, 404 |
+| `GET /ops/cycle-times/{processId}?window=WEEK&targetMinutes=` | Cycle times of the instances completed in the window (`DAY`, `WEEK`, `MONTH`): percentiles, distribution, by end event, slowest, running (oldest, older than p90), steps by total time, share within the target (1-43200 minutes) | 200, 400, 404 |
 | `GET /orders/{id}/path?instance=`, `GET /returns/{id}/path`, `GET /support-cases/{id}/path` | The path of the instance (or, with `instance`, of an instance it called): elements reached with how often they completed, are active or were terminated, open incidents, sequence flows taken, the process definition key of its version, the instances of the family | 200, 404 |
 | `GET /ops/diagrams/{processDefinitionKey}` | The BPMN XML of one deployed version (kept by the browser for an hour: a version never changes) | 200, 404 |
 | `GET /orders/{id}/variables` | The variables of the order's instances by scope (process instance, steps with local variables, the shipping instance), what can be changed and why not | 200, 404 |

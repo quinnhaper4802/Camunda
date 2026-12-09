@@ -1473,6 +1473,69 @@ function renderPath(p, model) {
   });
 }
 
+// ---------- Heatmap tab: cycle times ----------
+
+function loadCycleTimes() {
+  const processId = state.hmProcess;
+  const params = new URLSearchParams({ window: $("ctWindow").value });
+  const target = $("ctTarget").value.trim();
+  if (target) {
+    if (!/^\d+$/.test(target) || +target < 1 || +target > 43200) { $("ctBody").innerHTML = '<p class="bad-text small">Target: whole minutes, 1 to 43200.</p>'; return Promise.resolve(); }
+    params.set("targetMinutes", target);
+  }
+  return api(`/ops/cycle-times/${encodeURIComponent(processId)}?${params}`)
+    .then((r) => { if (processId === state.hmProcess) { state.ct = r; renderCycleTimes(); } })
+    .catch((e) => { $("ctBody").innerHTML = `<p class="bad-text small">${escapeHtml(e.message)}</p>`; });
+}
+
+function ctOrder(i) {
+  return i.orderId
+    ? `<button type="button" class="link order-id" data-ct-order="${escapeHtml(i.orderId)}">${escapeHtml(i.orderId)}</button>`
+    : `<span class="muted small">instance ${escapeHtml(i.processInstanceKey)}</span>`;
+}
+
+function renderCycleTimes() {
+  const r = state.ct;
+  const s = r.stats;
+  if (!r.completed && !r.running) {
+    $("ctBody").innerHTML = '<p class="muted small">No instance completed in this window, and none is running.</p>';
+    return;
+  }
+  const maxBucket = Math.max(1, ...r.distribution.map((b) => b.count));
+  const totalStep = Math.max(1, ...r.steps.map((x) => x.totalMs));
+  const tile = (label, value, sub = "") => `<div class="ct-tile"><span class="muted small">${label}</span><strong>${value}</strong>${sub ? `<span class="small muted">${sub}</span>` : ""}</div>`;
+  $("ctBody").innerHTML = `
+    <div class="ct-tiles">
+      ${tile("Completed", count.format(r.completed), r.terminated ? `${count.format(r.terminated)} cancelled in Camunda` : "")}
+      ${tile("Median (p50)", duration(s.p50Ms))}
+      ${tile("p90", duration(s.p90Ms), `p95 ${duration(s.p95Ms)}`)}
+      ${tile("Longest", duration(s.maxMs), `average ${duration(s.avgMs)}`)}
+      ${tile("Running now", count.format(r.running), r.runningOverP90 ? `<span class="warn-text">${count.format(r.runningOverP90)} older than p90</span>` : "")}
+      ${r.targetMinutes ? tile(`Within ${r.targetMinutes} min`, s.measured ? `${Math.round((100 * r.withinTarget) / s.measured)} %` : "–", `${count.format(r.withinTarget)} of ${count.format(s.measured)}`) : ""}
+    </div>
+    ${r.instancesTruncated ? `<p class="muted small">Measured on the latest ${count.format(s.measured)} completed instances; the steps over the same period.</p>` : ""}
+    ${r.stepsTruncated ? '<p class="muted small">Steps: the latest 10,000 per type are measured.</p>' : ""}
+    <div class="ct-grid">
+      <div>
+        <h4 class="small">Distribution</h4>
+        <ul class="ct-dist">${r.distribution.map((b) => `<li><span>${escapeHtml(b.label)}</span><progress max="${maxBucket}" value="${b.count}"></progress><span class="num">${b.count || ""}</span></li>`).join("")}</ul>
+        <h4 class="small">By outcome (end event)</h4>
+        <table class="inner"><thead><tr><th>Outcome</th><th class="num">Count</th><th class="num">p50</th><th class="num">p90</th></tr></thead>
+          <tbody>${r.outcomes.map((o) => `<tr><td class="small">${escapeHtml(o.name)}</td><td class="num">${o.count}</td><td class="num small">${duration(o.p50Ms)}</td><td class="num small">${duration(o.p90Ms)}</td></tr>`).join("") || '<tr><td colspan="4" class="muted small">None</td></tr>'}</tbody></table>
+      </div>
+      <div>
+        <h4 class="small">Where the time goes (steps, by total time)</h4>
+        <table class="inner"><thead><tr><th>Step</th><th class="num">Count</th><th class="num">p50</th><th class="num">p90</th><th class="num">Longest</th><th>Share</th></tr></thead>
+          <tbody>${r.steps.map((x) => `<tr><td class="small">${escapeHtml(x.name)}<div class="muted">${escapeHtml(x.type.toLowerCase().replaceAll("_", " "))}</div></td><td class="num">${x.count}</td><td class="num small">${duration(x.p50Ms)}</td><td class="num small">${duration(x.p90Ms)}</td><td class="num small">${duration(x.maxMs)}</td><td><progress max="${totalStep}" value="${x.totalMs}"></progress></td></tr>`).join("") || '<tr><td colspan="6" class="muted small">None</td></tr>'}</tbody></table>
+        <h4 class="small">Slowest completed</h4>
+        <ul class="stock-lines">${r.slowest.map((i) => `<li>${ctOrder(i)} <strong>${duration(i.durationMs)}</strong> <span class="muted small">${escapeHtml(i.outcome || "")} · ended ${escapeHtml(ago(i.endedAt))}</span></li>`).join("") || '<li class="muted small">None</li>'}</ul>
+        <h4 class="small">Running longest</h4>
+        <ul class="stock-lines">${r.oldestRunning.map((i) => `<li>${ctOrder(i)} <strong>${duration(i.durationMs)}</strong> <span class="muted small">so far${s.p90Ms && i.durationMs > s.p90Ms ? ' · <span class="warn-text">over p90</span>' : ""}</span></li>`).join("") || '<li class="muted small">None running.</li>'}</ul>
+      </div>
+    </div>`;
+  $("ctBody").querySelectorAll("[data-ct-order]").forEach((b) => b.addEventListener("click", () => { showView("orders"); select(b.dataset.ctOrder); }));
+}
+
 function loadOrderMessages() {
   const id = state.selectedId;
   if (!id || !$("dMessages").open) return;
@@ -2013,6 +2076,7 @@ const HEAT_REFRESH_MS = 15000;
 const HEAT_WINDOW_LABEL = { RUNNING: "running now", DAY: "started in the last 24 hours", ALL: "all time" };
 
 function loadHeatmap(withDiagram) {
+  loadCycleTimes();
   const processId = state.hmProcess;
   const diagram = withDiagram || !state.hmDiagram || state.hmDiagram.processId !== processId
     ? fetch(new URL(`/ops/heatmap/${encodeURIComponent(processId)}/diagram`, location.origin),
@@ -2579,6 +2643,7 @@ function loadShipWhy(order) {
 function duration(ms) {
   if (ms == null) return "–";
   const s = ms / 1000;
+  if (ms < 1000) return `${Math.round(ms)} ms`;
   if (s < 10) return `${s.toFixed(1)} s`;
   if (s < 60) return `${Math.round(s)} s`;
   if (s < 3600) return `${Math.floor(s / 60)} min ${Math.round(s % 60)} s`;
@@ -2887,6 +2952,8 @@ function init() {
   });
   $("bulkRetry").addEventListener("click", () => runBulk("RETRY_INCIDENTS"));
   $("bulkMove").addEventListener("click", () => runBulk("MOVE_TO_LATEST"));
+  $("ctWindow").addEventListener("change", loadCycleTimes);
+  $("ctTarget").addEventListener("change", loadCycleTimes);
   $("hmProcess").addEventListener("change", (e) => {
     state.hmProcess = e.target.value; state.hmStep = null; state.heat = null;
     $("hmStepBox").hidden = true;
