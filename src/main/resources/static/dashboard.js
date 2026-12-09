@@ -571,6 +571,8 @@ function select(orderId) {
   $("dNotificationsBody").innerHTML = "";
   $("dTimers").open = false;
   $("dTimersBody").innerHTML = "";
+  $("dMove").open = false;
+  $("dMoveBody").innerHTML = "";
   $("dComment").value = "";
   $("dApprover").value = localStorage.getItem("approverName") || "";
   renderTable();
@@ -1297,6 +1299,72 @@ function loadOps() {
   loadCluster();
   loadTimers();
   if (!state.ratesDirty) loadRates();
+}
+
+// ---------- Order details: move to another step (process instance modification) ----------
+
+const MOVE_SCOPE_TYPES = ["SUB_PROCESS", "EVENT_SUB_PROCESS", "MULTI_INSTANCE_BODY", "AD_HOC_SUB_PROCESS"];
+
+function loadMove(instanceKey) {
+  const id = state.selectedId;
+  if (!id || !$("dMove").open) return;
+  const q = instanceKey ? `?instance=${encodeURIComponent(instanceKey)}` : "";
+  api(`/orders/${encodeURIComponent(id)}/modify${q}`)
+    .then((o) => { if (state.selectedId === id) renderMove(o); })
+    .catch((e) => { $("dMoveBody").innerHTML = `<p class="small bad-text">${escapeHtml(e.message)}</p>`; });
+}
+
+function renderMove(o) {
+  if (!o.available) {
+    $("dMoveBody").innerHTML = `<p class="small muted">${escapeHtml(o.message)}</p>`;
+    return;
+  }
+  const groups = {};
+  o.targets.forEach((t) => { (groups[t.inside || ""] = groups[t.inside || ""] || []).push(t); });
+  const targetOptions = Object.entries(groups).map(([inside, ts]) => `
+    <optgroup label="${escapeHtml(inside ? `inside ${inside}` : o.processId)}">${ts.map((t) =>
+      `<option value="${escapeHtml(t.elementId)}">${escapeHtml(t.name || t.elementId)} (${escapeHtml(typeLabel(t.type))})</option>`).join("")}</optgroup>`).join("");
+  $("dMoveBody").innerHTML = `
+    <form id="moveForm" class="move-form" novalidate>
+      ${o.instances.length > 1 ? `<label class="inline-label">Instance <select id="moveInstance">${o.instances.map((i) =>
+        `<option value="${escapeHtml(i.processInstanceKey)}"${i.processInstanceKey === o.processInstanceKey ? " selected" : ""}>${escapeHtml(i.processId)} v${i.version}${i.root ? " (the order)" : " (called by the order)"}</option>`).join("")}</select></label>` : `<p class="small">${escapeHtml(o.processId)} v${o.version}</p>`}
+      <h4 class="small">End these steps</h4>
+      <ul class="changes-list small">${o.active.map((a) => `<li><label><input type="checkbox" value="${escapeHtml(a.elementInstanceKey)}"${MOVE_SCOPE_TYPES.includes(a.type) ? "" : " checked"}>
+        ${escapeHtml(a.name || a.elementId)} <span class="muted">${escapeHtml(typeLabel(a.type.toLowerCase().replace(/_(.)/g, (m, c) => c.toUpperCase())))} · <code>${escapeHtml(a.elementId)}</code></span></label></li>`).join("") || '<li class="muted">Nothing is active.</li>'}</ul>
+      <label class="small">Start this step <select id="moveTarget">${targetOptions}</select></label>
+      <label class="small">Variables to set (JSON object, optional)
+        <textarea id="moveVars" rows="2" placeholder='{"approved": true}'></textarea>
+      </label>
+      <div class="row-actions"><button type="submit" class="primary" id="moveSubmit">Move</button></div>
+      <p class="small" id="moveResult" aria-live="polite"></p>
+    </form>`;
+  if ($("moveInstance")) $("moveInstance").addEventListener("change", (e) => loadMove(e.target.value));
+  $("moveForm").addEventListener("submit", (e) => { e.preventDefault(); submitMove(o); });
+}
+
+function submitMove(o) {
+  const orderId = state.selectedId;
+  const terminate = [...$("moveForm").querySelectorAll('input[type="checkbox"]:checked')].map((c) => c.value);
+  const target = o.targets.find((t) => t.elementId === $("moveTarget").value);
+  const ending = o.active.filter((a) => terminate.includes(String(a.elementInstanceKey))).map((a) => a.name || a.elementId);
+  const text = ending.length ? `End ${ending.join(", ")} and start "${target.name || target.elementId}"` : `Start "${target.name || target.elementId}" while the other steps go on`;
+  if (!confirm(`${text} in ${o.processId} of ${orderId}?`)) return;
+  $("moveSubmit").disabled = true;
+  api(`/orders/${encodeURIComponent(orderId)}/modify`, { method: "POST", body: {
+    instanceKey: o.processInstanceKey, activate: target.elementId, terminate, variables: $("moveVars").value.trim() || null } })
+    .then((r) => {
+      toast(r.message);
+      $("moveResult").innerHTML = `<span class="ok-text">${escapeHtml(r.message)}</span>`;
+      // Camunda's search data follows a moment later
+      setTimeout(() => {
+        if (state.selectedId !== orderId) return;
+        api(`/orders/${encodeURIComponent(orderId)}`).then((d) => { if (state.selectedId === orderId) { state.detail = d; renderDetail(); } });
+        loadRepair(orderId);
+        loadMove(o.processInstanceKey);
+      }, 2000);
+    })
+    .catch((e) => { $("moveResult").innerHTML = `<span class="bad-text">${escapeHtml(e.message)}</span>`; })
+    .finally(() => { if ($("moveSubmit")) $("moveSubmit").disabled = false; });
 }
 
 // ---------- Timers ----------
@@ -3221,6 +3289,7 @@ function init() {
   $("dPath").addEventListener("toggle", () => loadPath());
   $("dNotifications").addEventListener("toggle", loadOrderNotifications);
   $("dTimers").addEventListener("toggle", loadOrderTimers);
+  $("dMove").addEventListener("toggle", () => loadMove());
   $("dVariablesBody").addEventListener("click", variableClick);
   $("msgForm").addEventListener("submit", sendMessage);
   $("findForm").addEventListener("submit", findInstances);

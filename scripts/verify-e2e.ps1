@@ -1431,6 +1431,39 @@ $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
 do { $tmAfter = (Invoke-WebRequest -UseBasicParsing -Uri "$BaseUrl/orders/$tmOrder/timers" -Headers $auth).Content; if ($tmAfter.Trim() -eq "[]") { break }; Start-Sleep -Milliseconds 500 } while ((Get-Date) -lt $deadline)
 Check "delivered: no timer left; unknown order 404" ($tmAfter.Trim() -eq "[]" -and (Get-StatusCode GET "$BaseUrl/orders/ORD-NOPE0000/timers") -eq 404) "got $tmAfter"
 
+Write-Host "`n44. Move an order to another step (process instance modification)"
+$mvOrder = New-Order @{ customerEmail = "move-$(Get-Random -Maximum 99999999)@example.com"; amount = 40; items = $item }
+Wait-Order $mvOrder { param($o) Has-Step $o "ReceiveTask_AwaitDelivery" } | Out-Null
+$mo = Invoke-RestMethod -Uri "$BaseUrl/orders/$mvOrder/modify" -Headers $auth
+$ship = @($mo.instances | Where-Object { -not $_.root })[0]
+Check "the order's instances: order-process first, then the shipping instance it called; the order waits in the call activity" ($mo.available -and $mo.processId -eq "order-process" -and @($mo.instances)[0].root -and $ship.processId -eq "shipping-process" -and @($mo.active | Where-Object { $_.elementId -eq "CallActivity_ShipAndDeliver" }).Count -eq 1) "instances=$(@($mo.instances).Count) active=$(@($mo.active | ForEach-Object { $_.elementId }) -join ',')"
+$deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+do { $ms = Invoke-RestMethod -Uri "$BaseUrl/orders/$mvOrder/modify?instance=$($ship.processInstanceKey)" -Headers $auth; $wait = @($ms.active | Where-Object { $_.elementId -eq "ReceiveTask_AwaitDelivery" })[0]; if ($wait) { break }; Start-Sleep -Milliseconds 500 } while ((Get-Date) -lt $deadline)
+$targetIds = @($ms.targets | ForEach-Object { $_.elementId })
+Check "the shipping instance waits for delivery; it can be moved to its tasks and end events, not to its start or boundary events" ($wait -and $targetIds -contains "Task_ShipOrder" -and $targetIds -contains "End_Delivered" -and $targetIds -notcontains "StartEvent_1" -and $targetIds -notcontains "Boundary_DeliveryOverdue") "targets=$($targetIds -join ',')"
+$bad1 = Get-StatusCode POST "$BaseUrl/orders/$mvOrder/modify" (@{ instanceKey = $ship.processInstanceKey; activate = "StartEvent_1" } | ConvertTo-Json)
+$bad2 = Get-StatusCode POST "$BaseUrl/orders/$mvOrder/modify" (@{ instanceKey = $ship.processInstanceKey; activate = "Task_ShipOrder"; terminate = @(1) } | ConvertTo-Json)
+$bad3 = Get-StatusCode POST "$BaseUrl/orders/$mvOrder/modify" (@{ instanceKey = $ship.processInstanceKey; activate = "Task_ShipOrder"; variables = "[1]" } | ConvertTo-Json)
+$bad4 = Get-StatusCode POST "$BaseUrl/orders/$mvOrder/modify" (@{ instanceKey = 1; activate = "Task_ShipOrder" } | ConvertTo-Json)
+Check "refused before Camunda: a start event, a step that isn't active, variables that aren't an object, another order's instance" ($bad1 -eq 400 -and $bad2 -eq 400 -and $bad3 -eq 400 -and $bad4 -eq 404) "$bad1 $bad2 $bad3 $bad4"
+$moved = Invoke-RestMethod -Method Post -Uri "$BaseUrl/orders/$mvOrder/modify" -Headers $auth -ContentType "application/json" -Body (@{ instanceKey = $ship.processInstanceKey; activate = "Task_ShipOrder"; terminate = @($wait.elementInstanceKey); variables = '{"shipNote": "re-shipped by e2e"}' } | ConvertTo-Json)
+Check "moved: wait for delivery ended, ship order started" ($moved.activated -eq "Task_ShipOrder" -and @($moved.terminated).Count -eq 1 -and $moved.variables -eq 1 -and $moved.message -like '*"Wait for delivery confirmation"*"Ship order"*shipNote*') "$($moved.message)"
+$deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+do {
+  $shipped = (Invoke-RestMethod -Method Post -Uri "$CamundaUrl/v2/element-instances/search" -ContentType "application/json" -Body (@{ filter = @{ processInstanceKey = "$($ship.processInstanceKey)"; elementId = "Task_ShipOrder"; state = "COMPLETED" } } | ConvertTo-Json)).page.totalItems
+  $again = @((Invoke-RestMethod -Uri "$BaseUrl/orders/$mvOrder/modify?instance=$($ship.processInstanceKey)" -Headers $auth).active | Where-Object { $_.elementId -eq "ReceiveTask_AwaitDelivery" -and $_.elementInstanceKey -ne $wait.elementInstanceKey })
+  if ($shipped -ge 2 -and $again.Count -eq 1) { break }; Start-Sleep -Milliseconds 500
+} while ((Get-Date) -lt $deadline)
+Check "the shipping worker ran again and the parcel waits for delivery once more (a new element instance)" ($shipped -ge 2 -and $again.Count -eq 1) "shipped=$shipped waiting=$($again.Count)"
+$deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+do { $note = @((Invoke-RestMethod -Method Post -Uri "$CamundaUrl/v2/variables/search" -ContentType "application/json" -Body (@{ filter = @{ processInstanceKey = "$($ship.processInstanceKey)"; name = "shipNote" } } | ConvertTo-Json)).items); if ($note.Count -ge 1) { break }; Start-Sleep -Milliseconds 500 } while ((Get-Date) -lt $deadline)
+Check "the variable was set in the shipping instance's scope" ($note.Count -ge 1 -and $note[0].value -eq '"re-shipped by e2e"' -and "$($note[0].scopeKey)" -eq "$($ship.processInstanceKey)") "note=$($note | ConvertTo-Json -Compress)"
+$log = (Invoke-RestMethod -Uri "$BaseUrl/ops/log?limit=50" -Headers $auth).entries
+Check "the move is in the operator log" (@($log | Where-Object { $_.orderId -eq $mvOrder -and $_.action -eq "MOVE_TOKEN" -and $_.operator -eq "api" }).Count -eq 1)
+Post-Action $mvOrder "delivery-confirmed"
+$done = Wait-Order $mvOrder { param($o) $o.order.status -eq "COMPLETED" }
+Check "the order completes after the move; unknown order 404" ($done.order.status -eq "COMPLETED" -and (Get-StatusCode GET "$BaseUrl/orders/ORD-NOPE0000/modify") -eq 404)
+
 Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc repairs=$rp1,$rp2,$rp3 heatmap=$hm1 shipping=$sc1 photos=$phRet bulk=$bk1,$bk2,$bk3 tasks=$tk1 rates=$rtOrder messages=$msgOrder variables=$varOrder path=$pathOrder outbox=$nbOrder find=$fdOrder"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."
 if ($script:failures -gt 0) { Write-Host "`n$($script:failures) check(s) FAILED" -ForegroundColor Red; exit 1 }

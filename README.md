@@ -148,6 +148,7 @@ support-case:     (customer complained) → [Tell customer: we're on it]
 | Cluster: status, topology and usage metrics (`newStatusRequest`, `newTopologyRequest`, `newUsageMetricsRequest`), the client's configuration (`CamundaClient.getConfiguration()`) | `process/ClusterInfo.java`, `api/ClusterController.java` |
 | Customer messages: the job key as deduplication id for "Notify customer" workers (`ActivatedJob.getKey()`), an outbox table with a unique job key | `notifications/Outbox.java`, `api/NotificationController.java`, `workers/NotificationWorker.java` |
 | Path on the diagram: element instances per element, sequence flows taken, the BPMN of the instance's own version (`newProcessInstanceSequenceFlowsRequest`, `newProcessDefinitionGetXmlRequest`) | `process/InstancePath.java`, `api/PathController.java` |
+| Moving to another step: process instance modification, activating an element with variables and terminating element instances in one command (`newModifyProcessInstanceCommand`), targets checked against the BPMN | `process/StepMover.java`, `api/ModifyController.java` |
 | Process variables: variable search by scope, variable get, setting a local variable (`newVariableSearchRequest`, `newVariableGetRequest`, `newSetVariablesCommand(...).local(true)`) | `process/VariableInspector.java`, `api/VariableController.java` |
 | Messages: message subscription and correlated message subscription search, correlating a message (`newMessageSubscriptionSearchRequest`, `newCorrelatedMessageSubscriptionSearchRequest`, `newCorrelateMessageCommand`) | `process/MessageSubscriptions.java`, `api/MessageController.java` |
 | Job monitor: job search by type and state, counts, BPMN errors vs failures, job types read from the BPMN files (`newJobSearchRequest`) | `process/JobMonitor.java`, `api/JobController.java` |
@@ -237,6 +238,7 @@ Open **http://localhost:8081/** and log in when the browser asks (`api` / `api-s
 - see **how long** each process takes in the **Heatmap** tab: percentiles, by outcome, the slowest, running instances that take too long, and which steps the time goes to
 - see **what changed** between two versions of a process (elements, settings, flows) and which running instances a migration couldn't map
 - **find instances** of every process by a variable's value (an e-mail, a tracking number, a SKU) in the Ops tab, running or finished
+- **move an order to another step**: end the active steps and start another one, with variables (process instance modification)
 - see the **timers** waiting in running instances (Ops tab, and per order) and when each fires
 - check the **cluster** in the Ops tab: status, brokers, partitions and their leaders, usage, and the job worker settings
 - see what each customer was told in **Customer messages** (order details and Ops), sent once per job by the outbox even when Camunda hands a job out again
@@ -604,6 +606,16 @@ The search cuts long values short; "show all" reads the whole value (`GET /order
 
 A variable of a scope that still runs can be **changed** (`PUT /orders/{id}/variables` with `scopeKey`, `name` and the new value as JSON text), for example to fix bad data before retrying an incident. The app sends `newSetVariablesCommand(scopeKey)` with `local(true)`, so the value is set in exactly that scope and not passed up to a parent that has a variable of the same name. Only variables that exist can be changed. `orderId`, `returnId`, `caseId`, `subscriptionId` and `loopCounter` stay read-only: the app's database and the message subscriptions (`=orderId`) rely on them, and changing one would cut the instance off. Every change goes to the operator log with the old and the new value. The search shows the new value a moment later, so the app shows what it set for 30 seconds.
 
+### Move an order to another step
+
+The order details have a **Move to another step** box for repairs the fixed buttons don't cover, such as running "Ship order" again after the carrier lost the parcel, or skipping a step that can't succeed. It's process instance modification, as in Operate:
+
+1. Pick the instance: the order's `order-process` instance or an instance it called (shipping, an approval).
+2. Tick the steps to end (the active element instances; plain steps are ticked, sub-processes and multi-instance bodies not) and pick the step to start.
+3. Optionally give variables as a JSON object; they are set in the instance's own scope, so the rest of the process sees them.
+
+The app sends one `newModifyProcessInstanceCommand(key).activateElement(target).withVariables(vars, processId).and().terminateElement(k)...`, and Camunda applies all of it or nothing. Before sending, the app checks the target against that version's BPMN: start events, boundary events, and steps inside a multi-instance or event sub-process can't be started (Camunda can't pick an iteration or the triggering event), and only element instances that are active in that instance can be ended. `orderId` and the other ids stay read-only, as in the variables box. Ending a call activity ends the instance it called. Every move goes to the operator log (`MOVE_TOKEN`) with the steps ended and started.
+
 ### Timers
 
 **Timers** in the Ops tab lists the timers waiting in running instances and when each fires (`GET /ops/timers`, kept 10 seconds); the order details have a **Timers** box for the order's instances (`GET /orders/{id}/timers`). Camunda has no timer search, so the app works them out the way Camunda creates them:
@@ -803,6 +815,8 @@ The first order is placed right away. Requests are messages correlated by `subsc
 | `GET /ops/diagrams/{processDefinitionKey}` | The BPMN XML of one deployed version (kept by the browser for an hour: a version never changes) | 200, 404 |
 | `GET /orders/{id}/variables` | The variables of the order's instances by scope (process instance, steps with local variables, the shipping instance), what can be changed and why not | 200, 404 |
 | `GET /orders/{id}/variables/{variableKey}` | The whole value of a variable the search cut short | 200, 404 |
+| `GET /orders/{id}/modify?instance=` | The order's running instances, the steps active in one (the order's own by default) and the steps it can be moved to | 200, 404 |
+| `POST /orders/{id}/modify` | Move: `{"instanceKey": 2251799813685251, "activate": "Task_ShipOrder", "terminate": [2251799813685300], "variables": "{\"shipNote\": \"re-shipped\"}"}`. 400 for a target that can't be started, a step that isn't active, or variables that aren't a JSON object; 404 for an instance that isn't the order's; 409 when Camunda refuses | 200, 400, 404, 409 |
 | `PUT /orders/{id}/variables` | Change a variable of a running scope: `{"scopeKey": 2251799813685251, "name": "customerTier", "value": "\"VIP\""}` (the value is JSON). 400 for read-only names and invalid JSON, 404 for a variable that doesn't exist there, 409 when the scope has ended | 200, 400, 404, 409 |
 | `GET /orders/{id}/messages`, `GET /returns/{id}/messages` | What the instance and the instances it called wait for (with the key) and the messages they received | 200, 404 |
 | `GET /tasks?view=ALL&me=Anna&group=approvers&limit=50` | Open user tasks of the app's processes (`view`: `ALL`, `UNASSIGNED`, `MINE` for `me`, `OVERDUE`), with what each is about; counts `open`, `unassigned`, `overdue` | 200, 400 |
