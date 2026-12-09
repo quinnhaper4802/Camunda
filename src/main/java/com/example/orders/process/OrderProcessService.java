@@ -66,6 +66,8 @@ public class OrderProcessService {
     variables.put("shippingAddress", request.shippingAddress() == null || request.shippingAddress().isBlank()
         ? null : request.shippingAddress().strip());
     variables.put("giftCardCode", com.example.orders.giftcards.GiftCardService.normalize(request.giftCardCode()));
+    variables.put("shippingCountry", shippingCountry(request));
+    variables.put("expressShipping", Boolean.TRUE.equals(request.expressShipping()));
 
     return camunda.newCreateInstanceCommand()
         .bpmnProcessId(PROCESS_ID)
@@ -74,6 +76,12 @@ public class OrderProcessService {
         .send()
         .join()
         .getProcessInstanceKey();
+  }
+
+  /** The destination country in capitals; Germany, where the warehouse is, if none was given. */
+  public static String shippingCountry(OrderRequest request) {
+    return request.shippingCountry() == null || request.shippingCountry().isBlank()
+        ? "DE" : request.shippingCountry().trim().toUpperCase(java.util.Locale.ROOT);
   }
 
   /** Delivery confirmed by the warehouse. Buffered for 5 minutes if nobody is waiting yet. */

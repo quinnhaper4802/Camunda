@@ -30,6 +30,10 @@ import java.util.List;
  *
  * <p>giftCardCode (optional): checked when the order is placed (400 if unknown or empty); after
  * approval, "Pay with gift card" takes what it can and the card pays the rest.
+ *
+ * <p>shippingCountry (optional, two letters, default DE) and expressShipping (optional): the
+ * "Choose carrier" decision in shipping-process picks carrier, service and cost from them and the
+ * number of units.
  */
 public record OrderRequest(
     @NotBlank @Email @Size(max = 200) String customerEmail,
@@ -40,23 +44,27 @@ public record OrderRequest(
     boolean simulateShippingOutage,
     @Pattern(regexp = "[A-Za-z0-9-]{1,32}", message = "letters, digits and dashes only (max 32)") String promoCode,
     @Pattern(regexp = "[A-Za-z0-9-]{1,32}", message = "letters, digits and dashes only (max 32)") String giftCardCode,
-    @Size(max = 300) String shippingAddress) {
+    @Size(max = 300) String shippingAddress,
+    @Pattern(regexp = "[A-Za-z]{2}", message = "two-letter country code, e.g. DE") String shippingCountry,
+    Boolean expressShipping) {
 
   /** Without a shipping address. */
   public OrderRequest(String customerEmail, String customerTier, double amount, List<OrderItem> items,
       String paymentMethod, boolean simulateShippingOutage, String promoCode, String giftCardCode) {
-    this(customerEmail, customerTier, amount, items, paymentMethod, simulateShippingOutage, promoCode, giftCardCode, null);
+    this(customerEmail, customerTier, amount, items, paymentMethod, simulateShippingOutage, promoCode, giftCardCode, null,
+        null, null);
   }
 
   /** Without a promo code or gift card (keeps older callers and tests short). */
   public OrderRequest(String customerEmail, String customerTier, double amount, List<OrderItem> items,
       String paymentMethod, boolean simulateShippingOutage) {
-    this(customerEmail, customerTier, amount, items, paymentMethod, simulateShippingOutage, null, null, null);
+    this(customerEmail, customerTier, amount, items, paymentMethod, simulateShippingOutage, null, null, null, null, null);
   }
 
   /** Without a gift card. */
   public OrderRequest(String customerEmail, String customerTier, double amount, List<OrderItem> items,
       String paymentMethod, boolean simulateShippingOutage, String promoCode) {
-    this(customerEmail, customerTier, amount, items, paymentMethod, simulateShippingOutage, promoCode, null, null);
+    this(customerEmail, customerTier, amount, items, paymentMethod, simulateShippingOutage, promoCode, null, null, null,
+        null);
   }
 }

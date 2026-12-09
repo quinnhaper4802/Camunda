@@ -46,7 +46,12 @@ public record OrderView(
     Long processInstanceKey,
     Instant createdAt,
     Instant updatedAt,
-    Instant completedAt) {
+    Instant completedAt,
+    Shipping shipping) {
+
+  /** Where to, how fast, and what the "Choose carrier" decision picked (null until "Ship order" ran). */
+  public record Shipping(String country, boolean express, String carrier, String service, BigDecimal cost,
+      Integer days) {}
 
   static OrderView of(OrderEntity order) {
     return new OrderView(order.getOrderId(), order.getStatus(), order.getSource(),
@@ -63,6 +68,8 @@ public record OrderView(
         order.getTransactionId(), order.getRefundId(), order.getTrackingNumber(),
         order.getShippingAddress(), order.getShippedTo(), order.getAddressChanges(), order.getAddressChangeNote(),
         order.getLastNotification(), order.getRecalledSku(), order.getProcessInstanceKey(), order.getCreatedAt(),
-        order.getUpdatedAt(), order.getCompletedAt());
+        order.getUpdatedAt(), order.getCompletedAt(),
+        new Shipping(order.getShippingCountry() == null ? "DE" : order.getShippingCountry(), order.isExpressShipping(),
+            order.getCarrier(), order.getCarrierService(), order.getShippingCost(), order.getDeliveryDays()));
   }
 }

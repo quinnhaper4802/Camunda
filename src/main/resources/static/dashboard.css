@@ -377,3 +377,13 @@ svg.bpmn.fit { max-width: 100%; height: auto; }
 .heat-badge text { fill: var(--accent-text); font-size: 11px; font-weight: 700; }
 .incident-badge rect { fill: var(--bad); stroke: none; }
 .incident-badge text { fill: #fff; font-size: 11px; font-weight: 700; }
+
+/* Shipping carrier decision (DRD) */
+.ship-preview { margin-top: 8px; border: 1px dashed var(--border); border-radius: 8px; padding: 8px 14px; font-size: 13px; }
+.form-grid label.inline-check, label.inline-check { flex-direction: row; align-items: center; justify-content: flex-start; gap: 8px; align-self: end; padding-bottom: 10px; }
+.ship-why { margin: 4px 0 14px; font-size: 13px; }
+.ship-why summary { cursor: pointer; color: var(--info); font-weight: 600; }
+.decision-chain { margin: 8px 0 0; padding-left: 20px; }
+.decision-chain li { margin-bottom: 8px; }
+.decision-chain code { font-size: 12px; background: var(--neutral-bg); padding: 0 4px; border-radius: 4px; }
+

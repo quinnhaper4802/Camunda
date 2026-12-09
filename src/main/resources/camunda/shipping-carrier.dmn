@@ -1,0 +1,209 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="https://www.omg.org/spec/DMN/20191111/MODEL/"
+             xmlns:dmndi="https://www.omg.org/spec/DMN/20191111/DMNDI/"
+             xmlns:dc="http://www.omg.org/spec/DMN/20180521/DC/"
+             xmlns:di="http://www.omg.org/spec/DMN/20180521/DI/"
+             xmlns:modeler="http://camunda.org/schema/modeler/1.0"
+             id="Definitions_ShippingCarrier"
+             name="Shipping carrier and cost"
+             namespace="http://camunda.org/schema/1.0/dmn"
+             exporter="Camunda Modeler"
+             exporterVersion="5.40.0"
+             modeler:executionPlatform="Camunda Cloud"
+             modeler:executionPlatformVersion="8.8.0">
+
+  <!--
+    A decision requirements graph (DRD): "Carrier and cost" needs two other decisions,
+    "Parcel size" and "Shipping zone". Calling shipping-carrier (business rule task in
+    shipping-process, or the API) evaluates those two first; their results are available
+    in the dependent decision under their decision ids (parcelSize, shippingZone).
+  -->
+
+  <decision id="parcelSize" name="Parcel size">
+    <decisionTable id="DecisionTable_ParcelSize" hitPolicy="UNIQUE">
+      <input id="Input_Units" label="Units in the order">
+        <inputExpression id="InputExpression_Units" typeRef="number">
+          <text>if items = null then 1 else sum(items.quantity)</text>
+        </inputExpression>
+      </input>
+      <output id="Output_ParcelSize" label="Parcel size" name="parcelSize" typeRef="string" />
+      <rule id="Rule_Small">
+        <description>One or two units fit a small parcel</description>
+        <inputEntry id="UnaryTests_Small"><text>&lt;= 2</text></inputEntry>
+        <outputEntry id="LiteralExpression_Small"><text>"SMALL"</text></outputEntry>
+      </rule>
+      <rule id="Rule_Medium">
+        <inputEntry id="UnaryTests_Medium"><text>[3..5]</text></inputEntry>
+        <outputEntry id="LiteralExpression_Medium"><text>"MEDIUM"</text></outputEntry>
+      </rule>
+      <rule id="Rule_Large">
+        <description>More than five units: a large parcel</description>
+        <inputEntry id="UnaryTests_Large"><text>&gt; 5</text></inputEntry>
+        <outputEntry id="LiteralExpression_Large"><text>"LARGE"</text></outputEntry>
+      </rule>
+    </decisionTable>
+  </decision>
+
+  <decision id="shippingZone" name="Shipping zone">
+    <decisionTable id="DecisionTable_ShippingZone" hitPolicy="FIRST">
+      <input id="Input_Country" label="Destination country">
+        <inputExpression id="InputExpression_Country" typeRef="string">
+          <text>if shippingCountry = null then "DE" else upper case(shippingCountry)</text>
+        </inputExpression>
+      </input>
+      <output id="Output_Zone" label="Zone" name="shippingZone" typeRef="string" />
+      <rule id="Rule_ZoneDomestic">
+        <description>The warehouse is in Germany</description>
+        <inputEntry id="UnaryTests_Domestic"><text>"DE"</text></inputEntry>
+        <outputEntry id="LiteralExpression_Domestic"><text>"DOMESTIC"</text></outputEntry>
+      </rule>
+      <rule id="Rule_ZoneEu">
+        <description>The other EU countries</description>
+        <inputEntry id="UnaryTests_Eu"><text>"AT","BE","BG","CY","CZ","DK","EE","ES","FI","FR","GR","HR","HU","IE","IT","LT","LU","LV","MT","NL","PL","PT","RO","SE","SI","SK"</text></inputEntry>
+        <outputEntry id="LiteralExpression_Eu"><text>"EU"</text></outputEntry>
+      </rule>
+      <rule id="Rule_ZoneWorld">
+        <description>Everywhere else</description>
+        <inputEntry id="UnaryTests_World"><text>-</text></inputEntry>
+        <outputEntry id="LiteralExpression_World"><text>"WORLD"</text></outputEntry>
+      </rule>
+    </decisionTable>
+  </decision>
+
+  <decision id="shipping-carrier" name="Carrier and cost">
+    <informationRequirement id="InformationRequirement_ParcelSize">
+      <requiredDecision href="#parcelSize" />
+    </informationRequirement>
+    <informationRequirement id="InformationRequirement_ShippingZone">
+      <requiredDecision href="#shippingZone" />
+    </informationRequirement>
+    <!-- FIRST: the first matching rule (top to bottom) wins; several outputs make the result a context -->
+    <decisionTable id="DecisionTable_ShippingCarrier" hitPolicy="FIRST">
+      <input id="Input_Zone" label="Shipping zone">
+        <inputExpression id="InputExpression_Zone" typeRef="string">
+          <text>shippingZone</text>
+        </inputExpression>
+      </input>
+      <input id="Input_Size" label="Parcel size">
+        <inputExpression id="InputExpression_Size" typeRef="string">
+          <text>parcelSize</text>
+        </inputExpression>
+      </input>
+      <input id="Input_Express" label="Express">
+        <inputExpression id="InputExpression_Express" typeRef="boolean">
+          <text>expressShipping = true</text>
+        </inputExpression>
+      </input>
+      <output id="Output_Carrier" label="Carrier" name="carrier" typeRef="string" />
+      <output id="Output_Service" label="Service" name="service" typeRef="string" />
+      <output id="Output_Cost" label="Cost (EUR)" name="cost" typeRef="number" />
+      <output id="Output_Days" label="Delivery days" name="days" typeRef="number" />
+
+      <rule id="Rule_DomesticExpress">
+        <description>Next day anywhere in Germany</description>
+        <inputEntry id="UT_DE_X_Zone"><text>"DOMESTIC"</text></inputEntry>
+        <inputEntry id="UT_DE_X_Size"><text>-</text></inputEntry>
+        <inputEntry id="UT_DE_X_Express"><text>true</text></inputEntry>
+        <outputEntry id="LE_DE_X_Carrier"><text>"DHL"</text></outputEntry>
+        <outputEntry id="LE_DE_X_Service"><text>"Express"</text></outputEntry>
+        <outputEntry id="LE_DE_X_Cost"><text>14.90</text></outputEntry>
+        <outputEntry id="LE_DE_X_Days"><text>1</text></outputEntry>
+      </rule>
+      <rule id="Rule_DomesticLarge">
+        <description>Large parcels go with DHL, DPD only takes small and medium ones</description>
+        <inputEntry id="UT_DE_L_Zone"><text>"DOMESTIC"</text></inputEntry>
+        <inputEntry id="UT_DE_L_Size"><text>"LARGE"</text></inputEntry>
+        <inputEntry id="UT_DE_L_Express"><text>-</text></inputEntry>
+        <outputEntry id="LE_DE_L_Carrier"><text>"DHL"</text></outputEntry>
+        <outputEntry id="LE_DE_L_Service"><text>"Parcel"</text></outputEntry>
+        <outputEntry id="LE_DE_L_Cost"><text>9.90</text></outputEntry>
+        <outputEntry id="LE_DE_L_Days"><text>2</text></outputEntry>
+      </rule>
+      <rule id="Rule_DomesticSmall">
+        <inputEntry id="UT_DE_S_Zone"><text>"DOMESTIC"</text></inputEntry>
+        <inputEntry id="UT_DE_S_Size"><text>"SMALL"</text></inputEntry>
+        <inputEntry id="UT_DE_S_Express"><text>-</text></inputEntry>
+        <outputEntry id="LE_DE_S_Carrier"><text>"DPD"</text></outputEntry>
+        <outputEntry id="LE_DE_S_Service"><text>"Classic"</text></outputEntry>
+        <outputEntry id="LE_DE_S_Cost"><text>4.50</text></outputEntry>
+        <outputEntry id="LE_DE_S_Days"><text>2</text></outputEntry>
+      </rule>
+      <rule id="Rule_DomesticMedium">
+        <inputEntry id="UT_DE_M_Zone"><text>"DOMESTIC"</text></inputEntry>
+        <inputEntry id="UT_DE_M_Size"><text>"MEDIUM"</text></inputEntry>
+        <inputEntry id="UT_DE_M_Express"><text>-</text></inputEntry>
+        <outputEntry id="LE_DE_M_Carrier"><text>"DPD"</text></outputEntry>
+        <outputEntry id="LE_DE_M_Service"><text>"Classic"</text></outputEntry>
+        <outputEntry id="LE_DE_M_Cost"><text>6.90</text></outputEntry>
+        <outputEntry id="LE_DE_M_Days"><text>2</text></outputEntry>
+      </rule>
+      <rule id="Rule_EuExpress">
+        <inputEntry id="UT_EU_X_Zone"><text>"EU"</text></inputEntry>
+        <inputEntry id="UT_EU_X_Size"><text>-</text></inputEntry>
+        <inputEntry id="UT_EU_X_Express"><text>true</text></inputEntry>
+        <outputEntry id="LE_EU_X_Carrier"><text>"UPS"</text></outputEntry>
+        <outputEntry id="LE_EU_X_Service"><text>"Express Saver"</text></outputEntry>
+        <outputEntry id="LE_EU_X_Cost"><text>29.90</text></outputEntry>
+        <outputEntry id="LE_EU_X_Days"><text>2</text></outputEntry>
+      </rule>
+      <rule id="Rule_EuLarge">
+        <inputEntry id="UT_EU_L_Zone"><text>"EU"</text></inputEntry>
+        <inputEntry id="UT_EU_L_Size"><text>"LARGE"</text></inputEntry>
+        <inputEntry id="UT_EU_L_Express"><text>-</text></inputEntry>
+        <outputEntry id="LE_EU_L_Carrier"><text>"DHL"</text></outputEntry>
+        <outputEntry id="LE_EU_L_Service"><text>"Europaket"</text></outputEntry>
+        <outputEntry id="LE_EU_L_Cost"><text>19.90</text></outputEntry>
+        <outputEntry id="LE_EU_L_Days"><text>4</text></outputEntry>
+      </rule>
+      <rule id="Rule_Eu">
+        <inputEntry id="UT_EU_Zone"><text>"EU"</text></inputEntry>
+        <inputEntry id="UT_EU_Size"><text>-</text></inputEntry>
+        <inputEntry id="UT_EU_Express"><text>-</text></inputEntry>
+        <outputEntry id="LE_EU_Carrier"><text>"DHL"</text></outputEntry>
+        <outputEntry id="LE_EU_Service"><text>"Europaket"</text></outputEntry>
+        <outputEntry id="LE_EU_Cost"><text>12.90</text></outputEntry>
+        <outputEntry id="LE_EU_Days"><text>4</text></outputEntry>
+      </rule>
+      <rule id="Rule_WorldExpress">
+        <inputEntry id="UT_WO_X_Zone"><text>"WORLD"</text></inputEntry>
+        <inputEntry id="UT_WO_X_Size"><text>-</text></inputEntry>
+        <inputEntry id="UT_WO_X_Express"><text>true</text></inputEntry>
+        <outputEntry id="LE_WO_X_Carrier"><text>"UPS"</text></outputEntry>
+        <outputEntry id="LE_WO_X_Service"><text>"Worldwide Express"</text></outputEntry>
+        <outputEntry id="LE_WO_X_Cost"><text>59.90</text></outputEntry>
+        <outputEntry id="LE_WO_X_Days"><text>3</text></outputEntry>
+      </rule>
+      <rule id="Rule_World">
+        <inputEntry id="UT_WO_Zone"><text>"WORLD"</text></inputEntry>
+        <inputEntry id="UT_WO_Size"><text>-</text></inputEntry>
+        <inputEntry id="UT_WO_Express"><text>-</text></inputEntry>
+        <outputEntry id="LE_WO_Carrier"><text>"UPS"</text></outputEntry>
+        <outputEntry id="LE_WO_Service"><text>"Standard"</text></outputEntry>
+        <outputEntry id="LE_WO_Cost"><text>39.90</text></outputEntry>
+        <outputEntry id="LE_WO_Days"><text>8</text></outputEntry>
+      </rule>
+    </decisionTable>
+  </decision>
+
+  <dmndi:DMNDI>
+    <dmndi:DMNDiagram id="DMNDiagram_ShippingCarrier">
+      <dmndi:DMNShape id="DMNShape_ShippingCarrier" dmnElementRef="shipping-carrier">
+        <dc:Bounds height="80" width="180" x="250" y="80" />
+      </dmndi:DMNShape>
+      <dmndi:DMNShape id="DMNShape_ParcelSize" dmnElementRef="parcelSize">
+        <dc:Bounds height="80" width="180" x="130" y="260" />
+      </dmndi:DMNShape>
+      <dmndi:DMNShape id="DMNShape_ShippingZone" dmnElementRef="shippingZone">
+        <dc:Bounds height="80" width="180" x="370" y="260" />
+      </dmndi:DMNShape>
+      <dmndi:DMNEdge id="DMNEdge_ParcelSize" dmnElementRef="InformationRequirement_ParcelSize">
+        <di:waypoint x="220" y="260" />
+        <di:waypoint x="310" y="160" />
+      </dmndi:DMNEdge>
+      <dmndi:DMNEdge id="DMNEdge_ShippingZone" dmnElementRef="InformationRequirement_ShippingZone">
+        <di:waypoint x="460" y="260" />
+        <di:waypoint x="370" y="160" />
+      </dmndi:DMNEdge>
+    </dmndi:DMNDiagram>
+  </dmndi:DMNDI>
+</definitions>

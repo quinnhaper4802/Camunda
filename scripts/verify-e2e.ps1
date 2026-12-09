@@ -894,7 +894,32 @@ Check "unknown window: 400" ((Get-StatusCode "GET" "$BaseUrl/ops/heatmap/order-p
 Check "the waiting list is capped: 400" ((Get-StatusCode "GET" "$BaseUrl/ops/heatmap/order-process/steps/UserTask_ApproveOrder?limit=500") -eq 400)
 Approve-Order $hm1 "Checked in the heatmap test" | Out-Null
 
-Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc repairs=$rp1,$rp2,$rp3 heatmap=$hm1"
+Write-Host "`n27. Shipping carrier (business rule task calling a decision requirements graph)"
+function Get-Quote($body) { Post-Support "/shipping/quote" $body }
+function Get-ShipWhy($orderId) { Invoke-RestMethod -Uri "$BaseUrl/orders/$orderId/shipping-decision" -Headers $auth }
+function Rule-Of($why, $decisionId) { ($why.decisions | Where-Object { $_.decisionId -eq $decisionId } | Select-Object -First 1).ruleId }
+
+$q = Get-Quote @{ shippingCountry = "nl"; items = @(@{ sku = "SKU-1"; quantity = 4 }, @{ sku = "SKU-2"; quantity = 3 }) }
+Check "quote: 7 units to NL is a large EU parcel, DHL Europaket for 19.90" ($q.code -eq 200 -and $q.body.choice.carrier -eq "DHL" -and $q.body.choice.service -eq "Europaket" -and [double]$q.body.choice.cost -eq 19.9)
+Check "quote: the two required decisions ran first, each with its matched rule" (@($q.body.decisions).Count -eq 3 -and $q.body.decisions[0].decisionId -eq "parcelSize" -and (Rule-Of $q.body "parcelSize") -eq "Rule_Large" -and (Rule-Of $q.body "shippingZone") -eq "Rule_ZoneEu")
+$q = Get-Quote @{ items = $item }
+Check "quote without a country: Germany, a small parcel with DPD for 4.50" ($q.body.choice.carrier -eq "DPD" -and [double]$q.body.choice.cost -eq 4.5)
+Check "quote: country must be two letters, items are required: 400" ((Get-Quote @{ shippingCountry = "Holland"; items = $item }).code -eq 400 -and (Get-Quote @{ shippingCountry = "NL"; items = @() }).code -eq 400)
+
+$sc1 = New-Order @{ customerEmail = $email; amount = 40; items = $item; shippingCountry = "at"; expressShipping = $true }
+$o = Wait-Order $sc1 { param($o) $o.order.shipping.carrier }
+Check "an express order to Austria ships with UPS Express Saver" ($o.order.shipping.carrier -eq "UPS" -and $o.order.shipping.service -eq "Express Saver" -and [double]$o.order.shipping.cost -eq 29.9 -and $o.order.shipping.country -eq "AT" -and $o.order.shipping.express)
+$why = $null
+$deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+do { $why = Get-ShipWhy $sc1; if (-not $why.decided) { Start-Sleep -Seconds 1 } } until ($why.decided -or (Get-Date) -gt $deadline)
+Check "why: 'Choose carrier' evaluated three decisions; the top one matched the EU express rule" ($why.decided -and @($why.decisions).Count -eq 3 -and (Rule-Of $why "shipping-carrier") -eq "Rule_EuExpress" -and $why.choice.carrier -eq "UPS")
+$o = Get-Order $happy
+Check "an order without country or express: Germany, standard (DPD or, for a large parcel, DHL)" ($o.order.shipping.country -eq "DE" -and -not $o.order.shipping.express -and $o.order.shipping.carrier -in @("DPD", "DHL") -and $o.order.shipping.service -ne "Express")
+Check "an order that never shipped has nothing to explain" (-not (Get-ShipWhy $approval).decided)
+Check "an order with a country that isn't two letters: 400" ((Get-StatusCode "POST" "$BaseUrl/orders" (@{ customerEmail = $email; amount = 40; items = $item; shippingCountry = "Austria" } | ConvertTo-Json -Depth 5)) -eq 400)
+Check "shipping decision of an unknown order: 404" ((Get-StatusCode "GET" "$BaseUrl/orders/ORD-NOPE/shipping-decision") -eq 404)
+
+Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc repairs=$rp1,$rp2,$rp3 heatmap=$hm1 shipping=$sc1"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."
 if ($script:failures -gt 0) { Write-Host "`n$($script:failures) check(s) FAILED" -ForegroundColor Red; exit 1 }
 Write-Host "`nAll checks passed" -ForegroundColor Green

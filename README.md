@@ -459,6 +459,25 @@ The **Heatmap** tab answers "where are my orders, and where do they get stuck?" 
 
 Two things to know about the statistics: an element that has an incident is counted under `incidents`, not under `active`, so "here" is active + incidents; and steps can't be added up to the number of instances (a sub-process and the task inside it both count), so the instance totals come from a process instance search. Like all search data, the counts lag a moment behind the engine. The tab refreshes every 15 seconds while it's open.
 
+## Shipping carrier and cost
+
+Shipping-process starts with **Choose carrier**, a business rule task that calls `shipping-carrier`. That decision is the top of a small **decision requirements graph** (DRD, in `shipping-carrier.dmn`): it needs two other decisions, and Camunda evaluates those first and hands their results in under their decision ids.
+
+| Decision | Hit policy | In | Out |
+|---|---|---|---|
+| `parcelSize` | UNIQUE | units in the order (`sum(items.quantity)`) | `SMALL` (up to 2), `MEDIUM` (3-5), `LARGE` (more) |
+| `shippingZone` | FIRST | `shippingCountry` (default `DE`) | `DOMESTIC` (Germany), `EU`, `WORLD` |
+| `shipping-carrier` | FIRST | `shippingZone`, `parcelSize`, `expressShipping` | `{carrier, service, cost, days}` |
+
+For example: Germany, small parcel → DPD Classic, 4.50 EUR, 2 days; 7 units to the Netherlands → DHL Europaket, 19.90 EUR; express to Austria → UPS Express Saver, 29.90 EUR; anything outside Europe → UPS Standard or Worldwide Express. Open the DMN file in Camunda Modeler to see the graph and change the rules.
+
+- The order gets `shippingCountry` (two letters, default `DE`) and `expressShipping` from `POST /orders` or the new-order form, which shows a live **shipping quote** as you pick country, express and items.
+- The task's `resultVariable` is `shipping`. **Ship order** reads it and records carrier, service, cost and delivery days on the order (`shipping` in `GET /orders/{id}`).
+- **Why this carrier** in the order's detail shows each decision Camunda evaluated, with its inputs and the rule that matched. It comes from the decision instance search for the order's shipping instance (`newDecisionInstanceSearchRequest`, then `newDecisionInstanceGetRequest` for each, since the search leaves out inputs and rules). Operate's **Decisions** view shows the same.
+- `POST /shipping/quote` evaluates the graph without a process (`newEvaluateDecisionCommand`). The response lists every decision it evaluated, the required ones first.
+
+Shipping instances that started before this task was added stay on their version and ship without a carrier choice.
+
 ## Subscriptions
 
 A subscription is a **long-running process instance**: one **subscription-process** instance lives for as long as the subscription does, possibly months. It shows timers, loops and messages to a waiting instance.
@@ -480,7 +499,7 @@ The first order is placed right away. Requests are messages correlated by `subsc
 
 | Method and path | What it does | Responses |
 |---|---|---|
-| `POST /orders` | Validates the order, saves it, starts `order-process` | 201 (Location header), 400 with field errors (also for a recalled product, on `items`) |
+| `POST /orders` | Validates the order (optional `shippingCountry`, two letters, and `expressShipping`), saves it, starts `order-process` | 201 (Location header), 400 with field errors (also for a recalled product, on `items`) |
 | `GET /orders?limit=20` | Latest orders from the database (limit 1-200) | 200, 400 |
 | `GET /orders/stats` | Counts per status, in progress, completed, not completed and revenue over **all** orders (computed by the database) | 200 |
 | `GET /orders/{id}` | The order record plus live process status (active steps, incidents) from Camunda | 200, 404 |
@@ -532,6 +551,8 @@ The first order is placed right away. Requests are messages correlated by `subsc
 | `GET /ops/heatmap/{processId}?window=RUNNING` | Per step: `here` (instances there now), `incidents`, `completed`, `canceled`, `oldestSince`, and whether the newest version still has it; `window`: `RUNNING`, `DAY` (started in the last 24 hours) or `ALL`. Also `instances` and `withIncident` | 200, 400, 409 for an unknown process |
 | `GET /ops/heatmap/{processId}/steps/{elementId}?limit=10` | The instances at that step, the longest-waiting first (limit 1-50), with their order where there is one | 200, 400, 409 |
 | `GET /ops/heatmap/{processId}/diagram` | The newest version's BPMN XML | 200, 409 |
+| `POST /shipping/quote` | Body `{"shippingCountry": "NL", "expressShipping": false, "items": [...]}`: evaluates the `shipping-carrier` decisions; `choice` (carrier, service, cost, days) and every evaluated decision with inputs and matched rule | 200, 400 |
+| `GET /orders/{id}/shipping-decision` | What "Choose carrier" decided for the order, decision by decision; `decided: false` before the order ships | 200, 404 |
 | `GET /actuator/health` | Health check (no login needed) | 200 |
 
 Errors use the standard `application/problem+json` format. If Camunda can't be reached, the API answers 502.

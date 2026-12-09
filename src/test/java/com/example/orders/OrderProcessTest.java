@@ -82,6 +82,7 @@ class OrderProcessTest {
   @Autowired private com.example.orders.process.SupportProcessService supportProcess;
   @Autowired private com.example.orders.process.OpsProcessService ops;
   @Autowired private com.example.orders.process.HeatmapService heatmaps;
+  @Autowired private com.example.orders.process.ShippingDecision shippingDecision;
   @Autowired private com.example.orders.suppliers.QuoteService quotes;
   @Autowired private com.example.orders.suppliers.SupplierPortal supplierPortal;
   @Autowired private com.example.orders.suppliers.SupplierSimulator supplierSimulator;
@@ -247,6 +248,43 @@ class OrderProcessTest {
     assertThat(instance)
         .hasTerminatedElements("UserTask_ApproveOrder")
         .hasActiveElements("UserTask_ApproveOrder"); // the review ran again and opened the approval again
+  }
+
+  // ---------- Shipping carrier (business rule task calling a decision requirements graph) ----------
+
+  @Test
+  void theCarrierIsChosenByTheDecisionGraph() {
+    Map<String, Object> variables = orderVariables("ORD-SC1", 50.0, "STANDARD", "VISA", null,
+        List.of(new OrderItem("SKU-1", 1)));
+    variables.put("shippingCountry", "NL");
+    variables.put("expressShipping", false);
+    ProcessInstanceEvent instance = client.newCreateInstanceCommand().bpmnProcessId("order-process")
+        .latestVersion().variables(variables).send().join();
+    assertThat(instance).hasActiveElements("CallActivity_ShipAndDeliver");
+
+    // "Choose carrier" ran in the shipping child before "Ship order", which records the choice
+    org.awaitility.Awaitility.await().untilAsserted(() -> {
+      var order = orders.get("ORD-SC1");
+      Assertions.assertThat(order.getCarrier()).isEqualTo("DHL");
+      Assertions.assertThat(order.getCarrierService()).isEqualTo("Europaket");
+      Assertions.assertThat(order.getShippingCost()).isEqualByComparingTo("12.90");
+    });
+    var explanation = org.awaitility.Awaitility.await().ignoreExceptions()
+        .until(() -> shippingDecision.forOrder(instance.getProcessInstanceKey()), java.util.Optional::isPresent).get();
+    Assertions.assertThat(explanation.decisions()).extracting(d -> d.decisionId())
+        .containsExactlyInAnyOrder("parcelSize", "shippingZone", "shipping-carrier");
+  }
+
+  @Test
+  void aQuoteEvaluatesTheRequiredDecisionsFirst() {
+    var quote = shippingDecision.quote("DE", true, List.of(new OrderItem("SKU-1", 7)));
+    Assertions.assertThat(quote.choice().carrier()).isEqualTo("DHL");
+    Assertions.assertThat(quote.choice().service()).isEqualTo("Express");
+    Assertions.assertThat(quote.decisions()).extracting(d -> d.decisionId())
+        .containsExactly("parcelSize", "shippingZone", "shipping-carrier");
+    Assertions.assertThat(quote.decisions().get(0).ruleId()).isEqualTo("Rule_Large");
+    Assertions.assertThat(shippingDecision.quote("US", false, List.of(new OrderItem("SKU-1", 1))).choice().cost())
+        .isEqualByComparingTo("39.90");
   }
 
   @Test

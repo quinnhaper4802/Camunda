@@ -92,6 +92,8 @@ public class OrderController {
     long processInstanceKey = process.start(orderId, request);
     OrderEntity order = orders.register(orderId, processInstanceKey, "api",
         request.customerEmail(), tier, request.amount());
+    order = orders.recordShippingRequest(orderId, OrderProcessService.shippingCountry(request),
+        Boolean.TRUE.equals(request.expressShipping()));
 
     return ResponseEntity.created(URI.create("/orders/" + orderId)).body(OrderView.of(order));
   }

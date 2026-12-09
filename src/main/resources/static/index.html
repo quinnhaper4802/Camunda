@@ -143,6 +143,12 @@
           <h3>Details</h3>
           <dl class="facts" id="dFacts"></dl>
 
+          <details class="ship-why" id="dShipWhy" hidden>
+            <summary>Why this carrier</summary>
+            <p class="small muted">The "Choose carrier" business rule task called <code>shipping-carrier</code>, which needs two other decisions. Camunda evaluated them in this order:</p>
+            <ol class="decision-chain" id="dShipChain"></ol>
+          </details>
+
           <div id="dReturnsBox" hidden>
             <h3>Returns</h3>
             <ul class="stock-lines" id="dReturns"></ul>
@@ -581,6 +587,24 @@
         <label class="wide">Shipping address
           <input name="shippingAddress" maxlength="300" placeholder="Street, postcode and city" autocomplete="street-address">
         </label>
+        <label>Destination country
+          <select name="shippingCountry">
+            <option value="DE">Germany</option>
+            <option value="AT">Austria</option>
+            <option value="FR">France</option>
+            <option value="NL">Netherlands</option>
+            <option value="IT">Italy</option>
+            <option value="PL">Poland</option>
+            <option value="CH">Switzerland</option>
+            <option value="GB">United Kingdom</option>
+            <option value="US">United States</option>
+            <option value="JP">Japan</option>
+          </select>
+        </label>
+        <label class="check inline-check">
+          <input type="checkbox" name="expressShipping">
+          Express shipping
+        </label>
       </div>
 
       <p class="label">Items <span class="muted">(SKUs starting with OOS- are out of stock)</span></p>
@@ -593,6 +617,7 @@
       </label>
 
       <div class="price-preview" id="pricePreview" aria-live="polite" hidden></div>
+      <div class="ship-preview" id="shipPreview" aria-live="polite" hidden></div>
 
       <p class="note">Orders over 1,000 EUR from standard customers get an AI risk review, then wait for approval.</p>
 

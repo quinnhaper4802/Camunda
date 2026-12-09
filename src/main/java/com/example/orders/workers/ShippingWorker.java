@@ -59,6 +59,7 @@ public class ShippingWorker {
     String trackingNumber = order.trackingNumber() != null
         ? order.trackingNumber()
         : "TRK-" + ThreadLocalRandom.current().nextInt(100_000, 999_999);
+    recordCarrier(order.orderId(), job.getVariablesAsMap().get("shipping"));
     orders.recordShipment(order.orderId(), trackingNumber);
     inventory.commit(order.orderId()); // the goods left the warehouse: no longer releasable
     LOG.info("[ship-order] order={} shipped, tracking={}", order.orderId(), trackingNumber);
@@ -67,5 +68,17 @@ public class ShippingWorker {
         .variables(Map.of("trackingNumber", trackingNumber))
         .send()
         .join();
+  }
+
+  /** The result of the "Choose carrier" business rule task: {carrier, service, cost, days}. */
+  private void recordCarrier(String orderId, Object shipping) {
+    if (shipping instanceof Map<?, ?> choice && choice.get("carrier") != null) {
+      Object cost = choice.get("cost");
+      Object days = choice.get("days");
+      orders.recordCarrier(orderId, String.valueOf(choice.get("carrier")),
+          choice.get("service") == null ? null : String.valueOf(choice.get("service")),
+          cost instanceof Number n ? new java.math.BigDecimal(n.toString()).setScale(2, java.math.RoundingMode.HALF_UP) : null,
+          days instanceof Number d ? d.intValue() : null);
+    }
   }
 }

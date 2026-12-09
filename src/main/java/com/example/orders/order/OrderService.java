@@ -152,6 +152,19 @@ public class OrderService {
    * number and is refused, never half of each.
    */
   @Transactional
+  public OrderEntity recordShippingRequest(String orderId, String country, boolean express) {
+    OrderEntity order = getForUpdate(orderId);
+    order.setShippingRequest(country, express);
+    return order;
+  }
+
+  /** What the "Choose carrier" decision picked. Same values on a retried job, so it can run twice. */
+  @Transactional
+  public void recordCarrier(String orderId, String carrier, String service, BigDecimal cost, Integer days) {
+    repository.findForUpdate(orderId).ifPresent(order -> order.setCarrier(carrier, service, cost, days));
+  }
+
+  @Transactional
   public void recordShipment(String orderId, String trackingNumber) {
     repository.findForUpdate(orderId).ifPresentOrElse(order -> {
       order.setTrackingNumber(trackingNumber);

@@ -113,6 +113,24 @@ public class OrderEntity {
   @Column(length = 300)
   private String shippingAddress;
 
+  /** Where to and how fast: the inputs of the "Choose carrier" decision (null: Germany, standard). */
+  @Column(length = 2)
+  private String shippingCountry;
+
+  private Boolean expressShipping;
+
+  /** What the "Choose carrier" decision picked; recorded by "Ship order". */
+  @Column(length = 40)
+  private String carrier;
+
+  @Column(length = 60)
+  private String carrierService;
+
+  @Column(precision = 12, scale = 2)
+  private BigDecimal shippingCost;
+
+  private Integer deliveryDays;
+
   /** The address the parcel was handed over with (set by "Ship order"). */
   @Column(length = 300)
   private String shippedTo;
@@ -256,6 +274,24 @@ public class OrderEntity {
         byRound.entrySet().stream().map(e -> e.getKey() + ":" + e.getValue()).toList());
   }
   public String getShippingAddress() { return shippingAddress; }
+  public String getShippingCountry() { return shippingCountry; }
+  public boolean isExpressShipping() { return Boolean.TRUE.equals(expressShipping); }
+  public String getCarrier() { return carrier; }
+  public String getCarrierService() { return carrierService; }
+  public BigDecimal getShippingCost() { return shippingCost; }
+  public Integer getDeliveryDays() { return deliveryDays; }
+
+  void setShippingRequest(String country, boolean express) {
+    this.shippingCountry = country;
+    this.expressShipping = express;
+  }
+
+  void setCarrier(String carrier, String service, BigDecimal cost, Integer days) {
+    this.carrier = carrier;
+    this.carrierService = service;
+    this.shippingCost = cost;
+    this.deliveryDays = days;
+  }
   public String getShippedTo() { return shippedTo; }
   public int getAddressChanges() { return addressChanges == null ? 0 : addressChanges; }
   public String getAddressChangeNote() { return addressChangeNote; }

@@ -554,6 +554,7 @@ function select(orderId) {
   state.detail = null;
   state.repair = null;
   $("dRepair").hidden = true;
+  $("dShipWhy").hidden = true;
   $("dComment").value = "";
   $("dApprover").value = localStorage.getItem("approverName") || "";
   renderTable();
@@ -689,6 +690,7 @@ function renderDetail() {
     ["Decided by", deciders(order).filter((n) => n !== "unknown").join(", ") || null],
     ["Approval deadline", order.approvalDueAt && !waitingApproval ? approvalHistory(order) : null],
     ["Recalled product", order.recalledSku ? `${order.recalledSku}: order stopped by the recall` : null],
+    ["Shipping", shippingText(order)],
     ["Tracking", order.trackingNumber],
     ["Last message", order.lastNotification],
     ["Updated", ago(order.updatedAt)],
@@ -698,6 +700,7 @@ function renderDetail() {
   renderOrderReturns(order);
   renderOrderSupport(order);
   renderAddress(order);
+  loadShipWhy(order);
 
   // Actions
   const final = FINAL.has(order.status);
@@ -1701,6 +1704,7 @@ function scheduleQuote() {
 
 async function updateQuote() {
   const body = orderBody();
+  updateShipQuote(body);
   const box = $("pricePreview");
   if (!(body.amount > 0) || body.items.some((i) => !i.sku || !(i.quantity > 0))) { box.hidden = true; return; }
   const seq = ++quoteSeq;
@@ -1735,6 +1739,63 @@ async function updateQuote() {
   }
 }
 
+// Shipping preview: evaluates the shipping-carrier decision graph via POST /shipping/quote
+let shipSeq = 0;
+
+async function updateShipQuote(body) {
+  const box = $("shipPreview");
+  if (body.items.some((i) => !i.sku || !(i.quantity > 0))) { box.hidden = true; return; }
+  const seq = ++shipSeq;
+  try {
+    const q = await api("/shipping/quote", { method: "POST",
+      body: { shippingCountry: body.shippingCountry, expressShipping: body.expressShipping, items: body.items } });
+    if (seq !== shipSeq) return;
+    const by = Object.fromEntries(q.decisions.map((d) => [d.decisionId, d]));
+    const out = (id) => by[id] && by[id].outputs.length ? by[id].outputs[0].value.replace(/"/g, "") : "?";
+    const c = q.choice;
+    box.innerHTML = c
+      ? `<strong>${escapeHtml(c.carrier)} ${escapeHtml(c.service)}</strong>, ${escapeHtml(c.days)} day${c.days === 1 ? "" : "s"} · carrier charges the shop ${eur.format(c.cost)}
+         <span class="muted">(zone ${escapeHtml(out("shippingZone"))}, parcel ${escapeHtml(out("parcelSize"))}${body.expressShipping ? ", express" : ""})</span>`
+      : `<span class="muted">No carrier rule matched</span>`;
+    box.hidden = false;
+  } catch (e) {
+    if (seq !== shipSeq) return;
+    box.hidden = true;
+  }
+}
+
+function renderShipWhy(orderId, res) {
+  if (state.selectedId !== orderId) return;
+  const box = $("dShipWhy");
+  box.hidden = !res || !res.decided;
+  if (box.hidden) return;
+  $("dShipChain").innerHTML = res.decisions.map((d) => `
+    <li>
+      <strong>${escapeHtml(d.name || d.decisionId)}</strong>
+      <span class="muted">(${escapeHtml(d.decisionId)})</span>
+      <div class="small">In: ${d.inputs.map((i) => `${escapeHtml(i.name)} = <code>${escapeHtml(i.value)}</code>`).join(", ") || "–"}</div>
+      <div class="small">Rule ${escapeHtml(d.ruleIndex ?? "–")} (${escapeHtml(d.ruleId || "none matched")}) gave ${d.outputs.map((o) => `${escapeHtml(o.name)} = <code>${escapeHtml(o.value)}</code>`).join(", ") || "nothing"}</div>
+    </li>`).join("");
+}
+
+function loadShipWhy(order) {
+  const id = order.orderId;
+  if (!order.shipping || !order.shipping.carrier) { $("dShipWhy").hidden = true; return; }
+  if (state.shipWhy && state.shipWhy.orderId === id) { renderShipWhy(id, state.shipWhy); return; }
+  api(`/orders/${encodeURIComponent(id)}/shipping-decision`)
+    .then((res) => { if (res.decided) state.shipWhy = res; renderShipWhy(id, res); })
+    .catch(() => {});
+}
+
+function shippingText(order) {
+  const s = order.shipping;
+  if (!s) return null;
+  const to = `to ${s.country}${s.express ? ", express" : ""}`;
+  return s.carrier
+    ? `${s.carrier} ${s.service || ""} ${to}, ${s.days} day${s.days === 1 ? "" : "s"} · carrier cost ${eur.format(s.cost)}`
+    : `${to} (the carrier is chosen when the order ships)`;
+}
+
 // ---------- New order dialog ----------
 
 function addItemRow(sku = "", quantity = 1) {
@@ -1765,6 +1826,8 @@ function applyPreset(name) {
   form.simulateShippingOutage.checked = !!p.outage;
   form.promoCode.value = p.promoCode || "";
   form.giftCardCode.value = "";
+  form.shippingCountry.value = "DE";
+  form.expressShipping.checked = false;
   $("itemRows").innerHTML = "";
   p.items.forEach(([sku, q]) => addItemRow(sku, q));
   scheduleQuote();
@@ -1808,6 +1871,8 @@ function orderBody() {
   if (giftCard) body.giftCardCode = giftCard;
   const address = form.shippingAddress.value.trim();
   if (address) body.shippingAddress = address;
+  body.shippingCountry = form.shippingCountry.value;
+  body.expressShipping = form.expressShipping.checked;
   return body;
 }
 

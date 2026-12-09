@@ -80,6 +80,7 @@ class OrderApiTest {
     when(orders.register(any(), any(), eq("api"), eq("ana@example.com"), eq("STANDARD"), eq(250.0)))
         .thenReturn(order);
     when(process.start(any(), any())).thenReturn(42L);
+    when(orders.recordShippingRequest(any(), eq("DE"), eq(false))).thenReturn(order); // no country given: Germany
 
     mvc.perform(post("/orders").with(auth()).contentType(MediaType.APPLICATION_JSON).content(VALID_ORDER))
         .andExpect(status().isCreated())
@@ -90,6 +91,16 @@ class OrderApiTest {
     verify(process).start(any(), any());
     verify(orders).register(any(), isNull(), eq("api"), any(), any(), any());
     verify(orders).register(any(), eq(42L), eq("api"), any(), any(), any());
+    verify(orders).recordShippingRequest(any(), eq("DE"), eq(false));
+  }
+
+  @Test
+  void aShippingCountryMustBeTwoLetters() throws Exception {
+    mvc.perform(post("/orders").with(auth()).contentType(MediaType.APPLICATION_JSON)
+            .content("{\"shippingCountry\": \"Germany\", " + VALID_ORDER.strip().substring(1)))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.errors.shippingCountry").exists());
+    verify(process, never()).start(any(), any());
   }
 
   @Test
