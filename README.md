@@ -144,6 +144,7 @@ support-case:     (customer complained) → [Tell customer: we're on it]
 | Cycle times: process instances by end date, end events matched to the instance end, step durations per element type (`newProcessInstanceSearchRequest`, `newElementInstanceSearchRequest`) | `process/CycleTimes.java`, `api/CycleTimeController.java` |
 | What changed between versions: two BPMN documents compared element by element, element statistics of the older version (`newProcessDefinitionElementStatisticsRequest`) | `process/BpmnModel.java`, `process/VersionChanges.java`, `api/VersionChangesController.java` |
 | Find instances: the process instance search's variable filter (`ProcessInstanceFilter.variables` with `eq`/`like`), the variable search with a value filter, `processInstanceKey in (...)` | `process/InstanceFinder.java`, `api/FindController.java` |
+| Timers: timer definitions from each version's BPMN, the element they wait on from the element instance search, expressions evaluated with the instance's variables | `process/TimerSchedule.java`, `api/TimerController.java` |
 | Cluster: status, topology and usage metrics (`newStatusRequest`, `newTopologyRequest`, `newUsageMetricsRequest`), the client's configuration (`CamundaClient.getConfiguration()`) | `process/ClusterInfo.java`, `api/ClusterController.java` |
 | Customer messages: the job key as deduplication id for "Notify customer" workers (`ActivatedJob.getKey()`), an outbox table with a unique job key | `notifications/Outbox.java`, `api/NotificationController.java`, `workers/NotificationWorker.java` |
 | Path on the diagram: element instances per element, sequence flows taken, the BPMN of the instance's own version (`newProcessInstanceSequenceFlowsRequest`, `newProcessDefinitionGetXmlRequest`) | `process/InstancePath.java`, `api/PathController.java` |
@@ -236,6 +237,7 @@ Open **http://localhost:8081/** and log in when the browser asks (`api` / `api-s
 - see **how long** each process takes in the **Heatmap** tab: percentiles, by outcome, the slowest, running instances that take too long, and which steps the time goes to
 - see **what changed** between two versions of a process (elements, settings, flows) and which running instances a migration couldn't map
 - **find instances** of every process by a variable's value (an e-mail, a tracking number, a SKU) in the Ops tab, running or finished
+- see the **timers** waiting in running instances (Ops tab, and per order) and when each fires
 - check the **cluster** in the Ops tab: status, brokers, partitions and their leaders, usage, and the job worker settings
 - see what each customer was told in **Customer messages** (order details and Ops), sent once per job by the outbox even when Camunda hands a job out again
 - see an order's **path on the diagram**: the steps it went through and the sequence flows it took, on the version it runs on, and the same for its shipping instance
@@ -602,6 +604,20 @@ The search cuts long values short; "show all" reads the whole value (`GET /order
 
 A variable of a scope that still runs can be **changed** (`PUT /orders/{id}/variables` with `scopeKey`, `name` and the new value as JSON text), for example to fix bad data before retrying an incident. The app sends `newSetVariablesCommand(scopeKey)` with `local(true)`, so the value is set in exactly that scope and not passed up to a parent that has a variable of the same name. Only variables that exist can be changed. `orderId`, `returnId`, `caseId`, `subscriptionId` and `loopCounter` stay read-only: the app's database and the message subscriptions (`=orderId`) rely on them, and changing one would cut the instance off. Every change goes to the operator log with the old and the new value. The search shows the new value a moment later, so the app shows what it set for 30 seconds.
 
+### Timers
+
+**Timers** in the Ops tab lists the timers waiting in running instances and when each fires (`GET /ops/timers`, kept 10 seconds); the order details have a **Timers** box for the order's instances (`GET /orders/{id}/timers`). Camunda has no timer search, so the app works them out the way Camunda creates them:
+
+| Timer | Waits on | Fires |
+|---|---|---|
+| Timer catch event (`Waited too long`, `Wait for supplier delivery`, `Next delivery date`) | The event itself, active while the instance waits there | `timeDate`: at that date; `timeDuration`: that long after the event became active |
+| Boundary timer (`10 minutes` on "Wait for delivery confirmation", `Not decided in time` and `Remind (up to 3x)` on "Approve order") | The activity it is attached to (for a multi-instance activity, its body) | From when the activity became active; a cycle like `R3/PT2M` every 2 minutes, 3 times |
+| Timer start event (`Every 5 minutes` of stock-report) | Nothing: it starts instances | One period after the newest instance started |
+
+- The expression is evaluated with the instance's variables: a literal (`PT10M`), a variable (`=approvalEscalateAfter`) or texts and variables joined with `+` (`="R3/" + approvalRemindEvery`). Anything more complex shows "can't tell". Camunda evaluates it once, when the timer is created, so changing the variable later doesn't move the timer.
+- **Waiting**: due in the future. **Fired**: a non-interrupting timer that already fired; the activity goes on (the delivery reminder of most parcels). **All fired**: a cycle that used all its repetitions. **Late**: due more than 30 seconds ago and the element is still waiting, which points at a busy or stopped engine.
+- The element instances come from the element instance search (state `ACTIVE`, per process and element, up to 1,000 each); the timer definitions from each version's BPMN.
+
 ### Cluster
 
 At the bottom of the **Ops** tab, **Cluster** shows what the app runs against (`GET /ops/cluster`, kept 5 seconds):
@@ -778,6 +794,8 @@ The first order is placed right away. Requests are messages correlated by `subsc
 | `GET /ops/cycle-times/{processId}?window=WEEK&targetMinutes=` | Cycle times of the instances completed in the window (`DAY`, `WEEK`, `MONTH`): percentiles, distribution, by end event, slowest, running (oldest, older than p90), steps by total time, share within the target (1-43200 minutes) | 200, 400, 404 |
 | `GET /ops/processes/{processId}/changes?from=&to=` | What changed between two versions (default: the newest against the one before): elements added, removed, changed field by field, flows, whether the BPMN is identical, and the running instances of `from` a migration by id couldn't map | 200, 400, 404 |
 | `GET /ops/find?name=&value=&match=EXACT\|CONTAINS&state=&processId=&limit=25` | Process instances of all processes with a variable of this value (any variable without `name`), newest first, with the matching variables and the order, return or case each is about | 200, 400 |
+| `GET /ops/timers` | The timers waiting in running instances: per timer event (count, by status, next due), the next to fire, how many are late | 200 |
+| `GET /orders/{id}/timers` | The timers of the order's instance and the instance it called, with due time and status | 200, 404 |
 | `GET /ops/cluster` | The Camunda cluster: status, latency, brokers, partitions (leader, replicas, health), usage metrics (today, 7 and 30 days), client settings, warnings | 200 |
 | `GET /notifications?subjectType=&template=&limit=50` | The outbox: the latest customer messages (filter by `ORDER`, `RETURN`, `SUBSCRIPTION`, `CASE` and template), counts per template, repeated jobs not sent again | 200, 400 |
 | `GET /orders/{id}/notifications` (also `/returns/{id}`, `/subscriptions/{id}`, `/support-cases/{id}`) | The messages sent about it, oldest first, with the job key, element and repeats | 200, 404 |

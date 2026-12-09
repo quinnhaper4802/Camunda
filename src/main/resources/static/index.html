@@ -163,6 +163,12 @@
             <div id="dTimelineBody"><p class="muted small">Loading…</p></div>
           </details>
 
+          <details class="ship-why" id="dTimers">
+            <summary>Timers</summary>
+            <p class="small muted">The timers waiting in this order's instances (and the shipping instance it called), and when each fires.</p>
+            <div id="dTimersBody"><p class="muted small">Loading…</p></div>
+          </details>
+
           <details class="ship-why" id="dNotifications">
             <summary>Customer messages</summary>
             <p class="small muted">What the customer was told about this order, from the outbox: one message per "Notify customer" job. The job key is the deduplication id, so a job that comes again (its worker timed out, or completing it failed) is counted, not sent twice.</p>
@@ -658,6 +664,10 @@
         <div class="empty" id="jobEmpty"><p>Loading…</p></div>
       </div>
       <div id="jobFailures"></div>
+
+      <h3 class="ops-sub">Timers <span class="muted small">(worked out from the BPMN and the running instances)</span></h3>
+      <p class="muted small">Every timer waiting in a running instance and when it fires. Camunda has no timer search, so the app works them out the way Camunda creates them: the element a timer waits on (the timer event itself, or the activity a boundary timer is attached to), since when that element is active, and the timer's expression with the instance's variables. Camunda evaluates the expression once, when the timer is created: changing the variable later doesn't move the timer.</p>
+      <div id="timerBody"><p class="muted small">Loading…</p></div>
 
       <h3 class="ops-sub">Messages <span class="muted small">(Camunda message subscription search)</span></h3>
       <p class="muted small">A process instance that reaches a catch event or receive task opens a <strong>message subscription</strong>: it waits for that message with the correlation key it computed from its variables (for example <code>=orderId</code>). An event sub-process listens the whole time the instance runs. Per message: the elements that receive it, how many instances wait for it now and how many messages arrived.</p>

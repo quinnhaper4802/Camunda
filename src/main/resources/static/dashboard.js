@@ -569,6 +569,8 @@ function select(orderId) {
   $("dPathBody").innerHTML = "";
   $("dNotifications").open = false;
   $("dNotificationsBody").innerHTML = "";
+  $("dTimers").open = false;
+  $("dTimersBody").innerHTML = "";
   $("dComment").value = "";
   $("dApprover").value = localStorage.getItem("approverName") || "";
   renderTable();
@@ -1293,7 +1295,74 @@ function loadOps() {
   loadMessages();
   loadOutbox();
   loadCluster();
+  loadTimers();
   if (!state.ratesDirty) loadRates();
+}
+
+// ---------- Timers ----------
+
+const TIMER_STATUS = { WAITING: ["info", "waiting"], LATE: ["bad", "late"], FIRED: ["ok", "fired"], DONE: ["ok", "all fired"], UNKNOWN: ["warn", "can't tell"] };
+const TIMER_TYPE = { timeDuration: "after", timeDate: "at", timeCycle: "every" };
+
+function timerKind(t) {
+  if (t.kind === "START") return "starts an instance";
+  if (t.kind === "CATCH") return "timer event";
+  return `${t.interrupting ? "interrupting" : "non-interrupting"} on ${escapeHtml(t.waitsOnName || "")}`;
+}
+
+function dueText(t) {
+  if (!t.dueAt) return t.note ? `<span class="muted">${escapeHtml(t.note)}</span>` : '<span class="muted">—</span>';
+  const ms = new Date(t.dueAt) - Date.now();
+  return `<span title="${escapeHtml(dateTime.format(new Date(t.dueAt)))}">${ms >= 0 ? `in ${escapeHtml(duration(ms))}` : `${escapeHtml(duration(-ms))} ago`}</span>`;
+}
+
+function timerSubject(t) {
+  if (!t.subjectId) return t.kind === "START" ? '<span class="muted">next instance</span>' : `<code>${escapeHtml(t.processInstanceKey)}</code>`;
+  return t.subjectType === "ORDER" ? `<button type="button" class="link order-id" data-timer-order="${escapeHtml(t.subjectId)}">${escapeHtml(t.subjectId)}</button>` : escapeHtml(t.subjectId);
+}
+
+function loadTimers() {
+  return api("/ops/timers").then(renderTimers)
+    .catch((e) => { $("timerBody").innerHTML = `<p class="small bad-text">${escapeHtml(e.message)}</p>`; });
+}
+
+function renderTimers(o) {
+  const statuses = (by) => Object.entries(by).map(([s, n]) => `<span class="badge ${TIMER_STATUS[s][0]}">${count.format(n)} ${TIMER_STATUS[s][1]}</span>`).join(" ");
+  $("timerBody").innerHTML = `
+    <div class="ct-tiles">
+      <div class="ct-tile"><span class="muted small">Timers in running instances</span><strong>${count.format(o.total)}</strong></div>
+      <div class="ct-tile"><span class="muted small">Fire within an hour</span><strong>${count.format(o.dueWithinHour)}</strong></div>
+      <div class="ct-tile"><span class="muted small">Late</span><strong class="${o.late ? "bad-text" : ""}">${count.format(o.late)}</strong><span class="muted small">due over 30 s ago, still waiting</span></div>
+    </div>
+    ${o.truncated ? '<p class="small warn-text">More than 1,000 instances wait at one element: only the first 1,000 are counted.</p>' : ""}
+    <div class="table-wrap"><table class="small"><thead><tr><th>Timer</th><th>Fires</th><th class="num">Instances</th><th>Now</th><th>Next</th></tr></thead><tbody>
+      ${o.groups.map((g) => `<tr>
+        <td><strong>${escapeHtml(g.name || g.elementId)}</strong> <span class="muted">${escapeHtml(g.processId)}</span><div class="muted">${timerKind(g)}</div></td>
+        <td>${escapeHtml(TIMER_TYPE[g.type] || g.type)} <code>${escapeHtml(g.expression || "")}</code></td>
+        <td class="num">${count.format(g.count)}</td>
+        <td>${statuses(g.byStatus)}</td>
+        <td>${g.nextDueAt ? dueText({ dueAt: g.nextDueAt }) : '<span class="muted">—</span>'}</td>
+      </tr>`).join("") || '<tr><td colspan="5" class="muted">No timer is waiting.</td></tr>'}
+    </tbody></table></div>
+    ${o.next.length ? `<h4 class="small">Next to fire</h4>
+    <ul class="stock-lines timer-next">${o.next.slice(0, 12).map((t) => `<li class="outbox-item"><span class="badge ${TIMER_STATUS[t.status][0]}">${escapeHtml(TIMER_STATUS[t.status][1])}</span> ${dueText(t)} · ${timerSubject(t)} <span class="small">${escapeHtml(t.name || t.elementId)}</span> <span class="muted small">${escapeHtml(t.processId)} · ${escapeHtml(t.value || t.expression || "")}</span></li>`).join("")}</ul>` : ""}`;
+  $("timerBody").querySelectorAll("[data-timer-order]").forEach((b) => b.addEventListener("click", () => { showView("orders"); select(b.dataset.timerOrder); }));
+}
+
+function loadOrderTimers() {
+  const id = state.selectedId;
+  if (!id || !$("dTimers").open) return;
+  api(`/orders/${encodeURIComponent(id)}/timers`)
+    .then((list) => {
+      if (state.selectedId !== id) return;
+      $("dTimersBody").innerHTML = list.length ? `<ul class="stock-lines">${list.map((t) => `
+        <li class="outbox-item"><span class="badge ${TIMER_STATUS[t.status][0]}">${escapeHtml(TIMER_STATUS[t.status][1])}</span>
+          <strong class="small">${escapeHtml(t.name || t.elementId)}</strong>
+          <span class="muted small">${escapeHtml(t.processId)}, ${timerKind(t)}, ${escapeHtml(TIMER_TYPE[t.type] || t.type)} ${escapeHtml(t.value || t.expression || "")}${t.fired != null ? ` · fired ${t.fired} of ${t.repetitions ?? "∞"}` : ""}</span>
+          <span class="small">${t.status === "FIRED" || t.status === "DONE" ? escapeHtml(t.note || "") : dueText(t)}</span></li>`).join("")}</ul>`
+        : '<p class="muted small">No timer is waiting in this order\'s instances.</p>';
+    })
+    .catch((e) => { $("dTimersBody").innerHTML = `<p class="small bad-text">${escapeHtml(e.message)}</p>`; });
 }
 
 // ---------- Ops: find instances by variable ----------
@@ -3151,6 +3220,7 @@ function init() {
   $("dVariables").addEventListener("toggle", loadVariables);
   $("dPath").addEventListener("toggle", () => loadPath());
   $("dNotifications").addEventListener("toggle", loadOrderNotifications);
+  $("dTimers").addEventListener("toggle", loadOrderTimers);
   $("dVariablesBody").addEventListener("click", variableClick);
   $("msgForm").addEventListener("submit", sendMessage);
   $("findForm").addEventListener("submit", findInstances);

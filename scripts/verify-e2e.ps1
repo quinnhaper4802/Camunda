@@ -1410,6 +1410,27 @@ if ($vcDefs.Count -lt 2) {
 $sc = Invoke-RestMethod -Uri "$BaseUrl/ops/processes/shipping-process/changes?from=1" -Headers $auth -ErrorAction SilentlyContinue
 Check "an unknown process 404; shipping-process compares too" ((Get-StatusCode GET "$BaseUrl/ops/processes/nope/changes") -eq 404 -and ($null -eq $sc -or $sc.processId -eq "shipping-process"))
 
+Write-Host "`n43. Timers (worked out from the BPMN and the running instances)"
+$tmOrder = New-Order @{ customerEmail = "timers-$(Get-Random -Maximum 99999999)@example.com"; amount = 40; items = $item }
+Wait-Order $tmOrder { param($o) Has-Step $o "ReceiveTask_AwaitDelivery" } | Out-Null
+$deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+do { $tm = @(Invoke-RestMethod -Uri "$BaseUrl/orders/$tmOrder/timers" -Headers $auth | Where-Object { $_ }); if ($tm.Count -ge 1 -and $tm[0].subjectId) { break }; Start-Sleep -Milliseconds 500 } while ((Get-Date) -lt $deadline)
+$t = $tm[0]
+Check "the order waits for its delivery: one timer, the shipping instance's 10-minute check, waiting" ($tm.Count -eq 1 -and $t.processId -eq "shipping-process" -and $t.elementId -eq "Boundary_DeliveryOverdue" -and $t.kind -eq "BOUNDARY" -and -not $t.interrupting -and $t.waitsOn -eq "ReceiveTask_AwaitDelivery" -and $t.value -eq "PT10M" -and $t.status -eq "WAITING" -and $t.subjectId -eq $tmOrder) "count=$($tm.Count) p=$($t.processId -eq "shipping-process") e=$($t.elementId -eq "Boundary_DeliveryOverdue") k=$($t.kind -eq "BOUNDARY") i=$(-not $t.interrupting) w=$($t.waitsOn -eq "ReceiveTask_AwaitDelivery") v=$($t.value -eq "PT10M") s=$($t.status -eq "WAITING") subj=[$($t.subjectId)] order=[$tmOrder]"
+$ei = (Invoke-RestMethod -Method Post -Uri "$CamundaUrl/v2/element-instances/search" -ContentType "application/json" -Body (@{ filter = @{ processInstanceKey = "$($t.processInstanceKey)"; elementId = "ReceiveTask_AwaitDelivery"; state = "ACTIVE" } } | ConvertTo-Json)).items[0]
+$since = [DateTimeOffset]::Parse($t.waitingSince); $due = [DateTimeOffset]::Parse($t.dueAt)
+Check "it waits since the receive task became active (Camunda's element instance) and fires 10 minutes later" ($ei -and [math]::Abs(($since - [DateTimeOffset]::Parse($ei.startDate)).TotalSeconds) -lt 1 -and [math]::Abs(($due - $since).TotalMinutes - 10) -lt 0.01) "since=$($t.waitingSince) element=$($ei.startDate)"
+$to = Invoke-RestMethod -Uri "$BaseUrl/ops/timers" -Headers $auth
+$g = @($to.groups | Where-Object { $_.processId -eq "shipping-process" -and $_.elementId -eq "Boundary_DeliveryOverdue" })[0]
+$sum = ($to.groups | ForEach-Object { $_.count } | Measure-Object -Sum).Sum
+Check "the overview counts the delivery check among all timers, and the groups add up" ($g -and $g.count -ge 1 -and $g.byStatus.WAITING -ge 1 -and $g.nextDueAt -and $sum -eq $to.total -and $to.dueWithinHour -le $to.total) "group=$($g.count) total=$($to.total) sum=$sum"
+Check "next to fire: sorted by due time" (@($to.next).Count -lt 2 -or (@($to.next | Where-Object { $_.dueAt }) | ForEach-Object { [DateTimeOffset]::Parse($_.dueAt) } | Sort-Object | Select-Object -First 1) -eq [DateTimeOffset]::Parse(@($to.next | Where-Object { $_.dueAt })[0].dueAt))
+Post-Action $tmOrder "delivery-confirmed"
+Wait-Order $tmOrder { param($o) $o.order.status -eq "COMPLETED" } | Out-Null
+$deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+do { $tmAfter = (Invoke-WebRequest -UseBasicParsing -Uri "$BaseUrl/orders/$tmOrder/timers" -Headers $auth).Content; if ($tmAfter.Trim() -eq "[]") { break }; Start-Sleep -Milliseconds 500 } while ((Get-Date) -lt $deadline)
+Check "delivered: no timer left; unknown order 404" ($tmAfter.Trim() -eq "[]" -and (Get-StatusCode GET "$BaseUrl/orders/ORD-NOPE0000/timers") -eq 404) "got $tmAfter"
+
 Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc repairs=$rp1,$rp2,$rp3 heatmap=$hm1 shipping=$sc1 photos=$phRet bulk=$bk1,$bk2,$bk3 tasks=$tk1 rates=$rtOrder messages=$msgOrder variables=$varOrder path=$pathOrder outbox=$nbOrder find=$fdOrder"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."
 if ($script:failures -gt 0) { Write-Host "`n$($script:failures) check(s) FAILED" -ForegroundColor Red; exit 1 }
