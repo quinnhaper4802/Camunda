@@ -10,7 +10,7 @@
     .\scripts\verify-e2e.ps1 -BackorderGiveUpSeconds 45   # app started with APP_BACKORDER_MAX_WAIT=45s
     .\scripts\verify-e2e.ps1 -ApprovalEscalationSeconds 30   # app started with APP_APPROVAL_ESCALATE_AFTER=30s (and e.g. APP_APPROVAL_REMIND_EVERY=10s)
 
-  Takes about 6 minutes (the AI review and shipping outage retries use backoffs; a subscription waits for its 30 s timer).
+  Takes about 8 minutes (the AI review and shipping outage retries use backoffs; a subscription waits for its 30 s timer).
 #>
 param(
   [string]$BaseUrl = "http://localhost:8081",
@@ -971,7 +971,62 @@ Receive-AndInspect $phRet $true "DAMAGED" "Photos confirm transport damage"
 $r = Wait-Return $phRet { param($r) $r.return.status -eq "REFUNDED" }
 Check "after the inspection the photos stay, but none can be added or removed (409)" ($r.return.status -eq "REFUNDED" -and @($r.photos).Count -eq 5 -and (Send-Photo $phRet $png "late.png" "image/png").code -eq 409 -and (Get-StatusCode "DELETE" "$BaseUrl$($up.body.url)") -eq 409 -and (Get-PhotoBytes $up.body.url).code -eq 200)
 
-Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc repairs=$rp1,$rp2,$rp3 heatmap=$hm1 shipping=$sc1 photos=$phRet"
+Write-Host "`n29. Bulk actions (Camunda batch operations on selected orders only)"
+function Get-Bulk($key) { Invoke-RestMethod -Uri "$BaseUrl/ops/bulk/$key" -Headers $auth }
+function Wait-Bulk($key) {
+  $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+  do {
+    try { $b = Get-Bulk $key; if ($b.state -in @("COMPLETED", "PARTIALLY_COMPLETED", "FAILED", "CANCELED")) { return $b } } catch { }
+    Start-Sleep -Milliseconds 1000
+  } while ((Get-Date) -lt $deadline)
+  return $b
+}
+function Get-Candidates($kind) { @(Invoke-RestMethod -Uri "$BaseUrl/ops/bulk/candidates?kind=$kind&limit=50" -Headers $auth | ForEach-Object { $_ }) }
+
+$bk1 = New-Order @{ customerEmail = $email; amount = 40; items = $item; simulateShippingOutage = $true }
+$bk2 = New-Order @{ customerEmail = $email; amount = 40; items = $item; simulateShippingOutage = $true }
+$bk3 = New-Order @{ customerEmail = $email; amount = 40; items = $item }
+$deadline = (Get-Date).AddSeconds(90)
+do {
+  $cands = Get-Candidates "INCIDENT"
+  $mine = @($cands | Where-Object { $_.orderId -in @($bk1, $bk2) })
+  if ($mine.Count -lt 2) { Start-Sleep -Seconds 2 }
+} until ($mine.Count -eq 2 -or (Get-Date) -gt $deadline)
+Check "orders with a shipping outage are listed as candidates, the incident in shipping-process" ($mine.Count -eq 2 -and @($mine | Where-Object { $_.incident -and $_.incidentIn -eq "shipping-process" }).Count -eq 2)
+Wait-Order $bk3 { param($o) Has-Step $o "ReceiveTask_AwaitDelivery" } | Out-Null
+
+$x = Post-Support "/ops/bulk" @{ action = "RETRY_INCIDENTS"; orderIds = @($bk1, $bk2, $bk3, "ORD-NOPE") }
+$batch = @($x.body.batches)
+$reasons = @($x.body.skipped | ForEach-Object { "$($_.orderId): $($_.reason)" })
+Check "retry: one batch for exactly the two shipping instances with an incident" ($x.code -eq 200 -and $batch.Count -eq 1 -and $batch[0].total -eq 2 -and @($batch[0].items | Where-Object { $_.processId -eq "shipping-process" -and $_.orderId -in @($bk1, $bk2) }).Count -eq 2)
+Check "retry: an order without incident and an unknown order are skipped, with the reason" ($reasons -contains "${bk3}: No open incident." -and $reasons -contains "ORD-NOPE: Unknown order.")
+$done = Wait-Bulk $batch[0].batchOperationKey
+Check "the batch operation completes, instance by instance" ($done.state -eq "COMPLETED" -and $done.completed -eq 2 -and $done.failed -eq 0)
+$o1 = Wait-Order $bk1 { param($o) $o.order.trackingNumber }
+$o2 = Wait-Order $bk2 { param($o) $o.order.trackingNumber }
+Check "both orders ship after the retry" ($o1.order.trackingNumber -like "TRK-*" -and $o2.order.trackingNumber -like "TRK-*")
+$recent = @(Invoke-RestMethod -Uri "$BaseUrl/ops/bulk?limit=5" -Headers $auth | ForEach-Object { $_ })
+Check "the bulk action is in the list, and in each order's operator log" (@($recent | Where-Object { $_.batchOperationKey -eq $batch[0].batchOperationKey }).Count -eq 1 -and @((Get-Repair $bk1).history | Where-Object { $_.action -eq "BULK_RETRY_INCIDENTS" }).Count -eq 1)
+
+$x = Post-Support "/ops/bulk" @{ action = "MOVE_TO_LATEST"; orderIds = @($bk3) }
+Check "move: an order on the newest version has nothing to do (200, skipped)" ($x.code -eq 200 -and @($x.body.batches).Count -eq 0 -and $x.body.skipped[0].reason -eq "Already on the newest version.")
+# Only orders this script placed (in earlier runs) are moved
+$old = $null
+foreach ($c in (Get-Candidates "OUTDATED")) {
+  if ((Get-Order $c.orderId).order.customerEmail -eq $email) { $old = $c; break }
+}
+if ($old) {
+  $x = Post-Support "/ops/bulk" @{ action = "MOVE_TO_LATEST"; orderIds = @($old.orderId) }
+  $all = @($x.body.batches | ForEach-Object { Wait-Bulk $_.batchOperationKey })
+  $items = @($all | ForEach-Object { $_.items })
+  Check "move: an older order ($($old.orderId), v$($old.version)) migrates in one batch per version; each instance moved or failed with Camunda's reason" ($x.code -eq 200 -and $all.Count -ge 1 -and @($all | Where-Object { $_.state -notin @("COMPLETED", "PARTIALLY_COMPLETED", "FAILED") }).Count -eq 0 -and @($items | Where-Object { $_.state -eq "COMPLETED" -or ($_.state -eq "FAILED" -and $_.error) }).Count -eq $items.Count) "code=$($x.code) batches=$($all.Count) states=$(($all | ForEach-Object { $_.state }) -join ',') items=$(($items | ForEach-Object { $_.state }) -join ',')"
+} else {
+  Write-Host "  info  no order of this script on an older version to move"
+}
+Check "bulk: unknown action, no orders or more than 50: 400" ((Post-Support "/ops/bulk" @{ action = "CANCEL"; orderIds = @($bk3) }).code -eq 400 -and (Post-Support "/ops/bulk" @{ action = "RETRY_INCIDENTS"; orderIds = @() }).code -eq 400 -and (Post-Support "/ops/bulk" @{ action = "RETRY_INCIDENTS"; orderIds = @(1..51 | ForEach-Object { "ORD-$_" }) }).code -eq 400)
+Check "a batch this app didn't start: 404" ((Get-StatusCode "GET" "$BaseUrl/ops/bulk/1") -eq 404)
+
+Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc repairs=$rp1,$rp2,$rp3 heatmap=$hm1 shipping=$sc1 photos=$phRet bulk=$bk1,$bk2,$bk3"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."
 if ($script:failures -gt 0) { Write-Host "`n$($script:failures) check(s) FAILED" -ForegroundColor Red; exit 1 }
 Write-Host "`nAll checks passed" -ForegroundColor Green

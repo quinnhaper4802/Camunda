@@ -138,6 +138,7 @@ support-case:     (customer complained) → [Tell customer: we're on it]
 | Support case: an ad-hoc sub-process whose activities an agent picks through the API (`newActivateAdHocSubProcessActivitiesCommand`), each activation with its own local variables, `activeElementsCollection` for the steps a case starts with, a completion condition with `cancelRemainingInstances` | `AdHoc_HandleCase` in `support-case.bpmn`; `process/SupportProcessService.java`, `workers/SupportWorker.java`, `support/SupportCaseService.java` |
 | Repair a running instance: process instance modification (terminate one element, activate another, from your own app), incident retry (set a variable, update the job's retries, resolve the incident) | `process/OpsProcessService.java` (`skipShipping`, `rerunAiReview`, `retryShipping`), `ops/RepairService.java` |
 | Process instance migration: mapping instructions built from both versions' BPMN (same id and type), one instance at a time, Camunda's refusal shown as the reason | `process/OpsProcessService.java` (`migrateVersion`, `migrateToLatest`), `process/MigrationPlanner.java` |
+| Bulk actions: batch operations (`newCreateBatchOperationCommand`: `resolveIncident`, `migrateProcessInstance` with mapping instructions) filtered by an exact list of instance keys, progress and per-instance results (`newBatchOperationGetRequest`, `newBatchOperationItemsSearchRequest`) | `process/BatchOperations.java`, `ops/BulkActionService.java`, `api/BulkController.java` |
 | Process heatmap: process definition statistics per step (`newProcessDefinitionElementStatisticsRequest`, filtered to running instances or a time window), the element instance search sorted by start date for who waits longest, the BPMN diagram interchange drawn as SVG | `process/HeatmapService.java`, `api/HeatmapController.java`; `loadHeatmap`, `drawDiagram` in `static/dashboard.js` |
 | Shipping carrier: a business rule task calling a decision requirements graph (two required decisions feed the carrier table), evaluating the graph from your own app, the decision instance search that explains what was decided | `src/main/resources/camunda/shipping-carrier.dmn`, `Task_ChooseCarrier` in `shipping-process.bpmn`; `process/ShippingDecision.java`, `api/ShippingController.java` |
 | Photos on returns: Camunda's document store (`newCreateDocumentCommand` tied to the process instance, `newDocumentContentGetRequest`, `newDeleteDocumentCommand`), document references in a process variable, a `documentPreview` field in the user task form | `returns/ReturnPhotoService.java`, `api/ReturnController.java`; `inspect-return.form` |
@@ -462,6 +463,20 @@ How migration works here:
 
 Every repair and migration goes to the **operator log** (`GET /ops/log`, and the Repair box shows an order's own entries): what was done, to which instance, by whom (the logged-in user) and when. The search API lags a moment behind the engine, so the app remembers instances it just migrated and doesn't offer to move them again.
 
+### Bulk actions (batch operations)
+
+For many orders at once, the **Ops** tab lists running orders **with an incident** (in the order or its shipping instance) or **on an older version** (`GET /ops/bulk/candidates`). Tick the ones you want and pick an action (`POST /ops/bulk`, up to 50 orders):
+
+| Action | What the app sends to Camunda |
+|---|---|
+| Retry incidents (`RETRY_INCIDENTS`) | Turns a simulated shipping outage off on each shipping instance, then **one batch operation** that resolves the incidents (`newCreateBatchOperationCommand().resolveIncident()`). Camunda gives the failed jobs their retries back itself |
+| Move to newest version (`MOVE_TO_LATEST`) | **One migration batch per source version** (`migrateProcessInstance()` with the mapping instructions for the elements both versions share), for the order instance and its running children |
+
+- Every batch is filtered by the **exact list of instance keys** that were picked (`processInstanceKey in [...]`), never by a broad query, so it can't touch anything else.
+- Only instances that need it are included: Camunda flags a parent as "has incident" when only its child has one, so the app checks which instance owns the incident. Orders with nothing to do are listed as skipped, with the reason (no open incident, already on the newest version, not running, unknown).
+- Batch operations run in the background. The list under the table follows each one (`GET /ops/bulk`, every 2 seconds while one is running): Camunda's state, a progress bar and each instance's result, with Camunda's error for an instance that failed (for example a migration it refuses). The search data can say a batch finished before its items arrive, so the app shows it as running until they do.
+- Each batch is kept in the `bulk_actions` table, and every order it touched gets an entry in the operator log.
+
 ## Process heatmap
 
 The **Heatmap** tab answers "where are my orders, and where do they get stuck?" for each of the app's processes:
@@ -566,6 +581,10 @@ The first order is placed right away. Requests are messages correlated by `subsc
 | `GET /ops/processes` | For each process: newest version and the versions that still have running instances | 200 |
 | `POST /ops/migrations` | Body `{"processId": "order-process", "fromVersion": 6, "limit": 25}` (limit 1-100): moves up to `limit` running instances of that version to the newest version | 200 (`moved`, `refused` with reasons, `stillRunning`), 400, 409 if the version is the newest or the process unknown |
 | `GET /ops/log?limit=30` | The latest repairs and migrations (limit 1-200) | 200, 400 |
+| `GET /ops/bulk/candidates?kind=INCIDENT` | Running orders with an open incident (`INCIDENT`) or on an older version (`OUTDATED`), newest first (limit 1-50) | 200, 400 |
+| `POST /ops/bulk` | Body `{"action": "RETRY_INCIDENTS", "orderIds": ["ORD-..."]}` (or `MOVE_TO_LATEST`; 1-50 orders): starts Camunda batch operations on exactly those orders' instances; `batches` and `skipped` (with reasons) | 202 when a batch started, 200 when there was nothing to do, 400 |
+| `GET /ops/bulk?limit=10` | The latest bulk actions with their state, progress and each instance's result | 200, 400 |
+| `GET /ops/bulk/{batchOperationKey}` | One bulk action started by this app | 200, 404 |
 | `GET /ops/heatmap/{processId}?window=RUNNING` | Per step: `here` (instances there now), `incidents`, `completed`, `canceled`, `oldestSince`, and whether the newest version still has it; `window`: `RUNNING`, `DAY` (started in the last 24 hours) or `ALL`. Also `instances` and `withIncident` | 200, 400, 409 for an unknown process |
 | `GET /ops/heatmap/{processId}/steps/{elementId}?limit=10` | The instances at that step, the longest-waiting first (limit 1-50), with their order where there is one | 200, 400, 409 |
 | `GET /ops/heatmap/{processId}/diagram` | The newest version's BPMN XML | 200, 409 |

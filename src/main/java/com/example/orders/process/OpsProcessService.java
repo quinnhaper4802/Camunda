@@ -285,6 +285,16 @@ public class OpsProcessService {
     return moved.getProcessDefinitionKey();
   }
 
+  /** All versions of a process, oldest first (for bulk migrations). */
+  public List<ProcessDefinition> versionsOf(String processId) {
+    return definitions(processId);
+  }
+
+  /** The element ids two versions share: the mapping instructions of a migration between them. */
+  public List<String> commonElements(long sourceDefinitionKey, long targetDefinitionKey) {
+    return List.copyOf(MigrationPlanner.sameElements(nodes(sourceDefinitionKey), nodes(targetDefinitionKey)));
+  }
+
   /** All versions of a process, oldest first. */
   private List<ProcessDefinition> definitions(String processId) {
     return camunda.newProcessDefinitionSearchRequest()

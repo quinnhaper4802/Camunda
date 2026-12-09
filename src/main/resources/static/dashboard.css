@@ -396,3 +396,16 @@ svg.bpmn.fit { max-width: 100%; height: auto; }
 .photo-add { cursor: pointer; display: inline-block; margin-bottom: 12px; }
 .photo-add.busy { opacity: .5; pointer-events: none; }
 button.link.danger { color: var(--bad); align-self: flex-start; padding: 0; }
+
+/* Bulk actions (Camunda batch operations) */
+.bulk-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin: 8px 0; }
+.bulk-actions { display: flex; gap: 8px; }
+th.pick, td.pick { width: 32px; }
+.bulk-batches { list-style: none; margin: 12px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.bulk-batches > li { border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; }
+.bulk-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.bulk-head .badge { margin-left: auto; }
+.bulk-progress { display: flex; align-items: center; gap: 10px; margin: 6px 0 2px; }
+.bulk-progress progress { width: 200px; height: 8px; accent-color: var(--ok); }
+.bulk-items { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.bad-text { color: var(--bad); }

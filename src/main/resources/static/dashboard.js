@@ -1274,6 +1274,150 @@ function loadOps() {
   Promise.all([api("/ops/processes"), api("/ops/log?limit=30")])
     .then(([processes, log]) => { state.ops = processes; state.opsLog = log.entries; renderOps(); })
     .catch((e) => toast(e.message, true));
+  loadBulk();
+}
+
+// ---------- Ops: bulk actions (Camunda batch operations) ----------
+
+const BULK_LABEL = { RETRY_INCIDENTS: "Retry incidents", MOVE_TO_LATEST: "Move to newest version" };
+const BATCH_STATE = {
+  PENDING: { label: "Starting", tone: "info" }, CREATED: { label: "Created", tone: "info" },
+  ACTIVE: { label: "Running", tone: "info" }, SUSPENDED: { label: "Suspended", tone: "warn" },
+  COMPLETED: { label: "Completed", tone: "ok" }, PARTIALLY_COMPLETED: { label: "Partly completed", tone: "warn" },
+  FAILED: { label: "Failed", tone: "bad" }, CANCELED: { label: "Cancelled", tone: "" },
+};
+const ITEM_STATE = {
+  PENDING: { label: "Waiting", tone: "info" }, ACTIVE: { label: "Running", tone: "info" },
+  COMPLETED: { label: "Done", tone: "ok" }, FAILED: { label: "Failed", tone: "bad" },
+  SKIPPED: { label: "Skipped", tone: "warn" }, CANCELED: { label: "Cancelled", tone: "" },
+};
+const BATCH_RUNNING = new Set(["PENDING", "CREATED", "ACTIVE"]);
+let bulkTimer = null;
+
+function loadBulk() {
+  const kind = state.bulkKind || "INCIDENT";
+  return Promise.all([api(`/ops/bulk/candidates?kind=${kind}&limit=30`), api("/ops/bulk?limit=8")])
+    .then(([candidates, batches]) => {
+      if (kind !== (state.bulkKind || "INCIDENT")) return;
+      state.bulkCandidates = candidates;
+      state.bulkBatches = batches;
+      const shown = new Set(candidates.map((c) => c.orderId));
+      state.bulkSelected = new Set([...(state.bulkSelected || [])].filter((id) => shown.has(id)));
+      renderBulk();
+      scheduleBatchPoll();
+    })
+    .catch((e) => { $("bulkEmpty").hidden = false; $("bulkEmpty").innerHTML = `<p>${escapeHtml(e.message)}</p>`; });
+}
+
+/** While a batch is still running, follow it every 2 seconds (only the batch list). */
+function scheduleBatchPoll() {
+  clearTimeout(bulkTimer);
+  if (!(state.bulkBatches || []).some((b) => BATCH_RUNNING.has(b.state))) return;
+  bulkTimer = setTimeout(() => {
+    if (state.view !== "ops" || document.hidden) return;
+    api("/ops/bulk?limit=8").then((batches) => { state.bulkBatches = batches; renderBatches(); scheduleBatchPoll(); })
+      .catch(() => {});
+  }, 2000);
+}
+
+function renderBulk() {
+  const kind = state.bulkKind || "INCIDENT";
+  const list = state.bulkCandidates || [];
+  const sel = state.bulkSelected || new Set();
+  document.querySelectorAll("[data-bulk-kind]").forEach((c) => c.classList.toggle("active", c.dataset.bulkKind === kind));
+  $("bulkEmpty").hidden = list.length > 0;
+  $("bulkEmpty").innerHTML = `<p>${kind === "INCIDENT" ? "No running order has an open incident." : "Every running order is on the newest version."}</p>`;
+  $("bulkRows").innerHTML = list.map((c) => `
+    <tr>
+      <td class="pick"><input type="checkbox" data-bulk-order="${escapeHtml(c.orderId)}" aria-label="Select ${escapeHtml(c.orderId)}" ${sel.has(c.orderId) ? "checked" : ""}></td>
+      <td><button type="button" class="link order-id" data-open-order="${escapeHtml(c.orderId)}">${escapeHtml(c.orderId)}</button></td>
+      <td>${c.status ? badge(c.status) : ""}</td>
+      <td>v${escapeHtml(c.version)}${c.outdated ? ` <span class="muted">(newest v${escapeHtml(c.latestVersion)})</span>` : ' <span class="version-latest">newest</span>'}</td>
+      <td>${c.incident ? `<span class="badge bad">in ${escapeHtml(c.incidentIn)}</span>` : '<span class="muted">–</span>'}</td>
+    </tr>`).join("");
+  $("bulkRows").querySelectorAll("[data-bulk-order]").forEach((box) => box.addEventListener("change", () => {
+    if (box.checked) sel.add(box.dataset.bulkOrder); else sel.delete(box.dataset.bulkOrder);
+    state.bulkSelected = sel;
+    updateBulkButtons();
+  }));
+  $("bulkRows").querySelectorAll("[data-open-order]").forEach((b) => b.addEventListener("click", () => {
+    showView("orders"); select(b.dataset.openOrder);
+  }));
+  updateBulkButtons();
+  renderBatches();
+}
+
+function updateBulkButtons() {
+  const n = (state.bulkSelected || new Set()).size;
+  const list = state.bulkCandidates || [];
+  $("bulkAll").checked = list.length > 0 && n === list.length;
+  $("bulkAll").indeterminate = n > 0 && n < list.length;
+  $("bulkRetry").disabled = n === 0;
+  $("bulkMove").disabled = n === 0;
+  $("bulkRetry").textContent = `Retry incidents${n ? ` (${n})` : ""}`;
+  $("bulkMove").textContent = `Move to newest version${n ? ` (${n})` : ""}`;
+}
+
+function renderBatches() {
+  const batches = state.bulkBatches || [];
+  $("bulkBatches").innerHTML = batches.map((b) => {
+    const done = b.completed + b.failed + b.items.filter((i) => i.state === "SKIPPED" || i.state === "CANCELED").length;
+    return `
+    <li>
+      <div class="bulk-head">
+        <strong>${escapeHtml(BULK_LABEL[b.action] || b.action)}</strong>
+        <span class="muted small">${escapeHtml(b.label)} · batch ${escapeHtml(b.batchOperationKey)} · ${escapeHtml(ago(b.createdAt))} by ${escapeHtml(b.operator)}</span>
+        ${badge(b.state, BATCH_STATE)}
+      </div>
+      <div class="bulk-progress">
+        <progress max="${escapeHtml(b.total)}" value="${escapeHtml(done)}"></progress>
+        <span class="small">${escapeHtml(b.completed)} done${b.failed ? `, <span class="bad-text">${escapeHtml(b.failed)} failed</span>` : ""} of ${escapeHtml(b.total)}</span>
+      </div>
+      <details${b.failed ? " open" : ""}>
+        <summary class="small">Instances</summary>
+        <ul class="bulk-items">${b.items.map((i) => `
+          <li>${badge(i.state, ITEM_STATE)} <span class="order-id">${escapeHtml(i.orderId)}</span>
+            <span class="muted small">${escapeHtml(i.processId || "")} ${escapeHtml(i.processInstanceKey)}</span>
+            ${i.error ? `<div class="small bad-text">${escapeHtml(i.error)}</div>` : ""}</li>`).join("")}
+        </ul>
+      </details>
+    </li>`;
+  }).join("") || `<li class="muted small">No bulk actions yet.</li>`;
+}
+
+function runBulk(action) {
+  const ids = [...(state.bulkSelected || [])];
+  if (!ids.length) return;
+  const what = action === "RETRY_INCIDENTS"
+    ? "Retry the incidents of" : "Move to the newest version";
+  if (!confirm(`${what} ${ids.length} order${ids.length === 1 ? "" : "s"}? Camunda runs it as a batch operation on exactly these orders' instances.` +
+    (action === "RETRY_INCIDENTS" ? " A simulated shipping outage is switched off first." : ""))) return;
+  const button = action === "RETRY_INCIDENTS" ? $("bulkRetry") : $("bulkMove");
+  button.disabled = true;
+  api("/ops/bulk", { method: "POST", body: { action, orderIds: ids } })
+    .then((res) => {
+      state.bulkResult = res;
+      state.bulkSelected = new Set();
+      const started = res.batches.reduce((n, b) => n + b.total, 0);
+      toast(res.batches.length
+        ? `${BULK_LABEL[action]}: ${res.batches.length} batch${res.batches.length === 1 ? "" : "es"} for ${started} instance${started === 1 ? "" : "s"}` +
+          (res.skipped.length ? `, ${res.skipped.length} order${res.skipped.length === 1 ? "" : "s"} skipped` : "")
+        : `Nothing to do: ${res.skipped.length} order${res.skipped.length === 1 ? "" : "s"} skipped`, res.batches.length === 0);
+      renderBulkResult();
+      loadBulk();
+      setTimeout(loadOps, 3000);
+    })
+    .catch((e) => { toast(e.message, true); updateBulkButtons(); });
+}
+
+function renderBulkResult() {
+  const res = state.bulkResult;
+  $("bulkResult").hidden = !res || res.skipped.length === 0;
+  if ($("bulkResult").hidden) return;
+  const groups = {};
+  res.skipped.forEach((s) => { (groups[s.reason] = groups[s.reason] || []).push(s.orderId); });
+  $("bulkResult").innerHTML = `<strong>Skipped</strong><ul>${Object.entries(groups).map(([reason, ids]) => `
+    <li><strong>${ids.length} ×</strong> ${escapeHtml(reason)} <span class="muted">(${escapeHtml(ids.slice(0, 4).join(", "))}${ids.length > 4 ? ", …" : ""})</span></li>`).join("")}</ul>`;
 }
 
 function renderOps() {
@@ -2083,6 +2227,21 @@ function init() {
     if (button) runRepair(button, button.dataset.repair);
   });
   $("opsRefresh").addEventListener("click", loadOps);
+  document.querySelectorAll("[data-bulk-kind]").forEach((c) => c.addEventListener("click", () => {
+    state.bulkKind = c.dataset.bulkKind;
+    state.bulkSelected = new Set();
+    state.bulkCandidates = [];
+    $("bulkRows").innerHTML = "";
+    $("bulkEmpty").hidden = false;
+    $("bulkEmpty").innerHTML = "<p>Loading…</p>";
+    loadBulk();
+  }));
+  $("bulkAll").addEventListener("change", (e) => {
+    state.bulkSelected = new Set(e.target.checked ? (state.bulkCandidates || []).map((c) => c.orderId) : []);
+    renderBulk();
+  });
+  $("bulkRetry").addEventListener("click", () => runBulk("RETRY_INCIDENTS"));
+  $("bulkMove").addEventListener("click", () => runBulk("MOVE_TO_LATEST"));
   $("hmProcess").addEventListener("change", (e) => {
     state.hmProcess = e.target.value; state.hmStep = null; state.heat = null;
     $("hmStepBox").hidden = true;

@@ -473,6 +473,30 @@
 
       <div class="callout info" id="opsResult" hidden></div>
 
+      <h3 class="ops-sub">Bulk actions <span class="muted small">(Camunda batch operations)</span></h3>
+      <p class="muted small">Pick orders, then retry their incidents or move them to the newest version. Each action becomes a batch operation filtered by exactly the instances you picked; Camunda works through them in the background and reports each one.</p>
+      <div class="bulk-bar">
+        <div class="filters">
+          <button type="button" class="chip active" data-bulk-kind="INCIDENT">With an incident</button>
+          <button type="button" class="chip" data-bulk-kind="OUTDATED">On an older version</button>
+        </div>
+        <span class="bulk-actions">
+          <button type="button" id="bulkRetry" disabled>Retry incidents</button>
+          <button type="button" id="bulkMove" disabled>Move to newest version</button>
+        </span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th class="pick"><input type="checkbox" id="bulkAll" aria-label="Select all"></th><th>Order</th><th>Status</th><th>Version</th><th>Incident</th></tr>
+          </thead>
+          <tbody id="bulkRows"></tbody>
+        </table>
+        <div class="empty" id="bulkEmpty"><p>Loading…</p></div>
+      </div>
+      <div class="callout info" id="bulkResult" hidden></div>
+      <ul class="bulk-batches" id="bulkBatches"></ul>
+
       <h3 class="ops-sub">Operator log</h3>
       <p class="muted small">Repairs and migrations, newest first. Repairs on a single order are in the order's details (Repair box).</p>
       <ul class="stock-lines" id="opsLog"></ul>
