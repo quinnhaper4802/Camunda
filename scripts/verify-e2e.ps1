@@ -10,7 +10,7 @@
     .\scripts\verify-e2e.ps1 -BackorderGiveUpSeconds 45   # app started with APP_BACKORDER_MAX_WAIT=45s
     .\scripts\verify-e2e.ps1 -ApprovalEscalationSeconds 30   # app started with APP_APPROVAL_ESCALATE_AFTER=30s (and e.g. APP_APPROVAL_REMIND_EVERY=10s)
 
-  Takes about 8 minutes (the AI review and shipping outage retries use backoffs; a subscription waits for its 30 s timer).
+  Takes about 7 minutes (the AI review and shipping outage retries use backoffs; a subscription waits for its 30 s timer).
 #>
 param(
   [string]$BaseUrl = "http://localhost:8081",
@@ -1178,6 +1178,30 @@ try {
 }
 $dl = Invoke-WebRequest -Uri "$BaseUrl/shipping/rates/dmn" -Headers $auth -UseBasicParsing
 Check "the newest DMN downloads as shipping-carrier.dmn" ($dl.StatusCode -eq 200 -and $dl.Headers["Content-Disposition"] -like "*shipping-carrier.dmn*" -and $dl.Content -like "*DecisionTable_ShippingCarrier*")
+
+Write-Host "`n34. Decision insights (evaluations, rule hits, results)"
+$dl = @(Invoke-RestMethod -Uri "$BaseUrl/ops/decisions" -Headers $auth | ForEach-Object { $_ })
+$dm = @{}; $dl | ForEach-Object { $dm[$_.decisionId] = $_ }
+Check "decisions: every DMN decision of the app, with its evaluations" (@("order-approval", "order-promotions", "shipping-carrier", "parcelSize", "shippingZone", "supplier-choice" | Where-Object { -not $dm[$_] }).Count -eq 0 -and $dm["shipping-carrier"].evaluations -ge 1 -and $dm["order-approval"].lastEvaluatedAt)
+# A quote to the Netherlands evaluates shippingZone once more, matching the EU rule; wait until Camunda's search has it
+$nlAt = (Get-Date).ToUniversalTime()
+Invoke-RestMethod -Method Post -Uri "$BaseUrl/shipping/quote" -Headers $auth -ContentType "application/json" -Body '{"shippingCountry": "NL", "expressShipping": false, "items": [{"sku": "SKU-1", "quantity": 1}]}' | Out-Null
+$deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+do {
+  $raw = Invoke-RestMethod -Method Post -Uri "$CamundaUrl/v2/decision-instances/search" -ContentType "application/json" -Body '{"filter": {"decisionDefinitionId": "shippingZone"}, "sort": [{"field": "evaluationDate", "order": "desc"}], "page": {"limit": 1}}'
+  $top = @($raw.items | ForEach-Object { $_ })[0]
+  if ($top -and $top.result -eq '"EU"' -and ([datetime]$top.evaluationDate).ToUniversalTime() -ge $nlAt.AddSeconds(-5)) { break }
+  Start-Sleep -Milliseconds 1000
+} while ((Get-Date) -lt $deadline)
+$zi = Invoke-RestMethod -Uri "$BaseUrl/ops/decisions/shippingZone?sample=50" -Headers $auth
+$eu = @($zi.rules | ForEach-Object { $_ } | Where-Object { $_.ruleId -eq "Rule_ZoneEu" })[0]
+$sum = ($zi.rules | ForEach-Object { $_.hits } | Measure-Object -Sum).Sum + ($zi.olderRuleHits.PSObject.Properties | ForEach-Object { $_.Value } | Measure-Object -Sum).Sum + $zi.noMatch + @($zi.failures).Count
+Check "shippingZone (FIRST): the EU rule matched the quote, and every sampled evaluation matched exactly one rule or none" ($zi.hitPolicy -eq "FIRST" -and $eu.hits -ge 1 -and $zi.sampled -ge 1 -and $sum -eq $zi.sampled) "hits+noMatch+failed=$sum sampled=$($zi.sampled)"
+Check "its results: the zones it gave, most frequent first" (@($zi.results | Where-Object { $_.result -eq '"EU"' }).Count -eq 1 -and $zi.results[0].count -ge $zi.results[-1].count)
+$pi = Invoke-RestMethod -Uri "$BaseUrl/ops/decisions/order-promotions?sample=300" -Headers $auth
+$big = @($pi.rules | ForEach-Object { $_ } | Where-Object { $_.ruleId -eq "Rule_BigOrder" })[0]
+Check "order-promotions (COLLECT): orders from 500 EUR hit the BIG5 rule; small orders match no rule (nothing applied)" ($pi.hitPolicy -like "COLLECT*" -and $big.hits -ge 1 -and $pi.noMatch -ge 1 -and @($pi.inputLabels).Count -eq 3)
+Check "decisions: unknown decision 404, sample over 300: 400" ((Get-StatusCode GET "$BaseUrl/ops/decisions/no-such-decision") -eq 404 -and (Get-StatusCode GET "$BaseUrl/ops/decisions/order-approval?sample=301") -eq 400)
 
 Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc repairs=$rp1,$rp2,$rp3 heatmap=$hm1 shipping=$sc1 photos=$phRet bulk=$bk1,$bk2,$bk3 tasks=$tk1 rates=$rtOrder"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."

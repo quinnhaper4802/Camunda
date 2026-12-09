@@ -441,3 +441,19 @@ table.inner { width: 100%; font-size: 12px; }
 #rateRows tr.changed td { background: rgba(255, 192, 120, 0.15); }
 a.button { display: inline-flex; align-items: center; padding: 6px 12px; border: 1px solid var(--border); border-radius: 8px; text-decoration: none; color: inherit; font-size: 13px; }
 .small-btn { padding: 2px 8px; font-size: 12px; margin-left: 6px; }
+
+/* Decisions */
+.dec-layout { display: grid; grid-template-columns: 260px minmax(0, 1fr); gap: 16px; align-items: start; }
+@media (max-width: 900px) { .dec-layout { grid-template-columns: 1fr; } }
+.dec-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.dec-item { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; text-align: left; padding: 8px 10px; }
+.dec-item.active { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
+.dec-table td.hits { white-space: nowrap; }
+.dec-table td.hits progress { width: 90px; height: 7px; vertical-align: middle; }
+.dec-table th.out, .dec-table td.out { background: rgba(127, 127, 127, 0.06); }
+.dec-table tr.never td { color: var(--muted); }
+.dec-table tr.nomatch td { border-top: 2px solid var(--border); font-style: italic; }
+.dec-results { list-style: none; padding: 0; margin: 6px 0; font-size: 12px; }
+.dec-results li { display: grid; grid-template-columns: 90px 40px minmax(0, 1fr); gap: 8px; align-items: center; padding: 2px 0; }
+.dec-results code { overflow-wrap: anywhere; }
+.dec-results progress { width: 90px; height: 7px; }

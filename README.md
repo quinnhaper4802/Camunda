@@ -139,6 +139,7 @@ support-case:     (customer complained) → [Tell customer: we're on it]
 | Repair a running instance: process instance modification (terminate one element, activate another, from your own app), incident retry (set a variable, update the job's retries, resolve the incident) | `process/OpsProcessService.java` (`skipShipping`, `rerunAiReview`, `retryShipping`), `ops/RepairService.java` |
 | Process instance migration: mapping instructions built from both versions' BPMN (same id and type), one instance at a time, Camunda's refusal shown as the reason | `process/OpsProcessService.java` (`migrateVersion`, `migrateToLatest`), `process/MigrationPlanner.java` |
 | Bulk actions: batch operations (`newCreateBatchOperationCommand`: `resolveIncident`, `migrateProcessInstance` with mapping instructions) filtered by an exact list of instance keys, progress and per-instance results (`newBatchOperationGetRequest`, `newBatchOperationItemsSearchRequest`) | `process/BatchOperations.java`, `ops/BulkActionService.java`, `api/BulkController.java` |
+| Decision insights: decision instance search and get (matched rules), counts per decision, decision tables read from the DRD XML (`newDecisionInstanceSearchRequest`, `newDecisionInstanceGetRequest`) | `process/DecisionInsights.java`, `api/DecisionController.java` |
 | Shipping rates editor: DMN XML read from Camunda, edited and deployed as a new version, earlier versions deployed again (`newDecisionDefinitionSearchRequest`, `newDecisionRequirementsGetXmlRequest`, `newDeployResourceCommand`) | `shipping/ShippingRates.java`, `api/RatesController.java` |
 | Job monitor: job search by type and state, counts, BPMN errors vs failures, job types read from the BPMN files (`newJobSearchRequest`) | `process/JobMonitor.java`, `api/JobController.java` |
 | Timeline: element instance history across a process instance and its children, with durations and incidents (`newElementInstanceSearchRequest`, `newIncidentSearchRequest`) | `process/Timeline.java`, `api/TimelineController.java` |
@@ -219,6 +220,7 @@ Open **http://localhost:8081/** and log in when the browser asks (`api` / `api-s
 - **open a support case** for an order and handle it in the **Support** tab: refund part of the order, send a goodwill gift card or a replacement, schedule and log a call back, and close the case with a resolution
 - see the **Heatmap** tab: any process's diagram, shaded by how many instances sit at each step (running now, last 24 hours or all time), with incidents in red; click a step to see the orders waiting there longest
 - **repair a stuck order** from its details: retry a failed shipment, ship it by hand and skip the broken step, re-run the AI review, or move it to the newest process version; and move whole versions in the **Ops** tab, with the operator log of everything that was done
+- see in the **Decisions** tab how often each DMN decision ran, which rules of its table matched (and which never do) and the results it gave
 - **change the shipping rates** in the **Ops** tab: each change is deployed as a new version of the DMN, and any earlier version can be deployed again
 - see what every **job worker and connector** is doing in the **Ops** tab: jobs working, retrying, out of retries, BPMN errors and done, per job type
 - open an order's **Timeline**: every step with its start time and how long it took, the shipping steps it called, incidents (open or resolved) and the slowest steps
@@ -521,6 +523,19 @@ Every service task, task listener, execution listener and connector in the app's
 
 The health column sums it up: Incidents, Retrying, Not picked up (jobs exist, but none was ever done) or OK. Click a job type for its latest jobs in any state, with the step, order, worker, retries and error (`GET /ops/jobs/{type}`). Everything comes from Camunda's job search (`newJobSearchRequest`): one search for the open and failed jobs, one for the BPMN errors and one count per job type, at most once every 5 seconds.
 
+## Decision insights
+
+The **Decisions** tab shows how the app's DMN decisions are used (`GET /ops/decisions`): every decision's newest version, how often Camunda evaluated it, how many evaluations failed and when it last ran (counts from `newDecisionInstanceSearchRequest`).
+
+Pick a decision (`GET /ops/decisions/{id}?sample=200`) to see its newest **table** (read from the DRD XML: inputs, outputs, every rule), with how often each rule **matched** in the latest 50 to 300 evaluations:
+
+- **Never matched** marks a rule nobody reached in the sample. In the shipping table, the EU and world rows stay at 0 while all orders go to Germany. A FIRST table can also hide a rule behind an earlier one that always wins.
+- **No rule matched**: in a FIRST or UNIQUE table the result was null, which points to a gap. In a COLLECT table (`order-promotions`) it just means no promotion applied.
+- **Results**: the outputs the decision gave, most frequent first, and **failed evaluations** with Camunda's message.
+- The sample can span several versions (after an edit of the rates, for example). Rules the newest version no longer has are listed apart.
+
+The decision instance search doesn't return the matched rules, so the app gets the latest evaluations one by one (`newDecisionInstanceGetRequest`, in parallel) and keeps the result for 30 seconds. That's why the sample is limited to 300.
+
 ## Process heatmap
 
 The **Heatmap** tab answers "where are my orders, and where do they get stuck?" for each of the app's processes:
@@ -647,6 +662,8 @@ The first order is placed right away. Requests are messages correlated by `subsc
 | `POST /shipping/quote` | Body `{"shippingCountry": "NL", "expressShipping": false, "items": [...]}`: evaluates the `shipping-carrier` decisions; `choice` (carrier, service, cost, days) and every evaluated decision with inputs and matched rule | 200, 400 |
 | `GET /orders/{id}/shipping-decision` | What "Choose carrier" decided for the order, decision by decision; `decided: false` before the order ships | 200, 404 |
 | `GET /orders/{id}/timeline` | Every step of the order's process instance and the instances it called: state, start, end, `durationMs`, incident; the instances; the 3 `slowest` steps. Also `GET /returns/{id}/timeline` and `GET /support-cases/{id}/timeline` | 200, 404 |
+| `GET /ops/decisions` | Every DMN decision's newest version with its evaluations, failed evaluations and last evaluation | 200 |
+| `GET /ops/decisions/{decisionId}?sample=200` | The newest table (inputs, outputs, rules) with each rule's matches in the latest evaluations (sample 1-300), `noMatch`, results by frequency, failed evaluations, versions in the sample | 200, 400, 404 |
 | `GET /shipping/rates` | The rows of the newest shipping-carrier table: `version`, and per rule its conditions (zone, size, express) and results (carrier, service, cost, days) | 200 |
 | `PUT /shipping/rates` | Body `{"baseVersion": 3, "note": "...", "rules": [{"ruleId": "Rule_DomesticSmall", "cost": 5.25}]}`: deploys the DMN with those results changed as a new version | 200, 400, 409 |
 | `GET /shipping/rates/versions?limit=10` | The decision's versions, newest first, with who changed what (from the editor) | 200, 400 |

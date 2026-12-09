@@ -289,9 +289,11 @@ function showView(view) {
   $("viewOps").hidden = view !== "ops";
   $("viewTasks").hidden = view !== "tasks";
   $("viewHeatmap").hidden = view !== "heatmap";
+  $("viewDecisions").hidden = view !== "decisions";
   if (view === "ops") loadOps();
   if (view === "tasks") loadTasks();
   if (view === "heatmap") loadHeatmap(false);
+  if (view === "decisions") loadDecisions();
 }
 
 /** "Total paid" only once it was paid (card and/or gift card); an order that ended before that paid nothing. */
@@ -1281,6 +1283,79 @@ function loadOps() {
   loadBulk();
   loadJobs();
   if (!state.ratesDirty) loadRates();
+}
+
+// ---------- Decisions: evaluations and rule hits ----------
+
+function loadDecisions() {
+  return api("/ops/decisions").then((list) => {
+    state.decisions = list;
+    if (!state.decisionId && list.length) state.decisionId = list[0].decisionId;
+    renderDecisionList();
+    loadDecision();
+  }).catch((e) => { $("decList").innerHTML = `<li class="bad-text small">${escapeHtml(e.message)}</li>`; });
+}
+
+function renderDecisionList() {
+  $("decList").innerHTML = state.decisions.map((d) => `
+    <li><button type="button" class="dec-item${d.decisionId === state.decisionId ? " active" : ""}" data-decision="${escapeHtml(d.decisionId)}">
+      <strong>${escapeHtml(d.name || d.decisionId)}</strong>
+      <span class="muted small"><code>${escapeHtml(d.decisionId)}</code> v${d.version}</span>
+      <span class="small">${count.format(d.evaluations)} evaluations${d.failed ? ` · <span class="bad-text">${count.format(d.failed)} failed</span>` : ""}${d.lastEvaluatedAt ? ` · last ${escapeHtml(ago(d.lastEvaluatedAt))}` : ""}</span>
+    </button></li>`).join("");
+  $("decList").querySelectorAll("[data-decision]").forEach((b) => b.addEventListener("click", () => {
+    state.decisionId = b.dataset.decision;
+    renderDecisionList();
+    loadDecision();
+  }));
+}
+
+function loadDecision() {
+  const id = state.decisionId;
+  if (!id) return;
+  $("decDetail").innerHTML = '<p class="muted small">Fetching the latest evaluations…</p>';
+  api(`/ops/decisions/${encodeURIComponent(id)}?sample=${$("decSample").value}`)
+    .then((d) => { if (state.decisionId === id) renderDecision(d); })
+    .catch((e) => { $("decDetail").innerHTML = `<p class="bad-text">${escapeHtml(e.message)}</p>`; });
+}
+
+function renderDecision(d) {
+  const evaluated = d.sampled - d.failures.length;
+  const most = Math.max(1, ...d.rules.map((r) => r.hits), d.noMatch);
+  const pct = (n) => evaluated ? `${Math.round((100 * n) / evaluated)}%` : "–";
+  const collect = d.hitPolicy.startsWith("COLLECT") || d.hitPolicy === "RULE ORDER" || d.hitPolicy === "OUTPUT ORDER";
+  const versions = Object.entries(d.sampledVersions);
+  $("decDetail").innerHTML = `
+    <h3>${escapeHtml(d.name || d.decisionId)} <span class="muted small"><code>${escapeHtml(d.decisionId)}</code> · newest v${d.version} · hit policy ${escapeHtml(d.hitPolicy)}</span></h3>
+    <p class="small">${count.format(d.evaluations)} evaluations in all${d.failed ? `, <span class="bad-text">${count.format(d.failed)} failed</span>` : ""}.
+      ${d.sampled ? `The latest ${d.sampled} (${escapeHtml(dateTime.format(new Date(d.sampleFrom)))} to ${escapeHtml(dateTime.format(new Date(d.sampleTo)))})${versions.length > 1 || (versions[0] && Number(versions[0][0]) !== d.version) ? ` ran on ${versions.map(([v, n]) => `v${v} (${n})`).join(", ")}` : ""}:` : "Not evaluated yet."}
+      ${collect ? "With this hit policy several rules can match one evaluation." : ""}</p>
+    ${d.rules.length === 0 ? '<p class="muted small">Not a decision table: there are no rules to count.</p>' : `
+    <div class="table-wrap">
+      <table class="dec-table">
+        <thead><tr><th class="num">#</th>${d.inputLabels.map((l) => `<th class="in">${escapeHtml(l)}</th>`).join("")}${d.outputLabels.map((l) => `<th class="out">${escapeHtml(l)}</th>`).join("")}<th>Matched</th></tr></thead>
+        <tbody>
+          ${d.rules.map((r) => `
+          <tr class="${r.hits === 0 && evaluated ? "never" : ""}" title="${escapeHtml(r.description || r.ruleId)}">
+            <td class="num muted">${r.index}</td>
+            ${r.inputs.map((t) => `<td class="in"><code>${escapeHtml(t)}</code></td>`).join("")}
+            ${r.outputs.map((t) => `<td class="out"><code>${escapeHtml(t)}</code></td>`).join("")}
+            <td class="hits"><progress max="${most}" value="${r.hits}"></progress> ${r.hits} <span class="muted small">${pct(r.hits)}</span>${r.hits === 0 && evaluated ? ' <span class="badge warn">never matched</span>' : ""}</td>
+          </tr>`).join("")}
+          <tr class="nomatch">
+            <td></td><td colspan="${d.inputLabels.length + d.outputLabels.length}" class="small">${collect ? "No rule matched (nothing applied)" : "No rule matched (the result was null)"}</td>
+            <td class="hits"><progress max="${most}" value="${d.noMatch}"></progress> ${d.noMatch} <span class="muted small">${pct(d.noMatch)}</span></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>`}
+    ${Object.keys(d.olderRuleHits).length ? `<p class="small muted">Rules of older versions that the newest one no longer has: ${Object.entries(d.olderRuleHits).map(([id, n]) => `${escapeHtml(id)} (${n})`).join(", ")}</p>` : ""}
+    ${d.results.length ? `
+    <h4 class="small">Results</h4>
+    <ul class="dec-results">${d.results.map((r) => `<li><progress max="${d.results[0].count}" value="${r.count}"></progress><span class="num">${r.count}</span> <code>${escapeHtml(r.result)}</code></li>`).join("")}</ul>` : ""}
+    ${d.failures.length ? `
+    <h4 class="small bad-text">Failed evaluations</h4>
+    <ul class="stock-lines">${d.failures.map((f) => `<li class="small">${escapeHtml(ago(f.at))} · v${f.version}: <span class="bad-text">${escapeHtml(f.message || "")}</span></li>`).join("")}</ul>` : ""}`;
 }
 
 // ---------- Ops: shipping rates (DMN versions) ----------
@@ -2534,6 +2609,7 @@ function init() {
   $("taskMe").addEventListener("change", () => { localStorage.setItem("deskUser", taskMe()); loadTasks(); });
   $("taskGroup").addEventListener("change", loadTasks);
   $("dTimeline").addEventListener("toggle", loadTimeline);
+  $("decSample").addEventListener("change", loadDecision);
   $("rateRows").addEventListener("input", updateRateButtons);
   $("rateReset").addEventListener("click", () => { state.ratesDirty = false; renderRates(); });
   $("ratesForm").addEventListener("submit", (e) => {

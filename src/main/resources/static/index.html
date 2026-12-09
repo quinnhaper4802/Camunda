@@ -26,6 +26,7 @@
       <button type="button" class="view-tab" data-view="support" role="tab" aria-selected="false">Support</button>
       <button type="button" class="view-tab" data-view="tasks" role="tab" aria-selected="false">Tasks</button>
       <button type="button" class="view-tab" data-view="heatmap" role="tab" aria-selected="false">Heatmap</button>
+      <button type="button" class="view-tab" data-view="decisions" role="tab" aria-selected="false">Decisions</button>
       <button type="button" class="view-tab" data-view="ops" role="tab" aria-selected="false">Ops</button>
     </div>
     <nav class="toplinks">
@@ -405,6 +406,28 @@
         </div>
       </aside>
     </div>
+
+    <section class="panel decisions" id="viewDecisions" aria-label="Decision insights" hidden>
+      <div class="panel-head">
+        <div>
+          <h2 class="panel-title">How the decisions decide</h2>
+          <p class="muted small">Every DMN decision of the app with how often Camunda evaluated it. Pick one to see its newest table with how often each rule matched in the latest evaluations, the results it gave and any failed evaluation. A rule that never matches may be dead; many "no rule matched" in a FIRST or UNIQUE table point to a gap.</p>
+        </div>
+        <label class="inline-label">Latest
+          <select id="decSample">
+            <option value="50">50</option>
+            <option value="100">100</option>
+            <option value="200" selected>200</option>
+            <option value="300">300</option>
+          </select>
+          evaluations
+        </label>
+      </div>
+      <div class="dec-layout">
+        <ul class="dec-list" id="decList"><li class="muted small">Loading…</li></ul>
+        <div class="dec-detail" id="decDetail"><p class="muted">Pick a decision.</p></div>
+      </div>
+    </section>
 
     <section class="panel heatmap" id="viewHeatmap" aria-label="Process heatmap" hidden>
       <div class="panel-head">
