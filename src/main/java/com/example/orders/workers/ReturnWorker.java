@@ -3,10 +3,12 @@ package com.example.orders.workers;
 import com.example.orders.model.ReturnVariables;
 import com.example.orders.returns.ReturnService;
 import com.example.orders.returns.ReturnService.Refund;
+import com.example.orders.notifications.Outbox;
 import io.camunda.client.annotation.CustomHeaders;
 import io.camunda.client.annotation.JobWorker;
 import io.camunda.client.annotation.Variable;
 import io.camunda.client.annotation.VariablesAsType;
+import io.camunda.client.api.response.ActivatedJob;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
@@ -24,9 +26,11 @@ public class ReturnWorker {
   private static final Logger LOG = LoggerFactory.getLogger(ReturnWorker.class);
 
   private final ReturnService returns;
+  private final Outbox outbox;
 
-  public ReturnWorker(ReturnService returns) {
+  public ReturnWorker(ReturnService returns, Outbox outbox) {
     this.returns = returns;
+    this.outbox = outbox;
   }
 
   /** "Create return label": in a real app, a call to the carrier's label API. */
@@ -56,6 +60,7 @@ public class ReturnWorker {
   /** All "Notify customer: ..." tasks of the return, told apart by the "template" header. */
   @JobWorker(type = "notify-return")
   public Map<String, Object> notifyReturn(
+      ActivatedJob job,
       @VariablesAsType ReturnVariables ret,
       @CustomHeaders Map<String, String> headers) {
 
@@ -75,9 +80,8 @@ public class ReturnWorker {
       default -> "Update on return %s.".formatted(ret.returnId());
     };
 
-    // In a real app: send an email here (with the job key as deduplication id)
     returns.recordNotification(ret.returnId(), template, ret.condition(), ret.inspectionNote());
-    LOG.info("[notify-return] to={} template={} text=\"{}\"", ret.customerEmail(), template, text);
+    outbox.send(job, "RETURN", ret.returnId(), ret.customerEmail(), template, text);
 
     Map<String, Object> result = new HashMap<>();
     result.put("lastNotification", template);

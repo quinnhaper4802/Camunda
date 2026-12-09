@@ -3,9 +3,11 @@ package com.example.orders.workers;
 import com.example.orders.subscriptions.SubscriptionEntity;
 import com.example.orders.subscriptions.SubscriptionService;
 import com.example.orders.subscriptions.SubscriptionService.Decision;
+import com.example.orders.notifications.Outbox;
 import io.camunda.client.annotation.CustomHeaders;
 import io.camunda.client.annotation.JobWorker;
 import io.camunda.client.annotation.Variable;
+import io.camunda.client.api.response.ActivatedJob;
 import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -21,9 +23,11 @@ public class SubscriptionWorker {
   private static final Logger LOG = LoggerFactory.getLogger(SubscriptionWorker.class);
 
   private final SubscriptionService subscriptions;
+  private final Outbox outbox;
 
-  public SubscriptionWorker(SubscriptionService subscriptions) {
+  public SubscriptionWorker(SubscriptionService subscriptions, Outbox outbox) {
     this.subscriptions = subscriptions;
+    this.outbox = outbox;
   }
 
   /** "Prepare order": the order id for this cycle; the call activity passes it to order-process. */
@@ -58,7 +62,8 @@ public class SubscriptionWorker {
 
   /** All "Notify customer: subscription ..." tasks, told apart by the "template" header. */
   @JobWorker(type = "notify-subscription")
-  public void notifySubscription(@Variable String subscriptionId, @CustomHeaders Map<String, String> headers) {
+  public void notifySubscription(ActivatedJob job, @Variable String subscriptionId,
+      @CustomHeaders Map<String, String> headers) {
     String template = headers.getOrDefault("template", "GENERIC");
     SubscriptionEntity s = subscriptions.recordNotification(subscriptionId, template);
     String text = switch (template) {
@@ -67,8 +72,6 @@ public class SubscriptionWorker {
       case "SUBSCRIPTION_STOPPED" -> "Your subscription %s was stopped because the last two orders didn't go through.";
       default -> "Update on your subscription %s.";
     };
-    // In a real app: send the email here (with the job key as deduplication id)
-    LOG.info("[notify-subscription] to={} template={} text=\"{}\"", s.getCustomerEmail(), template,
-        text.formatted(subscriptionId));
+    outbox.send(job, "SUBSCRIPTION", subscriptionId, s.getCustomerEmail(), template, text.formatted(subscriptionId));
   }
 }

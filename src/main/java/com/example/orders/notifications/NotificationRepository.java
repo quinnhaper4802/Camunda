@@ -1,0 +1,25 @@
+package com.example.orders.notifications;
+
+import java.util.List;
+import java.util.Optional;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
+
+public interface NotificationRepository extends JpaRepository<NotificationEntity, String> {
+
+  Optional<NotificationEntity> findByJobKey(long jobKey);
+
+  List<NotificationEntity> findBySubjectTypeAndSubjectIdOrderBySentAtAsc(String subjectType, String subjectId);
+
+  List<NotificationEntity> findAllByOrderBySentAtDesc(Pageable pageable);
+
+  List<NotificationEntity> findBySubjectTypeOrderBySentAtDesc(String subjectType, Pageable pageable);
+
+  List<NotificationEntity> findByTemplateOrderBySentAtDesc(String template, Pageable pageable);
+
+  List<NotificationEntity> findBySubjectTypeAndTemplateOrderBySentAtDesc(String subjectType, String template, Pageable pageable);
+
+  @Query("select n.subjectType, n.template, count(n), sum(n.duplicates) from NotificationEntity n group by n.subjectType, n.template")
+  List<Object[]> countByTemplate();
+}

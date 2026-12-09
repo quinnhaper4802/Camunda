@@ -163,6 +163,12 @@
             <div id="dTimelineBody"><p class="muted small">Loading…</p></div>
           </details>
 
+          <details class="ship-why" id="dNotifications">
+            <summary>Customer messages</summary>
+            <p class="small muted">What the customer was told about this order, from the outbox: one message per "Notify customer" job. The job key is the deduplication id, so a job that comes again (its worker timed out, or completing it failed) is counted, not sent twice.</p>
+            <div id="dNotificationsBody"><p class="muted small">Loading…</p></div>
+          </details>
+
           <details class="ship-why" id="dMessages">
             <summary>Messages</summary>
             <p class="small muted">What the order's instances wait for (open message subscriptions, with the correlation key) and the messages they received.</p>
@@ -666,6 +672,12 @@
         <div class="row-actions"><button type="submit" class="primary" id="msgSend">Send</button></div>
         <p class="small" id="msgResult" aria-live="polite"></p>
       </form>
+
+      <h3 class="ops-sub">Customer messages <span class="muted small">(the outbox)</span></h3>
+      <p class="muted small">Every message the job workers sent to customers about orders, returns, subscriptions and support cases. Camunda hands a job out at least once; the outbox keys each message by its job key, so a repeated job doesn't reach the customer twice ("not sent again").</p>
+      <p class="small" id="outboxSummary"></p>
+      <div class="chips outbox-chips" id="outboxTemplates"></div>
+      <ul class="stock-lines" id="outboxList"></ul>
 
       <h3 class="ops-sub">Operator log</h3>
       <p class="muted small">Repairs and migrations, newest first. Repairs on a single order are in the order's details (Repair box).</p>

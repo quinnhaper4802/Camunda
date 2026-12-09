@@ -567,6 +567,8 @@ function select(orderId) {
   $("dVariablesBody").innerHTML = "";
   $("dPath").open = false;
   $("dPathBody").innerHTML = "";
+  $("dNotifications").open = false;
+  $("dNotificationsBody").innerHTML = "";
   $("dComment").value = "";
   $("dApprover").value = localStorage.getItem("approverName") || "";
   renderTable();
@@ -1289,7 +1291,57 @@ function loadOps() {
   loadBulk();
   loadJobs();
   loadMessages();
+  loadOutbox();
   if (!state.ratesDirty) loadRates();
+}
+
+// ---------- Ops: customer messages (outbox) ----------
+
+const SUBJECT_TYPE_LABEL = { ORDER: "Order", RETURN: "Return", SUBSCRIPTION: "Subscription", CASE: "Case" };
+
+function loadOutbox() {
+  const params = new URLSearchParams({ limit: "30" });
+  if (state.outboxFilter) { params.set("subjectType", state.outboxFilter.subjectType); params.set("template", state.outboxFilter.template); }
+  return api(`/notifications?${params}`).then((o) => { state.outbox = o; renderOutbox(); })
+    .catch((e) => { $("outboxList").innerHTML = `<li class="bad-text small">${escapeHtml(e.message)}</li>`; });
+}
+
+function renderOutbox() {
+  const o = state.outbox;
+  const f = state.outboxFilter;
+  $("outboxSummary").innerHTML = `<strong>${count.format(o.sent)}</strong> messages sent · ${o.duplicates ? `<span class="warn-text">${count.format(o.duplicates)} repeated jobs not sent again</span>` : "no job came twice"}`;
+  $("outboxTemplates").innerHTML = `<button type="button" class="chip${f ? "" : " active"}" data-outbox-all>All</button>` + o.templates.map((t) => `
+    <button type="button" class="chip${f && f.template === t.template && f.subjectType === t.subjectType ? " active" : ""}" data-outbox-subject="${escapeHtml(t.subjectType)}" data-outbox-template="${escapeHtml(t.template)}">${escapeHtml(t.template.toLowerCase().replaceAll("_", " "))} <span class="muted">${count.format(t.sent)}</span></button>`).join("");
+  $("outboxTemplates").querySelectorAll("[data-outbox-template]").forEach((b) => b.addEventListener("click", () => {
+    state.outboxFilter = { subjectType: b.dataset.outboxSubject, template: b.dataset.outboxTemplate };
+    loadOutbox();
+  }));
+  $("outboxTemplates").querySelector("[data-outbox-all]").addEventListener("click", () => { state.outboxFilter = null; loadOutbox(); });
+  $("outboxList").innerHTML = o.latest.map((m) => `
+    <li class="outbox-item">
+      <span class="muted small">${escapeHtml(ago(m.sentAt))}</span>
+      ${m.subjectType === "ORDER" ? `<button type="button" class="link order-id" data-outbox-order="${escapeHtml(m.subjectId)}">${escapeHtml(m.subjectId)}</button>` : `<span class="small">${escapeHtml(SUBJECT_TYPE_LABEL[m.subjectType] || m.subjectType)} ${escapeHtml(m.subjectId)}</span>`}
+      <span class="small">${escapeHtml(m.text)}</span>
+      <span class="muted small">to ${escapeHtml(m.recipient || "?")}${m.duplicates ? ` · <span class="warn-text">job came ${m.duplicates + 1}×, sent once</span>` : ""}</span>
+    </li>`).join("") || '<li class="muted small">No messages yet.</li>';
+  $("outboxList").querySelectorAll("[data-outbox-order]").forEach((b) => b.addEventListener("click", () => { showView("orders"); select(b.dataset.outboxOrder); }));
+}
+
+function loadOrderNotifications() {
+  const id = state.selectedId;
+  if (!id || !$("dNotifications").open) return;
+  api(`/orders/${encodeURIComponent(id)}/notifications`)
+    .then((list) => {
+      if (state.selectedId !== id) return;
+      $("dNotificationsBody").innerHTML = `<ul class="stock-lines">${list.map((m) => `
+        <li class="outbox-item">
+          <span class="muted small">${escapeHtml(dateTime.format(new Date(m.sentAt)))}</span>
+          <span class="badge info">${escapeHtml(m.template.toLowerCase().replaceAll("_", " "))}</span>
+          <span class="small">${escapeHtml(m.text)}</span>
+          <span class="muted small">to ${escapeHtml(m.recipient || "?")} · job ${escapeHtml(m.jobKey)} at ${escapeHtml(m.elementId || "")}${m.duplicates ? ` · <span class="warn-text">came ${m.duplicates + 1}×, sent once</span>` : ""}</span>
+        </li>`).join("") || '<li class="muted small">Nothing sent yet.</li>'}</ul>`;
+    })
+    .catch((e) => { $("dNotificationsBody").innerHTML = `<p class="small bad-text">${escapeHtml(e.message)}</p>`; });
 }
 
 // ---------- Ops: message subscriptions ----------
@@ -2912,6 +2964,7 @@ function init() {
   $("dMessages").addEventListener("toggle", loadOrderMessages);
   $("dVariables").addEventListener("toggle", loadVariables);
   $("dPath").addEventListener("toggle", () => loadPath());
+  $("dNotifications").addEventListener("toggle", loadOrderNotifications);
   $("dVariablesBody").addEventListener("click", variableClick);
   $("msgForm").addEventListener("submit", sendMessage);
   $("decSample").addEventListener("change", loadDecision);

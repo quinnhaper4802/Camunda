@@ -3,9 +3,11 @@ package com.example.orders.workers;
 import com.example.orders.support.SupportActionEntity;
 import com.example.orders.support.SupportCaseEntity;
 import com.example.orders.support.SupportCaseService;
+import com.example.orders.notifications.Outbox;
 import io.camunda.client.annotation.CustomHeaders;
 import io.camunda.client.annotation.JobWorker;
 import io.camunda.client.annotation.Variable;
+import io.camunda.client.api.response.ActivatedJob;
 import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -23,9 +25,11 @@ public class SupportWorker {
   private static final Logger LOG = LoggerFactory.getLogger(SupportWorker.class);
 
   private final SupportCaseService support;
+  private final Outbox outbox;
 
-  public SupportWorker(SupportCaseService support) {
+  public SupportWorker(SupportCaseService support, Outbox outbox) {
     this.support = support;
+    this.outbox = outbox;
   }
 
   @JobWorker(type = "support-refund")
@@ -53,7 +57,7 @@ public class SupportWorker {
 
   /** "Tell customer: ..." tasks, told apart by the "template" header. */
   @JobWorker(type = "support-notify")
-  public void notifyCustomer(@Variable String caseId, @Variable String customerEmail, @Variable String topic,
+  public void notifyCustomer(ActivatedJob job, @Variable String caseId, @Variable String customerEmail,
       @CustomHeaders Map<String, String> headers) {
     String template = headers.getOrDefault("template", "GENERIC");
     String text = switch (template) {
@@ -61,9 +65,8 @@ public class SupportWorker {
       case "CASE_CLOSED" -> "Your request %s is resolved: %s".formatted(caseId, support.get(caseId).getResolution());
       default -> "Update on your request %s.".formatted(caseId);
     };
-    // In a real app: send an email here (with the job key as deduplication id)
     support.recordNotification(caseId, template);
-    LOG.info("[support-notify] to={} topic={} template={} text=\"{}\"", customerEmail, topic, template, text);
+    outbox.send(job, "CASE", caseId, customerEmail, template, text);
   }
 
   private static void log(String type, SupportActionEntity a) {

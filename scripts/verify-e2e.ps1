@@ -1326,7 +1326,31 @@ $cs = Invoke-RestMethod -Uri "$BaseUrl/ops/cycle-times/shipping-process?window=W
 Check "shipping-process: delivered shipments, waiting for the confirmation is a step" ($cs.completed -ge 1 -and @($cs.outcomes | Where-Object { $_.name -eq "Delivered" }).Count -eq 1 -and @($cs.steps | Where-Object { $_.elementId -eq "ReceiveTask_AwaitDelivery" }).Count -eq 1)
 Check "cycle times: unknown process 404, unknown window 400, target 0 400" ((Get-StatusCode GET "$BaseUrl/ops/cycle-times/nope") -eq 404 -and (Get-StatusCode GET "$BaseUrl/ops/cycle-times/order-process?window=YEAR") -eq 400 -and (Get-StatusCode GET "$BaseUrl/ops/cycle-times/order-process?targetMinutes=0") -eq 400)
 
-Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc repairs=$rp1,$rp2,$rp3 heatmap=$hm1 shipping=$sc1 photos=$phRet bulk=$bk1,$bk2,$bk3 tasks=$tk1 rates=$rtOrder messages=$msgOrder variables=$varOrder path=$pathOrder"
+Write-Host "`n39. Customer messages (the outbox: one message per job, the job key as deduplication id)"
+$nbEmail = "outbox-$(Get-Random -Maximum 99999999)@example.com"
+$nbOrder = New-Order @{ customerEmail = $nbEmail; amount = 40; items = $item }
+Wait-Order $nbOrder { param($o) Has-Step $o "ReceiveTask_AwaitDelivery" } | Out-Null
+$nbBefore = (Invoke-WebRequest -UseBasicParsing -Uri "$BaseUrl/orders/$nbOrder/notifications" -Headers $auth).Content
+Check "nothing sent while the order is on its way" ($nbBefore.Trim() -eq "[]") "got $nbBefore"
+Post-Action $nbOrder "delivery-confirmed"
+Wait-Order $nbOrder { param($o) $o.order.status -eq "COMPLETED" } | Out-Null
+$deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+do { $nb = @(Invoke-RestMethod -Uri "$BaseUrl/orders/$nbOrder/notifications" -Headers $auth | Where-Object { $_ }); if ($nb.Count -ge 1) { break }; Start-Sleep -Milliseconds 500 } while ((Get-Date) -lt $deadline)
+$m = $nb[0]
+Check "delivered: one message, ORDER_COMPLETED, to the customer's address, from the Notify customer job" ($nb.Count -eq 1 -and $m.template -eq "ORDER_COMPLETED" -and $m.recipient -eq $nbEmail -and $m.text -like "*$nbOrder*" -and $m.jobKey -gt 0 -and $m.jobType -eq "notify-customer" -and $m.elementId -eq "Task_NotifyCompleted" -and $m.duplicates -eq 0) "count=$($nb.Count) template=$($m.template) element=$($m.elementId)"
+$ov = Invoke-RestMethod -Uri "$BaseUrl/notifications?subjectType=ORDER&template=ORDER_COMPLETED&limit=200" -Headers $auth
+$tplSum = ($ov.templates | ForEach-Object { $_.sent } | Measure-Object -Sum).Sum
+Check "the outbox lists it under ORDER_COMPLETED, and the counts add up" (@($ov.latest | Where-Object { $_.notificationId -eq $m.notificationId }).Count -eq 1 -and @($ov.latest | Where-Object { $_.template -ne "ORDER_COMPLETED" }).Count -eq 0 -and $tplSum -eq $ov.sent) "sum=$tplSum sent=$($ov.sent)"
+$deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+do {
+  $jobState = @((Invoke-RestMethod -Method Post -Uri "$CamundaUrl/v2/jobs/search" -ContentType "application/json" -Body (@{ filter = @{ jobKey = "$($m.jobKey)" } } | ConvertTo-Json)).items | Where-Object { $_ })
+  if ($jobState.Count -eq 1 -and $jobState[0].state -eq "COMPLETED") { break }
+  Start-Sleep -Milliseconds 500
+} while ((Get-Date) -lt $deadline)
+Check "the message's job key is the Notify customer job Camunda completed" (@($jobState).Count -eq 1 -and $jobState[0].state -eq "COMPLETED" -and $jobState[0].elementId -eq "Task_NotifyCompleted") "state=$($jobState[0].state)"
+Check "outbox: unknown subject type 400, limit 201 400, unknown order 404" ((Get-StatusCode GET "$BaseUrl/notifications?subjectType=PARCEL") -eq 400 -and (Get-StatusCode GET "$BaseUrl/notifications?limit=201") -eq 400 -and (Get-StatusCode GET "$BaseUrl/orders/ORD-NOPE0000/notifications") -eq 404)
+
+Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc repairs=$rp1,$rp2,$rp3 heatmap=$hm1 shipping=$sc1 photos=$phRet bulk=$bk1,$bk2,$bk3 tasks=$tk1 rates=$rtOrder messages=$msgOrder variables=$varOrder path=$pathOrder outbox=$nbOrder"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."
 if ($script:failures -gt 0) { Write-Host "`n$($script:failures) check(s) FAILED" -ForegroundColor Red; exit 1 }
 Write-Host "`nAll checks passed" -ForegroundColor Green

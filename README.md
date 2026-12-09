@@ -142,6 +142,7 @@ support-case:     (customer complained) → [Tell customer: we're on it]
 | Decision insights: decision instance search and get (matched rules), counts per decision, decision tables read from the DRD XML (`newDecisionInstanceSearchRequest`, `newDecisionInstanceGetRequest`) | `process/DecisionInsights.java`, `api/DecisionController.java` |
 | Shipping rates editor: DMN XML read from Camunda, edited and deployed as a new version, earlier versions deployed again (`newDecisionDefinitionSearchRequest`, `newDecisionRequirementsGetXmlRequest`, `newDeployResourceCommand`) | `shipping/ShippingRates.java`, `api/RatesController.java` |
 | Cycle times: process instances by end date, end events matched to the instance end, step durations per element type (`newProcessInstanceSearchRequest`, `newElementInstanceSearchRequest`) | `process/CycleTimes.java`, `api/CycleTimeController.java` |
+| Customer messages: the job key as deduplication id for "Notify customer" workers (`ActivatedJob.getKey()`), an outbox table with a unique job key | `notifications/Outbox.java`, `api/NotificationController.java`, `workers/NotificationWorker.java` |
 | Path on the diagram: element instances per element, sequence flows taken, the BPMN of the instance's own version (`newProcessInstanceSequenceFlowsRequest`, `newProcessDefinitionGetXmlRequest`) | `process/InstancePath.java`, `api/PathController.java` |
 | Process variables: variable search by scope, variable get, setting a local variable (`newVariableSearchRequest`, `newVariableGetRequest`, `newSetVariablesCommand(...).local(true)`) | `process/VariableInspector.java`, `api/VariableController.java` |
 | Messages: message subscription and correlated message subscription search, correlating a message (`newMessageSubscriptionSearchRequest`, `newCorrelatedMessageSubscriptionSearchRequest`, `newCorrelateMessageCommand`) | `process/MessageSubscriptions.java`, `api/MessageController.java` |
@@ -230,6 +231,7 @@ Open **http://localhost:8081/** and log in when the browser asks (`api` / `api-s
 - look at an order's **process variables** by scope and change one while its scope runs
 - see which instances **wait for which message** (with the correlation key) in the **Ops** tab and in an order's **Messages** box, and send a message to the instance that waits for it
 - see **how long** each process takes in the **Heatmap** tab: percentiles, by outcome, the slowest, running instances that take too long, and which steps the time goes to
+- see what each customer was told in **Customer messages** (order details and Ops), sent once per job by the outbox even when Camunda hands a job out again
 - see an order's **path on the diagram**: the steps it went through and the sequence flows it took, on the version it runs on, and the same for its shipping instance
 - open an order's **Timeline**: every step with its start time and how long it took, the shipping steps it called, incidents (open or resolved) and the slowest steps
 - work through **every open user task** in the **Tasks** tab: claim, hand over, change priority or due date
@@ -505,6 +507,18 @@ The order details have a **Timeline**: the history Operate shows for an instance
 - **Longest**: the three steps that took longest. Sub-processes and call activities are left out, since their time is the time of the steps inside them.
 - Event sub-processes that ran (a recall check, a late-delivery escalation) appear where they happened.
 
+## Customer messages (outbox)
+
+Camunda hands a job to a worker **at least once**. When the worker takes longer than the job's timeout, or completing the job fails (the app restarts, the connection drops), Camunda hands the same job out again. A worker that sends an e-mail would then send it twice.
+
+All "Notify customer" / "Tell customer" workers (orders, returns, subscriptions, support cases) hand their message to the **outbox** (`notifications/Outbox.java`) instead of sending it themselves:
+
+- Each message is stored with the **job key** (unique), the job type, the element, the process instance, the recipient, the template and the text.
+- When a job comes again, the outbox finds its message by the job key, counts the repeat ("came 2×, sent once") and sends nothing. If two deliveries of the job race, the unique key fails the second one; its job fails and comes again, and then the message is found.
+- In a real app the outbox would hand the message to the e-mail service at this point, with the job key as idempotency key; here it logs it (`[outbox] to=… template=… text="…"`).
+
+The order details show **Customer messages** (what the customer was told about this order, with the job that sent it), and the **Ops** tab lists the latest messages of all kinds, filterable by template, with how many repeated jobs were not sent again.
+
 ## Path on the diagram
 
 The order details have a **Path on the diagram** box (`GET /orders/{id}/path`, also for returns and support cases): the order's way through its process, drawn on the BPMN of the **version the order runs on** (`GET /ops/diagrams/{processDefinitionKey}`, `newProcessDefinitionGetXmlRequest`; the newest version may look different). The dashboard draws it itself, like the heatmap:
@@ -727,6 +741,8 @@ The first order is placed right away. Requests are messages correlated by `subsc
 | `GET /ops/messages/declared` | The elements of the BPMN files that receive a message | 200 |
 | `POST /ops/messages/correlate` | Correlate a message: `{"messageName": "DeliveryConfirmed", "correlationKey": "ORD-…", "variables": {}}`. Returns the instance that got it. 404 when nobody waits, 400 for start messages and unknown names | 200, 400, 404 |
 | `GET /ops/cycle-times/{processId}?window=WEEK&targetMinutes=` | Cycle times of the instances completed in the window (`DAY`, `WEEK`, `MONTH`): percentiles, distribution, by end event, slowest, running (oldest, older than p90), steps by total time, share within the target (1-43200 minutes) | 200, 400, 404 |
+| `GET /notifications?subjectType=&template=&limit=50` | The outbox: the latest customer messages (filter by `ORDER`, `RETURN`, `SUBSCRIPTION`, `CASE` and template), counts per template, repeated jobs not sent again | 200, 400 |
+| `GET /orders/{id}/notifications` (also `/returns/{id}`, `/subscriptions/{id}`, `/support-cases/{id}`) | The messages sent about it, oldest first, with the job key, element and repeats | 200, 404 |
 | `GET /orders/{id}/path?instance=`, `GET /returns/{id}/path`, `GET /support-cases/{id}/path` | The path of the instance (or, with `instance`, of an instance it called): elements reached with how often they completed, are active or were terminated, open incidents, sequence flows taken, the process definition key of its version, the instances of the family | 200, 404 |
 | `GET /ops/diagrams/{processDefinitionKey}` | The BPMN XML of one deployed version (kept by the browser for an hour: a version never changes) | 200, 404 |
 | `GET /orders/{id}/variables` | The variables of the order's instances by scope (process instance, steps with local variables, the shipping instance), what can be changed and why not | 200, 404 |

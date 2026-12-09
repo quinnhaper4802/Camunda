@@ -2,10 +2,12 @@ package com.example.orders.workers;
 
 import com.example.orders.model.OrderVariables;
 import com.example.orders.order.OrderService;
+import com.example.orders.notifications.Outbox;
 import io.camunda.client.annotation.CustomHeaders;
 import io.camunda.client.annotation.JobWorker;
 import io.camunda.client.annotation.Variable;
 import io.camunda.client.annotation.VariablesAsType;
+import io.camunda.client.api.response.ActivatedJob;
 import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -24,13 +26,16 @@ public class NotificationWorker {
   private static final Logger LOG = LoggerFactory.getLogger(NotificationWorker.class);
 
   private final OrderService orders;
+  private final Outbox outbox;
 
-  public NotificationWorker(OrderService orders) {
+  public NotificationWorker(OrderService orders, Outbox outbox) {
     this.orders = orders;
+    this.outbox = outbox;
   }
 
   @JobWorker(type = "notify-customer")
   public Map<String, Object> notifyCustomer(
+      ActivatedJob job,
       @VariablesAsType OrderVariables order,
       @CustomHeaders Map<String, String> headers,
       @Variable(name = "recalledSku", optional = true) String recalledSku,
@@ -52,8 +57,9 @@ public class NotificationWorker {
       case "ORDER_BLOCKED" -> "We could not accept order %s. Please contact our support team."
           .formatted(order.orderId());
       case "PAYMENT_FAILED" -> "Payment for order %s was declined.".formatted(order.orderId());
-      case "DELIVERY_DELAYED" -> "Order %s (tracking %s) is delayed. We're on it."
-          .formatted(order.orderId(), order.trackingNumber());
+      case "DELIVERY_DELAYED" -> order.trackingNumber() == null
+          ? "Order %s is delayed. We're on it.".formatted(order.orderId())
+          : "Order %s (tracking %s) is delayed. We're on it.".formatted(order.orderId(), order.trackingNumber());
       case "ORDER_COMPLETED" -> "Order %s was delivered. Thank you!".formatted(order.orderId());
       case "ADDRESS_CHANGED" -> "Order %s will be delivered to: %s".formatted(order.orderId(), order.shippingAddress());
       case "ADDRESS_CHANGE_REFUSED" -> ("We could not change the delivery address of order %s: the parcel is"
@@ -72,13 +78,12 @@ public class NotificationWorker {
       return Map.of("lastNotification", template);
     }
 
-    // In a real app: send an email/SMS here (with the job key as deduplication id)
     if ("ORDER_RECALLED".equals(template) && recalledSku != null) {
       orders.recordRecall(order.orderId(), recalledSku);
     }
     orders.recordNotification(order.orderId(), template, order.amountUsd());
-    LOG.info("[notify-customer] to={} template={} text=\"{}\"",
-        order.customerEmail(), template, text);
+    // The outbox sends it once per job (the job key is the deduplication id)
+    outbox.send(job, "ORDER", order.orderId(), order.customerEmail(), template, text);
 
     return Map.of("lastNotification", template);
   }
