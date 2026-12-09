@@ -136,6 +136,8 @@ support-case:     (customer complained) → [Tell customer: we're on it]
 | AI agent connector (Anthropic Claude) | `Task_AiRiskReview` in the BPMN |
 | Change the delivery address: a non-interrupting message event subprocess that can run many times, a job in it updating the order's root variable, a row lock that orders it against "Ship order" | `EventSubProcess_ChangeAddress` in `order-process.bpmn`; `workers/AddressWorker.java`, `OrderService.changeAddress` |
 | Support case: an ad-hoc sub-process whose activities an agent picks through the API (`newActivateAdHocSubProcessActivitiesCommand`), each activation with its own local variables, `activeElementsCollection` for the steps a case starts with, a completion condition with `cancelRemainingInstances` | `AdHoc_HandleCase` in `support-case.bpmn`; `process/SupportProcessService.java`, `workers/SupportWorker.java`, `support/SupportCaseService.java` |
+| Repair a running instance: process instance modification (terminate one element, activate another, from your own app), incident retry (set a variable, update the job's retries, resolve the incident) | `process/OpsProcessService.java` (`skipShipping`, `rerunAiReview`, `retryShipping`), `ops/RepairService.java` |
+| Process instance migration: mapping instructions built from both versions' BPMN (same id and type), one instance at a time, Camunda's refusal shown as the reason | `process/OpsProcessService.java` (`migrateVersion`, `migrateToLatest`), `process/MigrationPlanner.java` |
 | Event subprocess + compensation (refund) | `EventSubProcess_CancelOrder`, `Task_RefundPayment`; `workers/PaymentWorker.java` |
 | BPMN error from a worker (`CamundaError.bpmnError`) | `workers/PaymentWorker.java` |
 | Retries with backoff, then incident (`autoComplete = false`) | `workers/ShippingWorker.java` |
@@ -207,6 +209,7 @@ Open **http://localhost:8081/** and log in when the browser asks (`api` / `api-s
 - **request a return** for a delivered order, then follow it in the **Returns** tab: record that the parcel arrived, and inspect it (condition, accept and refund, or reject)
 - **recall a product** from the **Inventory** tab and watch the recall: which running orders it stopped and which delivered customers got a free return
 - **open a support case** for an order and handle it in the **Support** tab: refund part of the order, send a goodwill gift card or a replacement, schedule and log a call back, and close the case with a resolution
+- **repair a stuck order** from its details: retry a failed shipment, ship it by hand and skip the broken step, re-run the AI review, or move it to the newest process version; and move whole versions in the **Ops** tab, with the operator log of everything that was done
 - start a **subscription** in the **Subscriptions** tab (with a 2-minute demo interval), see its next order date and the orders it placed, and skip, pause, resume or cancel it
 
 The dashboard uses the same REST API as everyone else. Because the browser remembers your login, the app rejects requests that change data when they come from another website (CSRF protection); scripts and API clients aren't affected. To log out, close the browser.
@@ -422,6 +425,27 @@ The workers write their outcome (refund id, gift card code, tracking number) to 
 
 An order has at most one open case; after it's closed, a new one can be opened. Case statuses: Open, Closing, Closed. Step statuses: Running, Done, Refused (the rule check when the job ran said no), Cancelled (still waiting when the case closed).
 
+## Ops repair tools
+
+Things go wrong in running processes: a step keeps failing, a step needs to run again, or the process was improved and the old instances should follow. Camunda lets an operator change a running instance through the API. The order details have a **Repair** box that offers only what fits where the order is right now (`GET /orders/{id}/repair`), and `POST /orders/{id}/repair` carries one out:
+
+| Repair | When it's offered | What happens in Camunda |
+|---|---|---|
+| Retry shipping (`RETRY_SHIPPING`) | "Ship order" ran out of retries and has an incident | Sets `simulateShippingOutage = false` on the shipping instance, gives the job 3 retries again (`newUpdateRetriesCommand`) and resolves the incident (`newResolveIncidentCommand`): the worker gets the job again |
+| Ship by hand (`SHIP_MANUALLY`) | The order is at "Ship order" (failing or not) | **Process instance modification** (`newModifyProcessInstanceCommand`): terminates "Ship order", which also clears its incident, and activates "Wait for delivery confirmation" with a `MANUAL-...` tracking number. The app records the shipment and commits the stock, as the worker would have |
+| Re-run AI risk review (`RERUN_AI_REVIEW`) | The order waits for approval and nobody decided a round yet | Modification: terminates the approval (its multi-instance body, so all rounds) and activates "AI risk review", which then opens the approval again |
+| Move to the newest version (`MOVE_TO_LATEST`) | The order runs on an older version of order-process | **Process instance migration** (`newMigrateProcessInstanceCommand`) to the newest version |
+
+Every deployment of a changed BPMN is a new **version**; running instances stay on the version they started on. The **Ops** tab (`GET /ops/processes`) lists, for each of the app's processes, the versions that still have running instances, and moves them to the newest version in batches of 25 (`POST /ops/migrations`).
+
+How migration works here:
+
+1. The app reads the BPMN of both versions and maps every flow node that kept its **id and type** to itself. Elements whose type changed (in version 1 the approval was a single user task, later a multi-instance) or that were removed are not mapped.
+2. Each instance is migrated on its own. Camunda checks the plan against where that instance is: if an active element has no mapping or would change type, it refuses and nothing changes. The app reports how many moved and groups the refusals by Camunda's reason, e.g. "No mapping instruction defined for active element with id 'Task_ShipOrder'".
+3. A migration only moves the instance itself: a call activity's child (the shipping instance) stays on its own version.
+
+Every repair and migration goes to the **operator log** (`GET /ops/log`, and the Repair box shows an order's own entries): what was done, to which instance, by whom (the logged-in user) and when. The search API lags a moment behind the engine, so the app remembers instances it just migrated and doesn't offer to move them again.
+
 ## Subscriptions
 
 A subscription is a **long-running process instance**: one **subscription-process** instance lives for as long as the subscription does, possibly months. It shows timers, loops and messages to a waiting instance.
@@ -487,6 +511,11 @@ The first order is placed right away. Requests are messages correlated by `subsc
 | `GET /support-cases/{id}` | The case, its steps, what is still allowed (`refundable`, `giftCardLeft`, `canReplace`, `callOpen`) and the live process status | 200, 404 |
 | `POST /support-cases/{id}/steps` | Body `{"kind": "REFUND", "amount": 15}`; kind: `REFUND` and `GIFT_CARD` (with `amount`), `REPLACEMENT` (optional `note`), `CALLBACK`, `CLOSE` (`note` = the resolution): activates that activity in the ad-hoc sub-process | 202, 400, 404, 409 if the case isn't open or the rules don't allow the step |
 | `POST /support-cases/{id}/call` | Body `{"note": "..."}`: the agent called the customer (completes the "Call the customer" user task) | 202, 400, 404, 409 if no call back is waiting |
+| `GET /orders/{id}/repair` | Where the order's instance is (version, newest version, incident), the repairs that fit right now, and the order's operator log | 200, 404 |
+| `POST /orders/{id}/repair` | Body `{"action": "RETRY_SHIPPING"}`; action: `RETRY_SHIPPING`, `SHIP_MANUALLY`, `RERUN_AI_REVIEW`, `MOVE_TO_LATEST` | 200 (the log entry), 400, 404, 409 with the reason if the repair doesn't fit or Camunda refused it |
+| `GET /ops/processes` | For each process: newest version and the versions that still have running instances | 200 |
+| `POST /ops/migrations` | Body `{"processId": "order-process", "fromVersion": 6, "limit": 25}` (limit 1-100): moves up to `limit` running instances of that version to the newest version | 200 (`moved`, `refused` with reasons, `stillRunning`), 400, 409 if the version is the newest or the process unknown |
+| `GET /ops/log?limit=30` | The latest repairs and migrations (limit 1-200) | 200, 400 |
 | `GET /actuator/health` | Health check (no login needed) | 200 |
 
 Errors use the standard `application/problem+json` format. If Camunda can't be reached, the API answers 502.
@@ -543,13 +572,13 @@ Send one order per scenario (add `-ConfirmDelivery` to also finish the happy pat
 
 ## Check everything end to end
 
-With Camunda 8 Run and the app running, this script runs every scenario (API errors, dashboard login, cross-site protection, multi-instance, REST connector, approval through the API, cancellation with and without refund, card declined, incident, webhook, stock reserve/release/use-up, no overselling, automatic restock, returns with refund, restock, damage and rejection, promotions and promo codes, product recall, subscriptions with their timer, skip, pause, resume and cancel, gift cards with partial and full payment, compensation and a return, back-orders, supplier quotes, approval deadlines, fraud checks, four-eyes approval, the stock report, address changes and support cases) and checks the results:
+With Camunda 8 Run and the app running, this script runs every scenario (API errors, dashboard login, cross-site protection, multi-instance, REST connector, approval through the API, cancellation with and without refund, card declined, incident, webhook, stock reserve/release/use-up, no overselling, automatic restock, returns with refund, restock, damage and rejection, promotions and promo codes, product recall, subscriptions with their timer, skip, pause, resume and cancel, gift cards with partial and full payment, compensation and a return, back-orders, supplier quotes, approval deadlines, fraud checks, four-eyes approval, the stock report, address changes, support cases and ops repairs) and checks the results:
 
 ```powershell
 .\scripts\verify-e2e.ps1
 ```
 
-It only creates new orders, subscriptions, gift cards and its own test products and promo codes (named `E2E-...`), and takes about 7 minutes. To also check that a return expires, start the app with a short deadline (`$env:APP_RETURN_SHIPPING_DEADLINE = "45s"`) and run the script with `-ReturnExpirySeconds 45`. Likewise for a back-order that gives up: `$env:APP_BACKORDER_MAX_WAIT = "45s"` and `-BackorderGiveUpSeconds 45`. And for an approval that is handed over to the managers: `$env:APP_APPROVAL_ESCALATE_AFTER = "30s"` (and `$env:APP_APPROVAL_REMIND_EVERY = "10s"`) with `-ApprovalEscalationSeconds 30`.
+It only creates new orders, subscriptions, gift cards and its own test products and promo codes (named `E2E-...`), with one exception: to check migration it tries to move **one** running instance of the oldest order-process version that still has any to the newest version (Camunda refuses if it can't be mapped, and then nothing changes). It takes about 7 minutes. To also check that a return expires, start the app with a short deadline (`$env:APP_RETURN_SHIPPING_DEADLINE = "45s"`) and run the script with `-ReturnExpirySeconds 45`. Likewise for a back-order that gives up: `$env:APP_BACKORDER_MAX_WAIT = "45s"` and `-BackorderGiveUpSeconds 45`. And for an approval that is handed over to the managers: `$env:APP_APPROVAL_ESCALATE_AFTER = "30s"` (and `$env:APP_APPROVAL_REMIND_EVERY = "10s"`) with `-ApprovalEscalationSeconds 30`.
 
 ## Run the tests
 
@@ -578,9 +607,12 @@ mvn test
 - `QuoteApiTest`: the supplier quotes API with validation, 404 and 409
 - `SupportCaseServiceTest`: support case rules (one open case per order, refund and goodwill limits, replacement only once shipped, one call back at a time), steps that a retried job doesn't repeat, closing cancels what is still waiting, and a return refunding only what support hasn't (H2)
 - `SupportApiTest`: the support case API with validation, 409, and a step that Camunda couldn't start
+- `MigrationPlannerTest`: reading flow nodes from BPMN (no external entities), mapping only what kept its id and type, and Camunda's refusal reason without the technical wrapping
+- `RepairOptionsTest`: which repairs an order offers depending on where its instance is, and why one isn't offered
+- `OpsApiTest`: the repair and migration API with validation, the operator's name, 409 reasons and the batch cap
 - `SubscriptionServiceTest`: interval rules, the schedule, counting orders once, skip/pause/resume, stopping after two failures (H2)
 - `SubscriptionApiTest`: the subscription API with validation, 404, 409, and undoing a subscription when Camunda is down
-- `OrderProcessTest`: all eight processes against a real Camunda engine in Docker (Camunda Process Test), with the connectors mocked. **Skipped automatically when Docker isn't running.**
+- `OrderProcessTest`: all eight processes against a real Camunda engine in Docker (Camunda Process Test), with the connectors mocked, including the repairs (incident retry, skipping a step and re-running the AI review by modification). **Skipped automatically when Docker isn't running.**
 
 ## Run everything with Docker Compose
 

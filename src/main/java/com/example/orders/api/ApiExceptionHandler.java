@@ -156,6 +156,11 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
     return problem(HttpStatus.CONFLICT, "Support step not possible", e.getMessage());
   }
 
+  @ExceptionHandler(com.example.orders.ops.OpsConflictException.class)
+  ProblemDetail opsConflict(com.example.orders.ops.OpsConflictException e) {
+    return problem(HttpStatus.CONFLICT, "Repair not possible", e.getMessage());
+  }
+
   @ExceptionHandler(ConstraintViolationException.class)
   ProblemDetail invalidParameter(ConstraintViolationException e) {
     return problem(HttpStatus.BAD_REQUEST, "Invalid request", e.getMessage());

@@ -789,7 +789,73 @@ $c = Wait-Case $r.body.caseId { param($c) Running $c "AdHoc_HandleCase" }
 Check "after closing, a new case can be opened; it starts with no steps" ($r.code -eq 200 -and -not (Running $c "Task_CallCustomer") -and [double]$c.limits.refundable -eq 25)
 Post-Support "/support-cases/$($r.body.caseId)/steps" @{ kind = "CLOSE"; note = "Answered by e-mail" } | Out-Null
 
-Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc"
+Write-Host "`n25. Ops repairs (incident retry, process instance modification, migration to the newest version)"
+function Get-Repair($orderId) { Invoke-RestMethod -Uri "$BaseUrl/orders/$orderId/repair" -Headers $auth }
+function Wait-Repair($orderId, [scriptblock]$condition) {
+  $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+  do {
+    try { $r = Get-Repair $orderId; if (& $condition $r) { return $r } } catch { }
+    Start-Sleep -Milliseconds 1000
+  } while ((Get-Date) -lt $deadline)
+  return $r
+}
+function Offers($r, $action) { @($r.options | Where-Object { $_.action -eq $action }).Count -gt 0 }
+function Post-Repair($orderId, $action) { Post-Support "/orders/$orderId/repair" @{ action = $action } }
+
+$rp1 = New-Order @{ customerEmail = $email; amount = 40; simulateShippingOutage = $true; items = $item }
+$rp2 = New-Order @{ customerEmail = $email; amount = 40; simulateShippingOutage = $true; items = $item }
+$rp3 = New-Order @{ customerEmail = $email; amount = 5000; items = $item }
+
+$r = Wait-Repair $rp1 { param($r) Offers $r "RETRY_SHIPPING" }
+Check "a failed shipment offers retry and shipping by hand" ((Offers $r "RETRY_SHIPPING") -and (Offers $r "SHIP_MANUALLY") -and $r.incident -like "*unavailable*")
+Check "a new order runs on the newest version: no move offered" ($r.version -eq $r.latestVersion -and -not (Offers $r "MOVE_TO_LATEST"))
+$x = Post-Repair $rp1 "RERUN_AI_REVIEW"
+Check "a repair that doesn't fit where the order is: 409 with the reason" ($x.code -eq 409 -and $x.detail -like "*not waiting for approval*")
+$x = Post-Repair $rp1 "RETRY_SHIPPING"
+$o = Wait-Order $rp1 { param($o) $o.order.trackingNumber -and (Has-Step $o "ReceiveTask_AwaitDelivery") -and -not $o.process.hasIncident }
+Check "retry: incident resolved, the worker ships, the order waits for delivery" ($x.code -eq 200 -and $x.body.operator -eq "api" -and $o.order.trackingNumber -like "TRK-*" -and (Has-Step $o "ReceiveTask_AwaitDelivery"))
+Check "retrying again when there is no incident: 409" ((Post-Repair $rp1 "RETRY_SHIPPING").code -eq 409)
+
+$r = Wait-Repair $rp2 { param($r) Offers $r "SHIP_MANUALLY" -and (Offers $r "RETRY_SHIPPING") }
+$x = Post-Repair $rp2 "SHIP_MANUALLY"
+$o = Wait-Order $rp2 { param($o) (Has-Step $o "ReceiveTask_AwaitDelivery") -and -not $o.process.hasIncident }
+Check "ship by hand: modification ends 'Ship order' and starts waiting for delivery" ($x.code -eq 200 -and (Has-Step $o "ReceiveTask_AwaitDelivery") -and -not (Has-Step $o "Task_ShipOrder") -and -not $o.process.hasIncident)
+Check "the manual tracking number is on the order" ($o.order.trackingNumber -like "MANUAL-*" -and $o.order.status -eq "SHIPPED")
+Post-Action $rp2 "delivery-confirmed"
+$o = Wait-Order $rp2 { param($o) $o.order.status -eq "COMPLETED" }
+Check "after the skip the rest of the process runs as usual" ($o.order.status -eq "COMPLETED")
+
+$r = Wait-Repair $rp3 { param($r) Offers $r "RERUN_AI_REVIEW" }
+$x = Post-Repair $rp3 "RERUN_AI_REVIEW"
+$r = Wait-Repair $rp3 { param($r) (Offers $r "RERUN_AI_REVIEW") -and @($r.history).Count -ge 1 }
+Check "re-run AI review: modification closes the approval, the review opens it again" ($x.code -eq 200 -and (Offers $r "RERUN_AI_REVIEW") -and $r.history[0].action -eq "RERUN_AI_REVIEW")
+$x = Post-Repair $rp3 "MOVE_TO_LATEST"
+Check "moving an order already on the newest version: 409" ($x.code -eq 409 -and $x.detail -like "*newest version*")
+Check "unknown repair: 400" ((Post-Repair $rp3 "DELETE_EVERYTHING").code -eq 400)
+Check "repair on an unknown order: 404" ((Post-Repair "ORD-NOPE" "RETRY_SHIPPING").code -eq 404)
+Approve-Order $rp3 "Checked after the re-run" | Out-Null
+
+# PowerShell 5.1 hands a JSON array over as one object: unroll it
+$procs = @(Invoke-RestMethod -Uri "$BaseUrl/ops/processes" -Headers $auth | ForEach-Object { $_ })
+$op = $procs | Where-Object { $_.processId -eq "order-process" } | Select-Object -First 1
+Check "process versions: every app process, newest version listed" ($procs.Count -eq 8 -and $op.latestVersion -ge 1 -and @($op.versions | Where-Object { $_.version -eq $op.latestVersion }).Count -eq 1)
+$x = Post-Support "/ops/migrations" @{ processId = "order-process"; fromVersion = $op.latestVersion }
+Check "migrating from the newest version: 409" ($x.code -eq 409)
+Check "a migration batch is capped: 400" ((Post-Support "/ops/migrations" @{ processId = "order-process"; fromVersion = 1; limit = 500 }).code -eq 400)
+Check "unknown process: 409" ((Post-Support "/ops/migrations" @{ processId = "nope"; fromVersion = 1 }).code -eq 409)
+# One leftover instance of an older version, if there is one: it moves, or Camunda says why not (never a 5xx)
+$old = @($op.versions | Where-Object { $_.version -lt $op.latestVersion -and $_.running -gt 0 }) | Select-Object -Last 1
+if ($old) {
+  $x = Post-Support "/ops/migrations" @{ processId = "order-process"; fromVersion = $old.version; limit = 1 }
+  $reasons = @($x.body.refused | Where-Object { $_.reason })
+  Check "one v$($old.version) instance: moved, or refused with Camunda's reason" ($x.code -eq 200 -and ($x.body.moved + @($x.body.refused).Count) -eq 1 -and $reasons.Count -eq @($x.body.refused).Count -and $x.body.toVersion -eq $op.latestVersion)
+} else {
+  Check "no instance on an older version to move (nothing to check)" $true
+}
+$log = (Invoke-RestMethod -Uri "$BaseUrl/ops/log?limit=50" -Headers $auth).entries
+Check "the operator log has the repairs, with who did them" (@($log | Where-Object { $_.orderId -eq $rp1 -and $_.action -eq "RETRY_SHIPPING" -and $_.operator -eq "api" }).Count -eq 1)
+
+Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc repairs=$rp1,$rp2,$rp3"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."
 if ($script:failures -gt 0) { Write-Host "`n$($script:failures) check(s) FAILED" -ForegroundColor Red; exit 1 }
 Write-Host "`nAll checks passed" -ForegroundColor Green

@@ -323,3 +323,13 @@ dialog form { padding: 20px 22px; }
 .step-picker .note { margin: 4px 0 0; }
 .step-picker .actions { margin-top: 12px; }
 .stock-lines .step-result { color: var(--muted); font-size: 12px; word-break: break-word; }
+
+/* Repairs and process versions (modification, migration) */
+.repair-options { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.repair-log { margin-top: 12px; }
+.repair-log li, #opsLog li { flex-wrap: wrap; font-size: 13px; }
+.repair-log .when, #opsLog .when { color: var(--muted); font-size: 12px; margin-left: auto; }
+.ops-sub { margin-top: 22px; }
+#opsResult ul { margin: 8px 0 0; padding-left: 18px; font-size: 13px; }
+#opsResult li { margin-top: 4px; }
+.ops .version-latest { color: var(--muted); font-size: 12px; }

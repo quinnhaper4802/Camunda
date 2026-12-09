@@ -90,6 +90,19 @@ const STEP_KINDS = {
   REFUND: "Refund", REPLACEMENT: "Replacement", GIFT_CARD: "Goodwill gift card", CALLBACK: "Call back", CLOSE: "Close case",
 };
 const CALL_STEP = "Task_CallCustomer";
+
+// Operator repairs (process instance modification and migration)
+const REPAIR_LABEL = {
+  RETRY_SHIPPING: "Retried shipping", SHIP_MANUALLY: "Shipped by hand", RERUN_AI_REVIEW: "Re-ran AI review",
+  MOVE_TO_LATEST: "Moved to newest version", MIGRATED: "Migrated",
+};
+const REPAIR_CONFIRM = {
+  RETRY_SHIPPING: "Retry \"Ship order\"? The outage flag is turned off, the job gets 3 retries and the incident is resolved.",
+  SHIP_MANUALLY: "Skip \"Ship order\" and enter a tracking number by hand? The order goes straight to waiting for delivery.",
+  RERUN_AI_REVIEW: "Close the open approval and run the AI risk review again? The approval opens again afterwards.",
+  MOVE_TO_LATEST: "Move this order to the newest order-process version? If Camunda can't map where it is, nothing changes.",
+};
+const MIGRATION_BATCH = 25;
 const CODE_STATUS = {
   ACTIVE: { label: "Active", tone: "ok" },
   INACTIVE: { label: "Inactive", tone: "" },
@@ -128,6 +141,7 @@ const FRAUD_CHECK_LABEL = { EMAIL: "E-mail", VELOCITY: "Velocity", GIFT_CARD: "G
 const state = {
   orders: [], stats: null, products: [], returns: [], codes: [], recalls: [], subscriptions: [], giftCards: [], recallSku: null, editingCode: null, view: "orders", filter: "all", search: "",
   selectedId: null, detail: null, returnId: null, returnDetail: null, cases: [], caseId: null, caseDetail: null,
+  repair: null, ops: null, opsLog: [], opsResult: null,
   config: null, busy: false, editingSku: null, stockReports: null, reportExpanded: false,
 };
 
@@ -212,11 +226,14 @@ async function refresh() {
     renderSubscriptions();
     renderGiftCards();
     renderCases();
-    const [detail, returnDetail, caseDetail] = await Promise.all([
+    const repairFor = state.selectedId;
+    const [detail, returnDetail, caseDetail, repair] = await Promise.all([
       state.selectedId ? api(`/orders/${encodeURIComponent(state.selectedId)}`) : null,
       state.returnId ? api(`/returns/${encodeURIComponent(state.returnId)}`) : null,
       state.caseId ? api(`/support-cases/${encodeURIComponent(state.caseId)}`) : null,
+      state.selectedId ? api(`/orders/${encodeURIComponent(state.selectedId)}/repair`).catch(() => null) : null,
     ]);
+    if (repair && repairFor === state.selectedId) { state.repair = repair; renderRepair(); }
     if (caseDetail && caseDetail.case.caseId === state.caseId) { state.caseDetail = caseDetail; renderCaseDetail(); }
     if (detail && detail.order.orderId === state.selectedId) { state.detail = detail; renderDetail(); }
     if (returnDetail && returnDetail.return.returnId === state.returnId) { state.returnDetail = returnDetail; renderReturnDetail(); }
@@ -268,6 +285,8 @@ function showView(view) {
   $("viewPromotions").hidden = view !== "promotions";
   $("viewSubscriptions").hidden = view !== "subscriptions";
   $("viewSupport").hidden = view !== "support";
+  $("viewOps").hidden = view !== "ops";
+  if (view === "ops") loadOps();
 }
 
 /** "Total paid" only once it was paid (card and/or gift card); an order that ended before that paid nothing. */
@@ -530,6 +549,8 @@ function renderTable() {
 function select(orderId) {
   state.selectedId = orderId;
   state.detail = null;
+  state.repair = null;
+  $("dRepair").hidden = true;
   $("dComment").value = "";
   $("dApprover").value = localStorage.getItem("approverName") || "";
   renderTable();
@@ -540,6 +561,7 @@ function select(orderId) {
   api(`/orders/${encodeURIComponent(orderId)}`)
     .then((d) => { if (state.selectedId === orderId) { state.detail = d; renderDetail(); } })
     .catch((e) => toast(e.message, true));
+  loadRepair(orderId);
 }
 
 // ---------- Order detail ----------
@@ -620,7 +642,7 @@ function renderDetail() {
   $("dIncidents").innerHTML = incidents.map((i) => `
     <strong>Incident in ${escapeHtml(i.process)} at ${escapeHtml(i.elementId)}</strong>
     <p>${escapeHtml(i.errorMessage || i.errorType)}</p>`).join("") +
-    (incidents.length ? `<p>Fix the cause, then retry it in Operate.</p>` : "");
+    (incidents.length ? `<p>Fix the cause, then retry it in Operate, or use the Repair box below.</p>` : "");
 
   // Where it is now
   let stepsHtml;
@@ -1115,6 +1137,103 @@ function logCall() {
     .then(() => { $("cCallNote").value = ""; });
 }
 
+// ---------- Repairs (process instance modification) ----------
+
+function loadRepair(orderId) {
+  api(`/orders/${encodeURIComponent(orderId)}/repair`)
+    .then((r) => { if (state.selectedId === orderId) { state.repair = r; renderRepair(); } })
+    .catch(() => {});
+}
+
+function repairLogHtml(entries, withOrder) {
+  return entries.map((e) => `
+    <li>
+      <strong>${escapeHtml(REPAIR_LABEL[e.action] || e.action)}</strong>
+      ${withOrder && e.orderId ? `<button type="button" class="link" data-order="${escapeHtml(e.orderId)}">${escapeHtml(e.orderId)}</button>`
+        : withOrder ? `<span class="order-id">${escapeHtml(e.processId)} ${escapeHtml(e.processInstanceKey)}</span>` : ""}
+      <span class="why">${escapeHtml(e.detail)}</span>
+      <span class="when" title="${escapeHtml(e.createdAt)}">${escapeHtml(e.operator)} · ${escapeHtml(ago(e.createdAt))}</span>
+    </li>`).join("");
+}
+
+function renderRepair() {
+  const r = state.repair;
+  const options = (r && r.options) || [];
+  const history = (r && r.history) || [];
+  $("dRepair").hidden = options.length === 0 && history.length === 0;
+  if ($("dRepair").hidden) return;
+  const info = [];
+  if (r.version) info.push(`Runs on order-process version ${r.version}${r.version < r.latestVersion ? ` (newest: ${r.latestVersion})` : " (the newest)"}.`);
+  if (r.incident) info.push(`"Ship order" failed: ${r.incident}.`);
+  if (!options.length) info.push("Nothing to repair right now.");
+  $("dRepairInfo").textContent = info.join(" ");
+  $("dRepairOptions").innerHTML = options.map((o) => `
+    <button type="button" data-repair="${escapeHtml(o.action)}" title="${escapeHtml(o.description)}">${escapeHtml(o.label)}</button>`).join("");
+  $("dRepairLog").innerHTML = repairLogHtml(history, false);
+}
+
+function runRepair(button, action) {
+  const id = state.selectedId;
+  if (!confirm(REPAIR_CONFIRM[action] || "Carry out this repair?")) return;
+  runAction(button, "Working…",
+    () => api(`/orders/${encodeURIComponent(id)}/repair`, { method: "POST", body: { action } }),
+    `${id}: ${(REPAIR_LABEL[action] || action).toLowerCase()}`)
+    .then(() => { loadRepair(id); setTimeout(() => loadRepair(id), 1500); });
+}
+
+// ---------- Ops: process versions (migration) and the operator log ----------
+
+function loadOps() {
+  Promise.all([api("/ops/processes"), api("/ops/log?limit=30")])
+    .then(([processes, log]) => { state.ops = processes; state.opsLog = log.entries; renderOps(); })
+    .catch((e) => toast(e.message, true));
+}
+
+function renderOps() {
+  $("opsLoading").hidden = !!state.ops;
+  $("opsRows").innerHTML = (state.ops || []).map((p) => p.versions.map((v, i) => {
+    const latest = v.version === p.latestVersion;
+    return `
+    <tr>
+      <td>${i === 0 ? `<span class="order-id">${escapeHtml(p.processId)}</span>` : ""}</td>
+      <td>v${escapeHtml(v.version)}${latest ? ' <span class="version-latest">newest</span>' : ""}</td>
+      <td class="num">${escapeHtml(v.running)}</td>
+      <td><div class="row-actions">${!latest && v.running > 0
+        ? `<button type="button" data-migrate="${escapeHtml(p.processId)}" data-version="${escapeHtml(v.version)}"
+             title="Moves up to ${MIGRATION_BATCH} running instances to v${escapeHtml(p.latestVersion)}">Move to v${escapeHtml(p.latestVersion)}</button>` : ""}</div></td>
+    </tr>`;
+  }).join("")).join("");
+
+  const res = state.opsResult;
+  $("opsResult").hidden = !res;
+  if (res) {
+    const groups = {};
+    res.refused.forEach((x) => { (groups[x.reason] = groups[x.reason] || []).push(x.orderId || x.processInstanceKey); });
+    $("opsResult").innerHTML = `
+      <h3>${escapeHtml(res.processId)} v${escapeHtml(res.fromVersion)} → v${escapeHtml(res.toVersion)}</h3>
+      <p>${escapeHtml(res.moved)} moved, ${escapeHtml(res.refused.length)} refused. ${escapeHtml(res.stillRunning)} still running on v${escapeHtml(res.fromVersion)}.</p>
+      ${Object.keys(groups).length ? `<ul>${Object.entries(groups).map(([reason, ids]) => `
+        <li><strong>${ids.length} ×</strong> ${escapeHtml(reason)} <span class="muted">(${escapeHtml(ids.slice(0, 3).join(", "))}${ids.length > 3 ? ", …" : ""})</span></li>`).join("")}</ul>` : ""}`;
+  }
+  $("opsLog").innerHTML = state.opsLog.length ? repairLogHtml(state.opsLog, true) : `<li class="muted">Nothing yet</li>`;
+}
+
+function migrateVersion(button, processId, version) {
+  const p = (state.ops || []).find((x) => x.processId === processId);
+  if (!confirm(`Move up to ${MIGRATION_BATCH} running instances of ${processId} v${version} to v${p ? p.latestVersion : "?"}? Instances Camunda can't map stay where they are.`)) return;
+  const original = button.textContent;
+  button.disabled = true;
+  button.textContent = "Moving…";
+  api("/ops/migrations", { method: "POST", body: { processId, fromVersion: Number(version), limit: MIGRATION_BATCH } })
+    .then((res) => {
+      state.opsResult = res;
+      toast(`${processId} v${version}: ${res.moved} moved, ${res.refused.length} refused`, res.moved === 0 && res.refused.length > 0);
+      loadOps();
+    })
+    .catch((e) => toast(e.message, true))
+    .finally(() => { button.disabled = false; button.textContent = original; });
+}
+
 // ---------- Promotions ----------
 
 function renderCodes() {
@@ -1586,6 +1705,19 @@ function init() {
   });
   $("btnRequestReturn").addEventListener("click", openReturnDialog);
   $("btnSupportCase").addEventListener("click", openCaseDialog);
+  $("dRepairOptions").addEventListener("click", (e) => {
+    const button = e.target.closest("button[data-repair]");
+    if (button) runRepair(button, button.dataset.repair);
+  });
+  $("opsRefresh").addEventListener("click", loadOps);
+  $("opsRows").addEventListener("click", (e) => {
+    const button = e.target.closest("button[data-migrate]");
+    if (button) migrateVersion(button, button.dataset.migrate, button.dataset.version);
+  });
+  $("opsLog").addEventListener("click", (e) => {
+    const orderBtn = e.target.closest("button[data-order]");
+    if (orderBtn) { showView("orders"); select(orderBtn.dataset.order); }
+  });
   $("closeCase").addEventListener("click", () => $("caseDialog").close());
   $("cancelCase").addEventListener("click", () => $("caseDialog").close());
   $("caseForm").addEventListener("submit", submitCase);

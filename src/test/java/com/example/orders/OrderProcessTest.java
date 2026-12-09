@@ -80,6 +80,7 @@ class OrderProcessTest {
   @Autowired private com.example.orders.giftcards.GiftCardService giftCards;
   @Autowired private com.example.orders.support.SupportCaseService support;
   @Autowired private com.example.orders.process.SupportProcessService supportProcess;
+  @Autowired private com.example.orders.process.OpsProcessService ops;
   @Autowired private com.example.orders.suppliers.QuoteService quotes;
   @Autowired private com.example.orders.suppliers.SupplierPortal supplierPortal;
   @Autowired private com.example.orders.suppliers.SupplierSimulator supplierSimulator;
@@ -190,6 +191,61 @@ class OrderProcessTest {
         .hasActiveElements("CallActivity_ShipAndDeliver")
         .hasNotActivatedElements("UserTask_ApproveOrder", "Task_AiRiskReview")
         .hasVariable("needsApproval", false);
+  }
+
+  // ---------- Operator repairs (incident retry, process instance modification) ----------
+
+  /** Starts a small order whose "Ship order" job keeps failing, and waits for the incident. */
+  private com.example.orders.process.OpsProcessService.Situation stuckInShipping(String orderId) {
+    Map<String, Object> variables = orderVariables(orderId, 50.0, "STANDARD", "VISA", null,
+        List.of(new OrderItem("SKU-1", 1)));
+    variables.put("simulateShippingOutage", true);
+    ProcessInstanceEvent instance = client.newCreateInstanceCommand().bpmnProcessId("order-process")
+        .latestVersion().variables(variables).send().join();
+    assertThat(instance).hasActiveElements("CallActivity_ShipAndDeliver");
+    return org.awaitility.Awaitility.await().atMost(Duration.ofSeconds(60)).ignoreExceptions()
+        .until(() -> ops.situation(instance.getProcessInstanceKey()), s -> s.incidentKey() != null);
+  }
+
+  @Test
+  void aFailedShipmentIsRetriedAfterTheOutage() {
+    var stuck = stuckInShipping("ORD-OPS1");
+
+    ops.retryShipping(stuck);
+
+    assertThat(ProcessInstanceSelectors.byKey(stuck.shippingInstanceKey()))
+        .hasCompletedElements("Task_ShipOrder")
+        .hasActiveElements("ReceiveTask_AwaitDelivery");
+    Assertions.assertThat(orders.get("ORD-OPS1").getTrackingNumber()).startsWith("TRK-");
+  }
+
+  @Test
+  void aBrokenStepIsSkippedByModification() {
+    var stuck = stuckInShipping("ORD-OPS2");
+
+    ops.skipShipping(stuck, "MANUAL-123456");
+
+    assertThat(ProcessInstanceSelectors.byKey(stuck.shippingInstanceKey()))
+        .hasTerminatedElements("Task_ShipOrder")
+        .hasActiveElements("ReceiveTask_AwaitDelivery")
+        .hasVariable("trackingNumber", "MANUAL-123456")
+        .hasNoActiveIncidents();
+    confirmDelivery("ORD-OPS2"); // the rest of the process runs as usual
+    assertThat(ProcessInstanceSelectors.byKey(stuck.shippingInstanceKey())).isCompleted();
+  }
+
+  @Test
+  void theAiReviewIsReRunByModification() {
+    ProcessInstanceEvent instance = startOrder("ORD-OPS3", 5000.0, "STANDARD", "VISA", "SKU-1");
+    assertThat(instance).hasActiveElements("UserTask_ApproveOrder");
+    var waiting = org.awaitility.Awaitility.await().ignoreExceptions()
+        .until(() -> ops.situation(instance.getProcessInstanceKey()), s -> s.approvalElementKey() != null);
+
+    ops.rerunAiReview(waiting);
+
+    assertThat(instance)
+        .hasTerminatedElements("UserTask_ApproveOrder")
+        .hasActiveElements("UserTask_ApproveOrder"); // the review ran again and opened the approval again
   }
 
   // ---------- Delivery address (non-interrupting message event subprocess) ----------

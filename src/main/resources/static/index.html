@@ -24,6 +24,7 @@
       <button type="button" class="view-tab" data-view="promotions" role="tab" aria-selected="false">Promotions &amp; gift cards</button>
       <button type="button" class="view-tab" data-view="subscriptions" role="tab" aria-selected="false">Subscriptions</button>
       <button type="button" class="view-tab" data-view="support" role="tab" aria-selected="false">Support</button>
+      <button type="button" class="view-tab" data-view="ops" role="tab" aria-selected="false">Ops</button>
     </div>
     <nav class="toplinks">
       <span class="live" id="live" title="Refreshes every 3 seconds"><span class="dot"></span><span id="liveText">Connecting…</span></span>
@@ -111,6 +112,13 @@
           </div>
 
           <div class="callout bad" id="dIncidents" hidden></div>
+
+          <div class="callout warn" id="dRepair" hidden>
+            <h3>Repair</h3>
+            <p class="small" id="dRepairInfo"></p>
+            <div class="repair-options" id="dRepairOptions"></div>
+            <ul class="stock-lines repair-log" id="dRepairLog"></ul>
+          </div>
 
           <h3>Where it is now</h3>
           <ul class="steps" id="dSteps"></ul>
@@ -375,6 +383,31 @@
         </div>
       </aside>
     </div>
+
+    <section class="panel ops" id="viewOps" aria-label="Operations" hidden>
+      <div class="panel-head">
+        <div>
+          <h2 class="panel-title">Process versions</h2>
+          <p class="muted small">Every time a process changes, Camunda deploys a new version, and running instances stay on the version they started on. Here you can move them to the newest version (process instance migration). Each instance moves completely or not at all; when Camunda refuses, you see why.</p>
+        </div>
+        <button type="button" id="opsRefresh">Refresh</button>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Process</th><th>Version</th><th class="num">Running</th><th></th></tr>
+          </thead>
+          <tbody id="opsRows"></tbody>
+        </table>
+        <div class="empty" id="opsLoading"><p>Loading…</p></div>
+      </div>
+
+      <div class="callout info" id="opsResult" hidden></div>
+
+      <h3 class="ops-sub">Operator log</h3>
+      <p class="muted small">Repairs and migrations, newest first. Repairs on a single order are in the order's details (Repair box).</p>
+      <ul class="stock-lines" id="opsLog"></ul>
+    </section>
 
     <section class="panel promotions" id="viewPromotions" aria-label="Promotions" hidden>
       <div class="panel-head">

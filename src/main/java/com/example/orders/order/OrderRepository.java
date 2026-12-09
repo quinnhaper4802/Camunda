@@ -15,6 +15,10 @@ public interface OrderRepository extends JpaRepository<OrderEntity, String> {
 
   List<OrderEntity> findByOrderIdStartingWithOrderByCreatedAtAsc(String prefix);
 
+  /** The order a process instance belongs to (e.g. to log a migration against it). */
+  @Query("select o.orderId from OrderEntity o where o.processInstanceKey = :key")
+  java.util.Optional<String> findOrderIdByProcessInstanceKey(@Param("key") Long key);
+
   /** Rows of [status, number of orders, sum of what they pay (total after discounts, else amount)]. */
   @Query("select o.status, count(o), sum(coalesce(o.total, o.amount)) from OrderEntity o group by o.status")
   List<Object[]> countAndSumByStatus();
