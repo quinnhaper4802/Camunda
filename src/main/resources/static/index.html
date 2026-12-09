@@ -679,6 +679,10 @@
       <div class="chips outbox-chips" id="outboxTemplates"></div>
       <ul class="stock-lines" id="outboxList"></ul>
 
+      <h3 class="ops-sub">Cluster <span class="muted small">(Camunda topology, status and usage)</span></h3>
+      <p class="muted small">The Camunda cluster the app runs against. Process instances live on <strong>partitions</strong>; each partition has one <strong>leader</strong> broker that processes its commands and, with replication, followers that keep copies. A partition without a leader stops until a follower takes over.</p>
+      <div id="clusterBody"><p class="muted small">Loading…</p></div>
+
       <h3 class="ops-sub">Operator log</h3>
       <p class="muted small">Repairs and migrations, newest first. Repairs on a single order are in the order's details (Repair box).</p>
       <ul class="stock-lines" id="opsLog"></ul>

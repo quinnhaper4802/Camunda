@@ -142,6 +142,7 @@ support-case:     (customer complained) → [Tell customer: we're on it]
 | Decision insights: decision instance search and get (matched rules), counts per decision, decision tables read from the DRD XML (`newDecisionInstanceSearchRequest`, `newDecisionInstanceGetRequest`) | `process/DecisionInsights.java`, `api/DecisionController.java` |
 | Shipping rates editor: DMN XML read from Camunda, edited and deployed as a new version, earlier versions deployed again (`newDecisionDefinitionSearchRequest`, `newDecisionRequirementsGetXmlRequest`, `newDeployResourceCommand`) | `shipping/ShippingRates.java`, `api/RatesController.java` |
 | Cycle times: process instances by end date, end events matched to the instance end, step durations per element type (`newProcessInstanceSearchRequest`, `newElementInstanceSearchRequest`) | `process/CycleTimes.java`, `api/CycleTimeController.java` |
+| Cluster: status, topology and usage metrics (`newStatusRequest`, `newTopologyRequest`, `newUsageMetricsRequest`), the client's configuration (`CamundaClient.getConfiguration()`) | `process/ClusterInfo.java`, `api/ClusterController.java` |
 | Customer messages: the job key as deduplication id for "Notify customer" workers (`ActivatedJob.getKey()`), an outbox table with a unique job key | `notifications/Outbox.java`, `api/NotificationController.java`, `workers/NotificationWorker.java` |
 | Path on the diagram: element instances per element, sequence flows taken, the BPMN of the instance's own version (`newProcessInstanceSequenceFlowsRequest`, `newProcessDefinitionGetXmlRequest`) | `process/InstancePath.java`, `api/PathController.java` |
 | Process variables: variable search by scope, variable get, setting a local variable (`newVariableSearchRequest`, `newVariableGetRequest`, `newSetVariablesCommand(...).local(true)`) | `process/VariableInspector.java`, `api/VariableController.java` |
@@ -231,6 +232,7 @@ Open **http://localhost:8081/** and log in when the browser asks (`api` / `api-s
 - look at an order's **process variables** by scope and change one while its scope runs
 - see which instances **wait for which message** (with the correlation key) in the **Ops** tab and in an order's **Messages** box, and send a message to the instance that waits for it
 - see **how long** each process takes in the **Heatmap** tab: percentiles, by outcome, the slowest, running instances that take too long, and which steps the time goes to
+- check the **cluster** in the Ops tab: status, brokers, partitions and their leaders, usage, and the job worker settings
 - see what each customer was told in **Customer messages** (order details and Ops), sent once per job by the outbox even when Camunda hands a job out again
 - see an order's **path on the diagram**: the steps it went through and the sequence flows it took, on the version it runs on, and the same for its shipping instance
 - open an order's **Timeline**: every step with its start time and how long it took, the shipping steps it called, incidents (open or resolved) and the slowest steps
@@ -578,6 +580,17 @@ The search cuts long values short; "show all" reads the whole value (`GET /order
 
 A variable of a scope that still runs can be **changed** (`PUT /orders/{id}/variables` with `scopeKey`, `name` and the new value as JSON text), for example to fix bad data before retrying an incident. The app sends `newSetVariablesCommand(scopeKey)` with `local(true)`, so the value is set in exactly that scope and not passed up to a parent that has a variable of the same name. Only variables that exist can be changed. `orderId`, `returnId`, `caseId`, `subscriptionId` and `loopCounter` stay read-only: the app's database and the message subscriptions (`=orderId`) rely on them, and changing one would cut the instance off. Every change goes to the operator log with the old and the new value. The search shows the new value a moment later, so the app shows what it set for 30 seconds.
 
+### Cluster
+
+At the bottom of the **Ops** tab, **Cluster** shows what the app runs against (`GET /ops/cluster`, kept 5 seconds):
+
+- **Status** (`newStatusRequest`: UP when at least one partition has a healthy leader) and how long Camunda took to answer.
+- **Topology** (`newTopologyRequest`): the brokers with their address and version, and the **partitions**. Process instances live on partitions; each partition has one **leader** broker that processes its commands, and with replication, followers with copies. The table shows each partition's replicas with role and health.
+- **Usage** (`newUsageMetricsRequest`): process instances started, decision instances evaluated and distinct task assignees, today and over the last 7 and 30 days. These are the numbers Camunda licenses are counted by; Camunda updates them every few minutes, so the latest instances may not be in them yet.
+- **How the app connects**: the client version, REST and gRPC address, and the job worker settings (threads, jobs at once, job timeout, poll interval, streaming).
+
+Warnings point out what needs attention: a partition without a leader, an unhealthy replica, a broker that doesn't answer, brokers on different versions (a rolling update), or a client on another minor version than the cluster. On Camunda 8 Run (one broker, one partition, replication factor 1) only an info about replication shows. When Camunda doesn't answer at all, the panel says so instead of failing.
+
 ## Decision insights
 
 The **Decisions** tab shows how the app's DMN decisions are used (`GET /ops/decisions`): every decision's newest version, how often Camunda evaluated it, how many evaluations failed and when it last ran (counts from `newDecisionInstanceSearchRequest`).
@@ -741,6 +754,7 @@ The first order is placed right away. Requests are messages correlated by `subsc
 | `GET /ops/messages/declared` | The elements of the BPMN files that receive a message | 200 |
 | `POST /ops/messages/correlate` | Correlate a message: `{"messageName": "DeliveryConfirmed", "correlationKey": "ORD-…", "variables": {}}`. Returns the instance that got it. 404 when nobody waits, 400 for start messages and unknown names | 200, 400, 404 |
 | `GET /ops/cycle-times/{processId}?window=WEEK&targetMinutes=` | Cycle times of the instances completed in the window (`DAY`, `WEEK`, `MONTH`): percentiles, distribution, by end event, slowest, running (oldest, older than p90), steps by total time, share within the target (1-43200 minutes) | 200, 400, 404 |
+| `GET /ops/cluster` | The Camunda cluster: status, latency, brokers, partitions (leader, replicas, health), usage metrics (today, 7 and 30 days), client settings, warnings | 200 |
 | `GET /notifications?subjectType=&template=&limit=50` | The outbox: the latest customer messages (filter by `ORDER`, `RETURN`, `SUBSCRIPTION`, `CASE` and template), counts per template, repeated jobs not sent again | 200, 400 |
 | `GET /orders/{id}/notifications` (also `/returns/{id}`, `/subscriptions/{id}`, `/support-cases/{id}`) | The messages sent about it, oldest first, with the job key, element and repeats | 200, 404 |
 | `GET /orders/{id}/path?instance=`, `GET /returns/{id}/path`, `GET /support-cases/{id}/path` | The path of the instance (or, with `instance`, of an instance it called): elements reached with how often they completed, are active or were terminated, open incidents, sequence flows taken, the process definition key of its version, the instances of the family | 200, 404 |

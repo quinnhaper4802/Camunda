@@ -1350,6 +1350,17 @@ do {
 Check "the message's job key is the Notify customer job Camunda completed" (@($jobState).Count -eq 1 -and $jobState[0].state -eq "COMPLETED" -and $jobState[0].elementId -eq "Task_NotifyCompleted") "state=$($jobState[0].state)"
 Check "outbox: unknown subject type 400, limit 201 400, unknown order 404" ((Get-StatusCode GET "$BaseUrl/notifications?subjectType=PARCEL") -eq 400 -and (Get-StatusCode GET "$BaseUrl/notifications?limit=201") -eq 400 -and (Get-StatusCode GET "$BaseUrl/orders/ORD-NOPE0000/notifications") -eq 404)
 
+Write-Host "`n40. Cluster (topology, status, usage, client settings)"
+$cl = Invoke-RestMethod -Uri "$BaseUrl/ops/cluster" -Headers $auth
+$topo = Invoke-RestMethod -Uri "$CamundaUrl/v2/topology"
+Check "the cluster answers and is UP" ($cl.reachable -and $cl.status -eq "UP" -and $cl.latencyMs -ge 0)
+Check "brokers and partitions as Camunda's topology reports them, every partition with a leader" ($cl.gatewayVersion -eq $topo.gatewayVersion -and @($cl.brokers).Count -eq @($topo.brokers).Count -and @($cl.partitions).Count -eq $topo.partitionsCount -and @($cl.partitions | Where-Object { $null -eq $_.leaderNodeId }).Count -eq 0) "partitions=$(@($cl.partitions).Count) of $($topo.partitionsCount)"
+$u = @{}; $cl.usage | ForEach-Object { $u[$_.period] = $_ }
+Check "usage: today <= last 7 days <= last 30 days, and process instances were started" ($u.Count -eq 3 -and $u["TODAY"].processInstances -le $u["LAST_7_DAYS"].processInstances -and $u["LAST_7_DAYS"].processInstances -le $u["LAST_30_DAYS"].processInstances -and $u["LAST_30_DAYS"].processInstances -ge 1)
+$gwMinor = ($topo.gatewayVersion -split '\.')[0..1] -join '.'
+Check "the app's client: same minor version as the cluster, the REST address it uses" ($cl.client.version -like "$gwMinor.*" -and $cl.client.restAddress -eq $CamundaUrl -and $cl.client.maxJobsActive -ge 1 -and @($cl.warnings | Where-Object { $_.level -ne "info" }).Count -eq 0) "client=$($cl.client.version) rest=$($cl.client.restAddress)"
+Check "cluster: needs the API user (401 without)" ((Get-StatusCode GET "$BaseUrl/ops/cluster" $null @{}) -eq 401)
+
 Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc repairs=$rp1,$rp2,$rp3 heatmap=$hm1 shipping=$sc1 photos=$phRet bulk=$bk1,$bk2,$bk3 tasks=$tk1 rates=$rtOrder messages=$msgOrder variables=$varOrder path=$pathOrder outbox=$nbOrder"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."
 if ($script:failures -gt 0) { Write-Host "`n$($script:failures) check(s) FAILED" -ForegroundColor Red; exit 1 }

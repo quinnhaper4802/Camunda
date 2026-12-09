@@ -1292,7 +1292,71 @@ function loadOps() {
   loadJobs();
   loadMessages();
   loadOutbox();
+  loadCluster();
   if (!state.ratesDirty) loadRates();
+}
+
+// ---------- Ops: cluster ----------
+
+const USAGE_LABEL = { TODAY: "Today", LAST_7_DAYS: "Last 7 days", LAST_30_DAYS: "Last 30 days" };
+const ROLE_BADGE = { LEADER: "ok", FOLLOWER: "info", INACTIVE: "warn" };
+
+function loadCluster() {
+  return api("/ops/cluster").then(renderCluster)
+    .catch((e) => { $("clusterBody").innerHTML = `<p class="small bad-text">${escapeHtml(e.message)}</p>`; });
+}
+
+// "PT5M" -> "5 min" (the client settings are ISO-8601 durations)
+function isoDuration(d) {
+  const m = /^PT(?:(\d+)H)?(?:(\d+)M)?(?:([\d.]+)S)?$/.exec(d || "");
+  if (!m) return escapeHtml(d);
+  const ms = ((+m[1] || 0) * 3600 + (+m[2] || 0) * 60 + (+m[3] || 0)) * 1000;
+  return `<span title="${escapeHtml(d)}">${escapeHtml(duration(ms))}</span>`;
+}
+
+function renderCluster(c) {
+  const warnings = c.warnings.map((w) => `<div class="callout ${w.level === "bad" ? "bad" : w.level === "warn" ? "warn" : "info"} small">${escapeHtml(w.text)}</div>`).join("");
+  const cl = c.client;
+  const clientRows = cl ? `
+    <table class="cluster-kv small"><tbody>
+      <tr><th>Client</th><td>camunda-client-java ${escapeHtml(cl.version || "?")}</td></tr>
+      <tr><th>REST / gRPC</th><td><code>${escapeHtml(cl.restAddress)}</code> · <code>${escapeHtml(cl.grpcAddress)}</code></td></tr>
+      <tr><th>Job workers</th><td>${cl.executionThreads} thread(s), up to ${cl.maxJobsActive} jobs at once per worker, job timeout ${isoDuration(cl.jobTimeout)}, poll every ${isoDuration(cl.pollInterval)}${cl.streamEnabled ? ", job streaming on" : ""}</td></tr>
+      <tr><th>Requests</th><td>timeout ${isoDuration(cl.requestTimeout)} · messages live ${isoDuration(cl.messageTimeToLive)} by default · tenant ${escapeHtml(cl.defaultTenantId)}</td></tr>
+    </tbody></table>` : "";
+  if (!c.reachable) {
+    $("clusterBody").innerHTML = `${warnings}<p class="small muted">${escapeHtml(c.error || "")}</p>${clientRows}`;
+    return;
+  }
+  const usage = c.usage.map((u) => `
+    <tr><td>${escapeHtml(USAGE_LABEL[u.period] || u.period)}</td><td class="num">${count.format(u.processInstances)}</td><td class="num">${count.format(u.decisionInstances)}</td><td class="num">${count.format(u.assignees)}</td></tr>`).join("");
+  $("clusterBody").innerHTML = `
+    <div class="ct-tiles">
+      <div class="ct-tile"><span class="muted small">Status</span><strong class="${c.status === "UP" ? "ok-text" : "bad-text"}">${escapeHtml(c.status)}</strong><span class="muted small">answered in ${count.format(c.latencyMs)} ms</span></div>
+      <div class="ct-tile"><span class="muted small">Brokers</span><strong>${c.brokers.length} / ${c.clusterSize}</strong><span class="muted small">Camunda ${escapeHtml(c.gatewayVersion || "?")}</span></div>
+      <div class="ct-tile"><span class="muted small">Partitions</span><strong>${c.partitionsCount}</strong><span class="muted small">${c.partitions.filter((p) => p.leaderNodeId != null).length} with a leader</span></div>
+      <div class="ct-tile"><span class="muted small">Replication</span><strong>${c.replicationFactor}×</strong><span class="muted small">copies of each partition</span></div>
+    </div>
+    ${warnings}
+    <div class="ct-grid">
+      <div>
+        <h4 class="small">Partitions</h4>
+        <table class="small"><thead><tr><th>Partition</th><th>Replicas (broker: role)</th></tr></thead><tbody>
+          ${c.partitions.map((p) => `<tr><td>${p.partitionId} ${p.healthy ? "" : '<span class="badge bad">needs attention</span>'}</td><td>${p.replicas.map((r) => `<span class="badge ${ROLE_BADGE[r.role] || "warn"}">${r.nodeId}: ${escapeHtml(r.role.toLowerCase())}${r.health === "HEALTHY" ? "" : ` (${escapeHtml(r.health.toLowerCase())})`}</span>`).join(" ") || '<span class="badge bad">no broker has it</span>'}</td></tr>`).join("")}
+        </tbody></table>
+        <h4 class="small">Brokers</h4>
+        <table class="small"><thead><tr><th>Broker</th><th>Address</th><th>Version</th><th class="num">Leads</th></tr></thead><tbody>
+          ${c.brokers.map((b) => `<tr><td>${b.nodeId}</td><td><code>${escapeHtml(b.address)}</code></td><td>${escapeHtml(b.version)}</td><td class="num">${b.leaderOf} of ${b.partitions}</td></tr>`).join("")}
+        </tbody></table>
+      </div>
+      <div>
+        <h4 class="small">Usage <span class="muted">(Camunda usage metrics)</span></h4>
+        <table class="small"><thead><tr><th>Period</th><th class="num">Process instances</th><th class="num">Decisions</th><th class="num">Task assignees</th></tr></thead><tbody>${usage || '<tr><td colspan="4" class="muted">Not available.</td></tr>'}</tbody></table>
+        <p class="muted small">Process instances started, decision instances evaluated (each table of a DRD counts) and distinct users who were assigned a user task.</p>
+        <h4 class="small">How the app connects</h4>
+        ${clientRows}
+      </div>
+    </div>`;
 }
 
 // ---------- Ops: customer messages (outbox) ----------
