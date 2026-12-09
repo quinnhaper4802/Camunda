@@ -1130,7 +1130,56 @@ $cd = Invoke-RestMethod -Uri "$BaseUrl/ops/jobs/charge-card?limit=100" -Headers 
 Check "charge-card's latest jobs: done and BPMN-error jobs with their order, worker and error code" (@($cd.jobs | Where-Object { $_.state -eq "COMPLETED" -and $_.orderId -and $_.worker }).Count -ge 1 -and @($cd.jobs | Where-Object { $_.state -eq "ERROR_THROWN" -and $_.errorCode -eq "CARD_DECLINED" -and $_.orderId }).Count -ge 1)
 Check "jobs: limit over 100 or a bad type: 400" ((Get-StatusCode GET "$BaseUrl/ops/jobs/charge-card?limit=101") -eq 400 -and (Get-StatusCode GET "$BaseUrl/ops/jobs/a%20b") -eq 400)
 
-Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc repairs=$rp1,$rp2,$rp3 heatmap=$hm1 shipping=$sc1 photos=$phRet bulk=$bk1,$bk2,$bk3 tasks=$tk1"
+Write-Host "`n33. Shipping rates editor (DMN deployed as a new version, and back)"
+function Send-Rates($method, $path, $body) {
+  try {
+    $r = Invoke-WebRequest -Method $method -Uri "$BaseUrl$path" -Headers $auth -ContentType "application/json" -Body ($body | ConvertTo-Json -Depth 5) -UseBasicParsing
+    return @{ code = [int]$r.StatusCode; body = ($r.Content | ConvertFrom-Json) }
+  } catch {
+    if ($_.Exception.Response) { return @{ code = [int]$_.Exception.Response.StatusCode; body = $null } }
+    throw
+  }
+}
+function Get-Quote() {
+  (Invoke-RestMethod -Method Post -Uri "$BaseUrl/shipping/quote" -Headers $auth -ContentType "application/json" -Body '{"shippingCountry": "DE", "expressShipping": false, "items": [{"sku": "SKU-1", "quantity": 1}]}').choice
+}
+$rt0 = Invoke-RestMethod -Uri "$BaseUrl/shipping/rates" -Headers $auth
+$small0 = @($rt0.rules | ForEach-Object { $_ } | Where-Object { $_.ruleId -eq "Rule_DomesticSmall" })[0]
+Check "rates: the carrier table's rows from the newest version, top to bottom" ($rt0.version -ge 1 -and @($rt0.rules).Count -ge 5 -and $rt0.rules[0].index -eq 1 -and $small0.zone -eq "DOMESTIC" -and $small0.size -eq "SMALL" -and $small0.cost -gt 0)
+$newCost = [math]::Round([double]$small0.cost + 0.75, 2)
+$restored = $false
+try {
+  $up = Send-Rates PUT "/shipping/rates" @{ baseVersion = $rt0.version; note = "E2E test"; rules = @(@{ ruleId = "Rule_DomesticSmall"; cost = $newCost }) }
+  Check "a new small-parcel cost is deployed as the next version" ($up.code -eq 200 -and $up.body.version -eq ($rt0.version + 1) -and @($up.body.rules | Where-Object { $_.ruleId -eq "Rule_DomesticSmall" })[0].cost -eq $newCost)
+  Check "the quote uses the new version at once" ((Get-Quote).cost -eq $newCost)
+  $rtOrder = New-Order @{ customerEmail = "rates-$(Get-Random -Maximum 99999999)@example.com"; amount = 40; items = $item; shippingCountry = "DE" }
+  $o = Wait-Order $rtOrder { param($o) $o.order.shipping.carrier }
+  Check "an order shipped now pays the new cost (the business rule task calls the latest version)" ($o.order.shipping.carrier -eq $small0.carrier -and $o.order.shipping.cost -eq $newCost)
+  Check "a change based on an older version: 409 (someone else deployed meanwhile)" ((Send-Rates PUT "/shipping/rates" @{ baseVersion = $rt0.version; rules = @(@{ ruleId = "Rule_DomesticSmall"; cost = 9 }) }).code -eq 409)
+  $bad = @(
+    (Send-Rates PUT "/shipping/rates" @{ baseVersion = $up.body.version; rules = @(@{ ruleId = "Rule_DomesticSmall"; cost = 1000 }) }).code,
+    (Send-Rates PUT "/shipping/rates" @{ baseVersion = $up.body.version; rules = @(@{ ruleId = "Rule_DomesticSmall"; carrier = 'DPD"/><x' }) }).code,
+    (Send-Rates PUT "/shipping/rates" @{ baseVersion = $up.body.version; rules = @(@{ ruleId = "Rule_Nope"; cost = 1 }) }).code,
+    (Send-Rates PUT "/shipping/rates" @{ baseVersion = $up.body.version; rules = @(@{ ruleId = "Rule_DomesticSmall"; cost = $newCost }) }).code)
+  Check "cost over 999.99, a carrier with markup, an unknown rule or no change: 400" (@($bad | Where-Object { $_ -ne 400 }).Count -eq 0) "got $($bad -join ',')"
+  $vs = @(Invoke-RestMethod -Uri "$BaseUrl/shipping/rates/versions?limit=5" -Headers $auth | ForEach-Object { $_ })
+  Check "versions: the new one is the newest, edited by the operator, with what changed" ($vs[0].version -eq $up.body.version -and $vs[0].current -and $vs[0].source -eq "EDITOR" -and $vs[0].operator -eq $User -and $vs[0].note -eq "E2E test" -and $vs[0].changes[0] -like "Domestic, small: cost*")
+  $back = Send-Rates POST "/shipping/rates/versions/$($rt0.version)/restore" @{ baseVersion = $up.body.version; note = "E2E: back to the original rates" }
+  $restored = $back.code -eq 200
+  Check "deploying the earlier version again brings the original rates back, as the next version" ($restored -and $back.body.version -eq ($up.body.version + 1) -and ((Get-Quote).cost -eq $small0.cost) -and (($back.body.rules | ConvertTo-Json -Depth 3) -eq ($rt0.rules | ConvertTo-Json -Depth 3)))
+  $vs = @(Invoke-RestMethod -Uri "$BaseUrl/shipping/rates/versions?limit=5" -Headers $auth | ForEach-Object { $_ })
+  Check "versions: the restored one says where it came from" ($vs[0].source -eq "RESTORED" -and $vs[0].restoredFrom -eq $rt0.version)
+} finally {
+  if (-not $restored) {
+    # Never leave changed rates behind: deploy the original version again
+    $now = Invoke-RestMethod -Uri "$BaseUrl/shipping/rates" -Headers $auth
+    if ($now.version -ne $rt0.version) { Send-Rates POST "/shipping/rates/versions/$($rt0.version)/restore" @{ baseVersion = $now.version; note = "E2E cleanup" } | Out-Null }
+  }
+}
+$dl = Invoke-WebRequest -Uri "$BaseUrl/shipping/rates/dmn" -Headers $auth -UseBasicParsing
+Check "the newest DMN downloads as shipping-carrier.dmn" ($dl.StatusCode -eq 200 -and $dl.Headers["Content-Disposition"] -like "*shipping-carrier.dmn*" -and $dl.Content -like "*DecisionTable_ShippingCarrier*")
+
+Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc repairs=$rp1,$rp2,$rp3 heatmap=$hm1 shipping=$sc1 photos=$phRet bulk=$bk1,$bk2,$bk3 tasks=$tk1 rates=$rtOrder"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."
 if ($script:failures -gt 0) { Write-Host "`n$($script:failures) check(s) FAILED" -ForegroundColor Red; exit 1 }
 Write-Host "`nAll checks passed" -ForegroundColor Green

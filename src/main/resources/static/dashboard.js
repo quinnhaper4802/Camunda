@@ -1280,6 +1280,73 @@ function loadOps() {
     .catch((e) => toast(e.message, true));
   loadBulk();
   loadJobs();
+  if (!state.ratesDirty) loadRates();
+}
+
+// ---------- Ops: shipping rates (DMN versions) ----------
+
+const ZONE_LABEL = { DOMESTIC: "Germany", EU: "EU", WORLD: "World", "-": "any" };
+
+function loadRates() {
+  return Promise.all([api("/shipping/rates"), api("/shipping/rates/versions?limit=10")])
+    .then(([rates, versions]) => { state.rates = rates; state.rateVersions = versions; state.ratesDirty = false; renderRates(); })
+    .catch((e) => { $("rateEmpty").hidden = false; $("rateEmpty").innerHTML = `<p>${escapeHtml(e.message)}</p>`; });
+}
+
+function renderRates() {
+  const r = state.rates;
+  $("rateEmpty").hidden = true;
+  $("rateRows").innerHTML = r.rules.map((rule) => `
+    <tr data-rule="${escapeHtml(rule.ruleId)}" title="${escapeHtml(rule.description || rule.ruleId)}">
+      <td class="num muted">${rule.index}</td>
+      <td>${escapeHtml(ZONE_LABEL[rule.zone] || rule.zone)}</td>
+      <td>${escapeHtml(rule.size === "-" ? "any" : rule.size.toLowerCase())}</td>
+      <td>${rule.express === "true" ? "yes" : rule.express === "-" ? "any" : "no"}</td>
+      <td><input name="carrier" maxlength="30" value="${escapeHtml(rule.carrier)}" aria-label="Carrier, row ${rule.index}"></td>
+      <td><input name="service" maxlength="30" value="${escapeHtml(rule.service)}" aria-label="Service, row ${rule.index}"></td>
+      <td class="num"><input name="cost" type="number" min="0" max="999.99" step="0.01" value="${escapeHtml(rule.cost.toFixed(2))}" aria-label="Cost, row ${rule.index}"></td>
+      <td class="num"><input name="days" type="number" min="1" max="60" step="1" value="${escapeHtml(rule.days)}" aria-label="Days, row ${rule.index}"></td>
+    </tr>`).join("");
+  $("rateDeploy").textContent = `Deploy as version ${r.version + 1}`;
+  updateRateButtons();
+  $("rateVersions").innerHTML = state.rateVersions.map((v) => `
+    <li>
+      <strong>v${v.version}</strong> ${v.current ? '<span class="badge ok">newest</span>' : ""}
+      ${v.source === "FILE" ? '<span class="muted small">the DMN file of the project (deployed when the app started)</span>'
+        : `<span class="small">${v.restoredFrom ? `v${v.restoredFrom} deployed again` : "edited"} by ${escapeHtml(v.operator)} ${escapeHtml(ago(v.deployedAt))}${v.note ? `: ${escapeHtml(v.note)}` : ""}</span>`}
+      ${v.changes.length ? `<ul class="small muted">${v.changes.map((c) => `<li>${escapeHtml(c)}</li>`).join("")}</ul>` : ""}
+      ${v.current ? "" : `<button type="button" class="small-btn" data-rate-restore="${v.version}">Deploy again</button>`}
+    </li>`).join("");
+  $("rateVersions").querySelectorAll("[data-rate-restore]").forEach((b) => b.addEventListener("click", () => {
+    const version = Number(b.dataset.rateRestore);
+    if (!confirm(`Deploy the rates of version ${version} again, as version ${state.rates.version + 1}?`)) return;
+    b.disabled = true;
+    api(`/shipping/rates/versions/${version}/restore`, { method: "POST", body: { baseVersion: state.rates.version, note: $("rateNote").value.trim() || null } })
+      .then((res) => { toast(`Rates of v${version} deployed as v${res.version}`); $("rateNote").value = ""; setTimeout(loadRates, 1500); state.rates = res; state.ratesDirty = false; renderRates(); })
+      .catch((e) => { toast(e.message, true); b.disabled = false; loadRates(); });
+  }));
+}
+
+/** The rows whose values differ from the newest version. */
+function rateChanges() {
+  const byId = Object.fromEntries(state.rates.rules.map((r) => [r.ruleId, r]));
+  const changes = [];
+  $("rateRows").querySelectorAll("tr[data-rule]").forEach((tr) => {
+    const rule = byId[tr.dataset.rule];
+    const v = (n) => tr.querySelector(`[name=${n}]`).value.trim();
+    const change = { ruleId: rule.ruleId, carrier: v("carrier"), service: v("service"), cost: Number(v("cost")), days: Number(v("days")) };
+    const changed = change.carrier !== rule.carrier || change.service !== rule.service || change.cost !== rule.cost || change.days !== rule.days;
+    tr.classList.toggle("changed", changed);
+    if (changed) changes.push(change);
+  });
+  return changes;
+}
+
+function updateRateButtons() {
+  const n = state.rates ? rateChanges().length : 0;
+  state.ratesDirty = n > 0;
+  $("rateDeploy").disabled = n === 0;
+  $("rateReset").disabled = n === 0;
 }
 
 // ---------- Ops: job workers (Camunda job search) ----------
@@ -2467,6 +2534,24 @@ function init() {
   $("taskMe").addEventListener("change", () => { localStorage.setItem("deskUser", taskMe()); loadTasks(); });
   $("taskGroup").addEventListener("change", loadTasks);
   $("dTimeline").addEventListener("toggle", loadTimeline);
+  $("rateRows").addEventListener("input", updateRateButtons);
+  $("rateReset").addEventListener("click", () => { state.ratesDirty = false; renderRates(); });
+  $("ratesForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const changes = rateChanges();
+    if (changes.length === 0) return;
+    const r = state.rates;
+    if (!confirm(`Deploy ${changes.length} changed row${changes.length === 1 ? "" : "s"} as version ${r.version + 1} of shipping-carrier?`)) return;
+    $("rateDeploy").disabled = true;
+    api("/shipping/rates", { method: "PUT", body: { baseVersion: r.version, rules: changes, note: $("rateNote").value.trim() || null } })
+      .then((res) => {
+        toast(`Shipping rates deployed as version ${res.version}`);
+        $("rateNote").value = "";
+        state.rates = res; state.ratesDirty = false; renderRates();
+        setTimeout(loadRates, 1500);
+      })
+      .catch((e) => { toast(e.message, true); updateRateButtons(); });
+  });
   document.querySelectorAll("[data-task-view]").forEach((c) => c.addEventListener("click", () => {
     state.taskView = c.dataset.taskView;
     loadTasks();

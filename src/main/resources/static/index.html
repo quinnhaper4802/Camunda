@@ -542,6 +542,34 @@
       <div class="callout info" id="bulkResult" hidden></div>
       <ul class="bulk-batches" id="bulkBatches"></ul>
 
+      <h3 class="ops-sub">Shipping rates <span class="muted small">(DMN decision table, deployed as a new version)</span></h3>
+      <p class="muted small">The rows of the "Carrier and cost" table in <code>shipping-carrier.dmn</code>. The first row that matches an order's zone, parcel size and express wins. Change what a row gives and deploy: carriers chosen from then on use the new version, orders that already chose one keep their cost. The conditions stay as they are (change those in Camunda Modeler). Restarting the app deploys the DMN file of the project again, which then becomes the newest version: download the DMN and put it into <code>src/main/resources/camunda</code> to keep a change.</p>
+      <form id="ratesForm" novalidate>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th class="num">#</th><th>Zone</th><th>Size</th><th>Express</th><th>Carrier</th><th>Service</th><th class="num">Cost (EUR)</th><th class="num">Days</th></tr>
+            </thead>
+            <tbody id="rateRows"></tbody>
+          </table>
+          <div class="empty" id="rateEmpty"><p>Loading…</p></div>
+        </div>
+        <div class="bulk-bar">
+          <label class="inline-label">Why
+            <input id="rateNote" maxlength="200" placeholder="e.g. carrier price list 2027" autocomplete="off">
+          </label>
+          <div class="row-actions">
+            <a class="button" href="/shipping/rates/dmn" download="shipping-carrier.dmn" id="rateDownload">Download DMN</a>
+            <button type="button" id="rateReset" disabled>Undo changes</button>
+            <button type="submit" class="primary" id="rateDeploy" disabled>Deploy</button>
+          </div>
+        </div>
+      </form>
+      <details class="ship-why">
+        <summary>Versions</summary>
+        <ul class="stock-lines" id="rateVersions"></ul>
+      </details>
+
       <h3 class="ops-sub">Job workers <span class="muted small">(Camunda job search, per job type)</span></h3>
       <p class="muted small">Every service task, listener and connector hands work to a job worker as a job. Per job type: jobs being worked on, failed but retrying, out of retries (an incident), BPMN errors the worker threw (an expected outcome the process catches, such as a declined card) and jobs done. Click a type for its latest jobs.</p>
       <p class="small" id="jobSummary"></p>

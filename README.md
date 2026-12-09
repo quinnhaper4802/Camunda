@@ -139,6 +139,7 @@ support-case:     (customer complained) → [Tell customer: we're on it]
 | Repair a running instance: process instance modification (terminate one element, activate another, from your own app), incident retry (set a variable, update the job's retries, resolve the incident) | `process/OpsProcessService.java` (`skipShipping`, `rerunAiReview`, `retryShipping`), `ops/RepairService.java` |
 | Process instance migration: mapping instructions built from both versions' BPMN (same id and type), one instance at a time, Camunda's refusal shown as the reason | `process/OpsProcessService.java` (`migrateVersion`, `migrateToLatest`), `process/MigrationPlanner.java` |
 | Bulk actions: batch operations (`newCreateBatchOperationCommand`: `resolveIncident`, `migrateProcessInstance` with mapping instructions) filtered by an exact list of instance keys, progress and per-instance results (`newBatchOperationGetRequest`, `newBatchOperationItemsSearchRequest`) | `process/BatchOperations.java`, `ops/BulkActionService.java`, `api/BulkController.java` |
+| Shipping rates editor: DMN XML read from Camunda, edited and deployed as a new version, earlier versions deployed again (`newDecisionDefinitionSearchRequest`, `newDecisionRequirementsGetXmlRequest`, `newDeployResourceCommand`) | `shipping/ShippingRates.java`, `api/RatesController.java` |
 | Job monitor: job search by type and state, counts, BPMN errors vs failures, job types read from the BPMN files (`newJobSearchRequest`) | `process/JobMonitor.java`, `api/JobController.java` |
 | Timeline: element instance history across a process instance and its children, with durations and incidents (`newElementInstanceSearchRequest`, `newIncidentSearchRequest`) | `process/Timeline.java`, `api/TimelineController.java` |
 | Task inbox: user task search across processes, claim/assign/unassign, priority and due date (`newUserTaskSearchRequest`, `newAssignUserTaskCommand`, `newUnassignUserTaskCommand`, `newUpdateUserTaskCommand`) | `process/TaskInbox.java`, `api/TaskController.java` |
@@ -218,6 +219,7 @@ Open **http://localhost:8081/** and log in when the browser asks (`api` / `api-s
 - **open a support case** for an order and handle it in the **Support** tab: refund part of the order, send a goodwill gift card or a replacement, schedule and log a call back, and close the case with a resolution
 - see the **Heatmap** tab: any process's diagram, shaded by how many instances sit at each step (running now, last 24 hours or all time), with incidents in red; click a step to see the orders waiting there longest
 - **repair a stuck order** from its details: retry a failed shipment, ship it by hand and skip the broken step, re-run the AI review, or move it to the newest process version; and move whole versions in the **Ops** tab, with the operator log of everything that was done
+- **change the shipping rates** in the **Ops** tab: each change is deployed as a new version of the DMN, and any earlier version can be deployed again
 - see what every **job worker and connector** is doing in the **Ops** tab: jobs working, retrying, out of retries, BPMN errors and done, per job type
 - open an order's **Timeline**: every step with its start time and how long it took, the shipping steps it called, incidents (open or resolved) and the slowest steps
 - work through **every open user task** in the **Tasks** tab: claim, hand over, change priority or due date
@@ -549,6 +551,18 @@ For example: Germany, small parcel → DPD Classic, 4.50 EUR, 2 days; 7 units to
 
 Shipping instances that started before this task was added stay on their version and ship without a carrier choice.
 
+### Changing the rates
+
+The **Ops** tab has the carrier table's rows as a form: carrier, service, cost and delivery days of each row can be changed (`GET`/`PUT /shipping/rates`). The conditions (zone, parcel size, express) stay as they are; change those in Camunda Modeler.
+
+- **Deploy** changes the newest DMN's XML and deploys it as a **new version** (`newDeployResourceCommand().addResourceStringUtf8(xml, "shipping-carrier.dmn")`). Camunda versions the whole graph: `parcelSize` and `shippingZone` get a new version too.
+- From then on every carrier choice and quote uses the new version: the business rule task's `calledDecision` asks for the latest one. Orders that already chose a carrier keep their cost; Camunda never changes a finished decision.
+- The change says which version it was made on (`baseVersion`). If someone deployed another version since, it fails with 409 instead of quietly undoing their change.
+- **Versions** lists the decision's versions (`newDecisionDefinitionSearchRequest`), with who changed what and why for those deployed from the editor (table `rate_changes`). **Deploy again** takes an earlier version's XML (`newDecisionRequirementsGetXmlRequest`) and deploys it as the newest version, since Camunda has no "roll back".
+- **Download DMN** gives the newest XML, to open in Camunda Modeler or to put into `src/main/resources/camunda`.
+
+At start-up the app deploys the DMN file of the project (`@Deployment`). Camunda skips a resource that is the same as its newest version, but an edited version is different. So after a restart the file's rates are the newest version again. To keep a change, download the DMN and replace the file.
+
 ## Subscriptions
 
 A subscription is a **long-running process instance**: one **subscription-process** instance lives for as long as the subscription does, possibly months. It shows timers, loops and messages to a waiting instance.
@@ -633,6 +647,11 @@ The first order is placed right away. Requests are messages correlated by `subsc
 | `POST /shipping/quote` | Body `{"shippingCountry": "NL", "expressShipping": false, "items": [...]}`: evaluates the `shipping-carrier` decisions; `choice` (carrier, service, cost, days) and every evaluated decision with inputs and matched rule | 200, 400 |
 | `GET /orders/{id}/shipping-decision` | What "Choose carrier" decided for the order, decision by decision; `decided: false` before the order ships | 200, 404 |
 | `GET /orders/{id}/timeline` | Every step of the order's process instance and the instances it called: state, start, end, `durationMs`, incident; the instances; the 3 `slowest` steps. Also `GET /returns/{id}/timeline` and `GET /support-cases/{id}/timeline` | 200, 404 |
+| `GET /shipping/rates` | The rows of the newest shipping-carrier table: `version`, and per rule its conditions (zone, size, express) and results (carrier, service, cost, days) | 200 |
+| `PUT /shipping/rates` | Body `{"baseVersion": 3, "note": "...", "rules": [{"ruleId": "Rule_DomesticSmall", "cost": 5.25}]}`: deploys the DMN with those results changed as a new version | 200, 400, 409 |
+| `GET /shipping/rates/versions?limit=10` | The decision's versions, newest first, with who changed what (from the editor) | 200, 400 |
+| `POST /shipping/rates/versions/{version}/restore` | Body `{"baseVersion": 4}`: deploys that version's DMN again as the newest version | 200, 404, 409 |
+| `GET /shipping/rates/dmn` | The newest DMN as a file | 200 |
 | `GET /ops/jobs` | Every job type (from the BPMN and the job search): jobs working, waiting, retrying, out of retries, BPMN errors (top error code), done, last worker, health; the jobs out of retries with their order | 200 |
 | `GET /ops/jobs/{type}?limit=25` | The latest jobs of one type, any state (limit 1-100) | 200, 400 |
 | `GET /tasks?view=ALL&me=Anna&group=approvers&limit=50` | Open user tasks of the app's processes (`view`: `ALL`, `UNASSIGNED`, `MINE` for `me`, `OVERDUE`), with what each is about; counts `open`, `unassigned`, `overdue` | 200, 400 |
