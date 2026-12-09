@@ -373,6 +373,27 @@ svg.bpmn.fit { max-width: 100%; height: auto; }
 .bpmn-flow { fill: none; stroke: var(--muted); stroke-width: 1.2; opacity: 0.8; }
 .bpmn-flow.assoc { stroke-dasharray: 3 3; }
 .arrowhead { fill: var(--muted); }
+.bpmn-shape.path-none { opacity: 0.45; }
+.bpmn-shape.path-done > rect:not(.container), .bpmn-shape.path-done > circle:first-of-type, .bpmn-shape.path-done > polygon { fill: color-mix(in srgb, var(--ok) 22%, var(--panel)); stroke: var(--ok); }
+.bpmn-shape.path-done > rect.container { stroke: var(--ok); }
+.bpmn-shape.path-active > rect:not(.container), .bpmn-shape.path-active > circle:first-of-type, .bpmn-shape.path-active > polygon { fill: color-mix(in srgb, var(--accent) 45%, var(--panel)); stroke: var(--accent); stroke-width: 3; }
+.bpmn-shape.path-active > rect.container { stroke: var(--accent); stroke-width: 2.5; }
+.bpmn-shape.path-incident > rect, .bpmn-shape.path-incident > circle, .bpmn-shape.path-incident > polygon { stroke: var(--bad); stroke-width: 3.5; }
+.bpmn-shape.path-terminated > rect, .bpmn-shape.path-terminated > circle, .bpmn-shape.path-terminated > polygon { stroke-dasharray: 4 3; }
+.bpmn-flow.taken { stroke: var(--ok); stroke-width: 2.6; opacity: 1; }
+.bpmn-flow.not-taken { opacity: 0.3; }
+.arrowhead.taken { fill: var(--ok); }
+.path-badge rect { fill: var(--ok); stroke: none; }
+.path-badge text { fill: var(--panel); font-size: 11px; font-weight: 700; }
+.path-diagram { max-height: 460px; margin-top: 6px; }
+.path-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+.path-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--muted); }
+.path-legend .key { display: inline-block; width: 14px; height: 10px; border-radius: 3px; border: 2px solid var(--muted); margin-left: 6px; }
+.path-legend .key.done { border-color: var(--ok); background: color-mix(in srgb, var(--ok) 22%, transparent); }
+.path-legend .key.active { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 45%, transparent); }
+.path-legend .key.incident { border-color: var(--bad); }
+.path-legend .key.terminated { border-style: dashed; }
+.path-legend .key.flow { border: none; height: 3px; background: var(--ok); }
 .heat-badge rect { fill: var(--accent); stroke: none; }
 .heat-badge text { fill: var(--accent-text); font-size: 11px; font-weight: 700; }
 .incident-badge rect { fill: var(--bad); stroke: none; }

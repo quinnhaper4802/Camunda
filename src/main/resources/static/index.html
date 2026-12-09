@@ -151,6 +151,12 @@
             <ol class="decision-chain" id="dShipChain"></ol>
           </details>
 
+          <details class="ship-why" id="dPath">
+            <summary>Path on the diagram</summary>
+            <p class="small muted">The way this order went through its process, drawn on the BPMN of the version it runs on: the elements it reached and the sequence flows it took (Camunda's element instances and <code>sequence-flows</code> of the instance). Switch to the shipping instance it called.</p>
+            <div id="dPathBody"><p class="muted small">Loading…</p></div>
+          </details>
+
           <details class="ship-why timeline" id="dTimeline">
             <summary>Timeline</summary>
             <p class="small muted">Every step of the order and of the processes it called, with how long it took (Camunda's element instance history, as in Operate). Waits count: a user task's time is the time until someone decided.</p>

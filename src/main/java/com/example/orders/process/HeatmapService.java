@@ -206,7 +206,8 @@ public class HeatmapService {
     return ordered;
   }
 
-  private String xml(long processDefinitionKey) {
+  /** The BPMN of one deployed version (immutable, so it is kept). */
+  public String xml(long processDefinitionKey) {
     return xmlByDefinition.computeIfAbsent(processDefinitionKey,
         key -> camunda.newProcessDefinitionGetXmlRequest(key).send().join());
   }

@@ -1236,7 +1236,8 @@ $o = Wait-Order $msgOrder { param($o) $o.order.status -eq "COMPLETED" }
 Check "the order completes: the message moved the shipping process on" ($o.order.status -eq "COMPLETED")
 Check "sending it again: 404, nobody waits for it any more (correlating doesn't buffer, unlike publishing)" ((Send-Message "DeliveryConfirmed" $msgOrder).code -eq 404)
 Check "messages that start instances, or that no process uses: 400" ((Send-Message "LowStock" "SKU-1").code -eq 400 -and (Send-Message "NoSuchMessage" "x").code -eq 400 -and (Send-Message "CancelOrder" $msgOrder @{ "1bad" = 1 }).code -eq 400)
-$m = Wait-Messages $msgOrder { param($m) @($m.received | Where-Object { $_.messageName -eq "DeliveryConfirmed" }).Count -eq 1 }
+# The instance's state and its messages reach Camunda's search one after the other: wait for both
+$m = Wait-Messages $msgOrder { param($m) @($m.received | Where-Object { $_.messageName -eq "DeliveryConfirmed" }).Count -eq 1 -and @($m.waiting).Count -eq 0 }
 Check "the order's messages: DeliveryConfirmed received, nothing waits any more" (@($m.received | Where-Object { $_.messageName -eq "DeliveryConfirmed" -and $_.elementName -eq "Wait for delivery confirmation" }).Count -eq 1 -and @($m.waiting).Count -eq 0)
 $log = (Invoke-RestMethod -Uri "$BaseUrl/ops/log?limit=50" -Headers $auth).entries
 Check "sending is in the operator log" (@($log | Where-Object { $_.orderId -eq $msgOrder -and $_.action -eq "SEND_MESSAGE" }).Count -eq 1)
@@ -1282,7 +1283,35 @@ Post-Action $varOrder "delivery-confirmed"
 $o = Wait-Order $varOrder { param($o) $o.order.status -eq "COMPLETED" }
 Check "after the order completed, nothing can be changed any more: 409" ($o.order.status -eq "COMPLETED" -and (Set-Variable36 $varOrder $rootScope.scopeKey "customerTier" '"STANDARD"') -eq 409)
 
-Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc repairs=$rp1,$rp2,$rp3 heatmap=$hm1 shipping=$sc1 photos=$phRet bulk=$bk1,$bk2,$bk3 tasks=$tk1 rates=$rtOrder messages=$msgOrder variables=$varOrder"
+Write-Host "`n37. The path of an order on its diagram (element instances, sequence flows taken)"
+$pathOrder = New-Order @{ customerEmail = "path-$(Get-Random -Maximum 99999999)@example.com"; amount = 40; items = $item }
+$o = Wait-Order $pathOrder { param($o) Has-Step $o "ReceiveTask_AwaitDelivery" }
+$deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+do {
+  $pa = Invoke-RestMethod -Uri "$BaseUrl/orders/$pathOrder/path" -Headers $auth
+  if ($pa.available -and @($pa.instances).Count -ge 2 -and @($pa.steps | Where-Object { $_.elementId -eq "CallActivity_ShipAndDeliver" -and $_.active -eq 1 }).Count -eq 1) { break }
+  Start-Sleep -Milliseconds 1000
+} while ((Get-Date) -lt $deadline)
+$reserve = @($pa.steps | Where-Object { $_.elementId -eq "Task_ReserveStock" })[0]
+Check "order path: now at the call activity, stock reserved, flows taken from the start event on" ($pa.processId -eq "order-process" -and $pa.state -eq "ACTIVE" -and @($pa.steps | Where-Object { $_.active -gt 0 }).Count -eq 1 -and $reserve.completed -ge 1 -and @($pa.flows) -contains "Flow_Start_Register") "steps=$(@($pa.steps).Count) flows=$(@($pa.flows).Count)"
+$xml = (Invoke-WebRequest -Uri "$BaseUrl/ops/diagrams/$($pa.processDefinitionKey)" -Headers $auth -UseBasicParsing).Content
+$missing = @($pa.flows | Where-Object { $xml -notmatch "id=`"$_`"" }) + @($pa.steps | Where-Object { $xml -notmatch "id=`"$($_.elementId)`"" } | ForEach-Object { $_.elementId })
+Check "the diagram is the BPMN of the version the order runs on: every element and flow of the path is in it" ($xml -match '<bpmn:process id="order-process"' -and $missing.Count -eq 0) "missing: $($missing -join ', ')"
+$ship = @($pa.instances | Where-Object { $_.processId -eq "shipping-process" })[0]
+$ps = Invoke-RestMethod -Uri "$BaseUrl/orders/$pathOrder/path?instance=$($ship.processInstanceKey)" -Headers $auth
+Check "the shipping instance's path: shipped, waiting at the receive task" ($ship.depth -eq 1 -and $ps.processId -eq "shipping-process" -and @($ps.steps | Where-Object { $_.elementId -eq "ReceiveTask_AwaitDelivery" -and $_.active -eq 1 }).Count -eq 1 -and @($ps.flows).Count -ge 2)
+Check "an instance of another order: not drawn; an unknown diagram: 404" (-not (Invoke-RestMethod -Uri "$BaseUrl/orders/$pathOrder/path?instance=1" -Headers $auth).available -and (Get-StatusCode GET "$BaseUrl/ops/diagrams/1") -eq 404)
+Post-Action $pathOrder "delivery-confirmed"
+$o = Wait-Order $pathOrder { param($o) $o.order.status -eq "COMPLETED" }
+$deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+do {
+  $pc = Invoke-RestMethod -Uri "$BaseUrl/orders/$pathOrder/path" -Headers $auth
+  if ($pc.state -eq "COMPLETED" -and @($pc.steps | Where-Object { $_.active -gt 0 }).Count -eq 0 -and @($pc.steps | Where-Object { $_.elementId -eq "End_Completed" -and $_.completed -ge 1 }).Count -eq 1) { break }
+  Start-Sleep -Milliseconds 1000
+} while ((Get-Date) -lt $deadline)
+Check "completed: nothing active, it ended at an end event, more flows taken than before" ($pc.state -eq "COMPLETED" -and @($pc.steps | Where-Object { $_.active -gt 0 }).Count -eq 0 -and @($pc.steps | Where-Object { $_.type -eq "END_EVENT" -and $_.completed -ge 1 }).Count -ge 1 -and @($pc.flows).Count -gt @($pa.flows).Count)
+
+Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc repairs=$rp1,$rp2,$rp3 heatmap=$hm1 shipping=$sc1 photos=$phRet bulk=$bk1,$bk2,$bk3 tasks=$tk1 rates=$rtOrder messages=$msgOrder variables=$varOrder path=$pathOrder"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."
 if ($script:failures -gt 0) { Write-Host "`n$($script:failures) check(s) FAILED" -ForegroundColor Red; exit 1 }
 Write-Host "`nAll checks passed" -ForegroundColor Green

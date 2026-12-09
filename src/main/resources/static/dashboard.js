@@ -565,6 +565,8 @@ function select(orderId) {
   $("dMessagesBody").innerHTML = "";
   $("dVariables").open = false;
   $("dVariablesBody").innerHTML = "";
+  $("dPath").open = false;
+  $("dPathBody").innerHTML = "";
   $("dComment").value = "";
   $("dApprover").value = localStorage.getItem("approverName") || "";
   renderTable();
@@ -1407,6 +1409,70 @@ function variableClick(event) {
   }
 }
 
+// ---------- Order details: the path on the diagram ----------
+
+const diagramCache = {};
+
+/** The BPMN of one deployed version, parsed; versions never change, so they are kept. */
+function loadDiagram(processDefinitionKey) {
+  if (!diagramCache[processDefinitionKey]) {
+    diagramCache[processDefinitionKey] = fetch(new URL(`/ops/diagrams/${processDefinitionKey}`, location.origin), { headers: { Accept: "application/xml" } })
+      .then((r) => { if (!r.ok) throw new Error(`Diagram: HTTP ${r.status}`); return r.text(); })
+      .then(parseBpmn)
+      .catch((e) => { delete diagramCache[processDefinitionKey]; throw e; });
+  }
+  return diagramCache[processDefinitionKey];
+}
+
+function loadPath(instanceKey) {
+  const id = state.selectedId;
+  if (!id || !$("dPath").open) return;
+  const query = instanceKey ? `?instance=${encodeURIComponent(instanceKey)}` : "";
+  api(`/orders/${encodeURIComponent(id)}/path${query}`)
+    .then((p) => {
+      if (!p.available) { $("dPathBody").innerHTML = `<p class="small muted">${escapeHtml(p.message)}</p>`; return null; }
+      return loadDiagram(p.processDefinitionKey).then((model) => { if (state.selectedId === id) renderPath(p, model); });
+    })
+    .catch((e) => { $("dPathBody").innerHTML = `<p class="small bad-text">${escapeHtml(e.message)}</p>`; });
+}
+
+function renderPath(p, model) {
+  const steps = {};
+  p.steps.forEach((s) => {
+    const count = s.completed + s.active + s.terminated;
+    const cls = s.incident ? "incident" : s.active ? "active" : s.completed ? "done" : "terminated";
+    const parts = [s.completed && `${s.completed} completed`, s.active && `${s.active} active`, s.terminated && `${s.terminated} terminated`].filter(Boolean);
+    steps[s.elementId] = { cls, count, incident: s.incident, text: parts.join(", ") + (s.incident ? ` · incident: ${s.incident}` : "") };
+  });
+  const active = p.steps.filter((s) => s.active);
+  const incidents = p.steps.filter((s) => s.incident);
+  $("dPathBody").innerHTML = `
+    ${p.instances.length > 1 ? `<div class="chips path-tabs">${p.instances.map((i) => `
+      <button type="button" class="chip${i.processInstanceKey === p.processInstanceKey ? " active" : ""}" data-path-instance="${escapeHtml(i.processInstanceKey)}">${escapeHtml(i.processId)} v${escapeHtml(i.version)}${i.depth ? ' <span class="muted">(called)</span>' : ""}</button>`).join("")}</div>` : ""}
+    <p class="small">${escapeHtml(p.processId)} v${escapeHtml(p.version)} (${escapeHtml((p.state || "").toLowerCase())}): ${p.steps.length} elements reached, ${p.flows.length} sequence flows taken
+      ${active.length ? `<br>Now at: <strong>${active.map((s) => escapeHtml(s.name)).join(", ")}</strong>` : ""}
+      ${incidents.length ? `<br><span class="bad-text">Incident at ${incidents.map((s) => `${escapeHtml(s.name)}: ${escapeHtml(s.incident)}`).join("; ")}</span>` : ""}
+      ${p.truncated ? '<br><span class="bad-text">Very long history: only the first 1000 element instances are drawn.</span>' : ""}</p>
+    <div class="row-actions"><button type="button" id="dPathZoom">${state.pathZoom ? "Fit" : "Actual size"}</button></div>
+    <div class="hm-diagram path-diagram">${drawDiagram(model, {}, null, { steps, flows: new Set(p.flows), zoom: state.pathZoom })}</div>
+    <p class="small path-legend"><span class="key done"></span> completed <span class="key active"></span> active <span class="key incident"></span> incident <span class="key terminated"></span> terminated <span class="key flow"></span> flow taken · ×n: reached n times (loops, multi-instance)</p>`;
+  $("dPathBody").querySelectorAll("[data-path-instance]").forEach((b) => b.addEventListener("click", () => loadPath(b.dataset.pathInstance)));
+  $("dPathZoom").addEventListener("click", () => {
+    state.pathZoom = !state.pathZoom;
+    renderPath(p, model);
+    if (state.pathZoom) {
+      // Scroll to where the instance is now (or to its last step)
+      const box = $("dPathBody").querySelector(".path-diagram");
+      const target = box.querySelector(".path-active, .path-incident") || [...box.querySelectorAll(".path-done")].pop();
+      if (target) {
+        const r = target.getBoundingClientRect(), b = box.getBoundingClientRect();
+        box.scrollLeft += r.left - b.left - b.width / 2;
+        box.scrollTop += r.top - b.top - b.height / 2;
+      }
+    }
+  });
+}
+
 function loadOrderMessages() {
   const id = state.selectedId;
   if (!id || !$("dMessages").open) return;
@@ -1993,7 +2059,7 @@ function parseBpmn(xml) {
   for (const edge of doc.getElementsByTagNameNS(BPMNDI_NS, "BPMNEdge")) {
     const points = [...edge.getElementsByTagNameNS(DI_NS, "waypoint")].map((p) => [+p.getAttribute("x"), +p.getAttribute("y")]);
     const e = elements[edge.getAttribute("bpmnElement")];
-    if (points.length > 1) edges.push({ points, kind: e ? e.type : "", name: e ? e.name : "" });
+    if (points.length > 1) edges.push({ id: edge.getAttribute("bpmnElement"), points, kind: e ? e.type : "", name: e ? e.name : "" });
   }
   const xs = [], ys = [];
   shapes.forEach((s) => { xs.push(s.b.x, s.b.x + s.b.w); ys.push(s.b.y, s.b.y + s.b.h); });
@@ -2028,7 +2094,11 @@ function heatLevel(here, max) {
   return Math.max(1, Math.min(5, Math.ceil((5 * Math.log(1 + here)) / Math.log(1 + Math.max(max, 1)))));
 }
 
-function drawDiagram(model, stepsById, selected) {
+/**
+ * Draws the diagram. Heatmap: {@code stepsById} gives how many instances are at each step. Path of one
+ * instance: {@code path} = { steps: { elementId: { cls, count, text, incident } }, flows: Set of flow ids taken }.
+ */
+function drawDiagram(model, stepsById, selected, path) {
   const max = Math.max(1, ...Object.values(stepsById).map((s) => s.here));
   const parts = [];
   const outsideLabels = []; // drawn last, so no neighbouring shape hides them
@@ -2038,9 +2108,12 @@ function drawDiagram(model, stepsById, selected) {
     const here = step ? step.here : 0;
     const incidents = step ? step.incidents : 0;
     const level = heatLevel(here, max);
+    const p = path && path.steps[s.id];
     const cls = ["bpmn-shape", `heat-${level}`, incidents ? "has-incident" : "", s.id === selected ? "selected" : "",
-      step ? "clickable" : ""].filter(Boolean).join(" ");
-    const title = `<title>${escapeHtml(s.name || s.id)}${here ? `: ${here} here` : ""}${incidents ? `, ${incidents} with an incident` : ""}</title>`;
+      step ? "clickable" : "", path ? `path-${p ? p.cls : "none"}` : ""].filter(Boolean).join(" ");
+    const title = path
+      ? `<title>${escapeHtml(s.name || s.id)}: ${escapeHtml(p ? p.text : "not reached")}</title>`
+      : `<title>${escapeHtml(s.name || s.id)}${here ? `: ${here} here` : ""}${incidents ? `, ${incidents} with an incident` : ""}</title>`;
     let body;
     const cx = x + w / 2, cy = y + h / 2;
     if (/Event$/.test(s.type)) {
@@ -2076,20 +2149,36 @@ function drawDiagram(model, stepsById, selected) {
       badges += `<g class="incident-badge"><rect x="${x + w - bw + 6}" y="${y + h - 9}" width="${bw}" height="18" rx="9"/>` +
         `<text x="${x + w - bw / 2 + 6}" y="${y + h}" text-anchor="middle" dominant-baseline="middle">${label}</text></g>`;
     }
+    if (p && p.count > 1) {
+      const label = `×${p.count}`;
+      const bw = 10 + label.length * 7;
+      badges += `<g class="path-badge"><rect x="${x + w - bw + 6}" y="${y - 9}" width="${bw}" height="18" rx="9"/>` +
+        `<text x="${x + w - bw / 2 + 6}" y="${y}" text-anchor="middle" dominant-baseline="middle">${label}</text></g>`;
+    }
+    if (p && p.incident) {
+      badges += `<g class="incident-badge"><rect x="${x + w - 12}" y="${y + h - 9}" width="18" height="18" rx="9"/>` +
+        `<text x="${x + w - 3}" y="${y + h}" text-anchor="middle" dominant-baseline="middle">!</text></g>`;
+    }
     return `<g class="${cls}" data-step="${escapeHtml(s.id)}">${title}${body}${badges}</g>`;
   };
   // Containers first, then the flows, then everything on top
   model.shapes.filter((s) => s.expanded).forEach((s) => parts.push(shape(s)));
-  model.edges.forEach((e) => parts.push(`<polyline class="bpmn-flow ${e.kind === "association" ? "assoc" : ""}" points="${e.points.map((p) => p.join(",")).join(" ")}" marker-end="${e.kind === "association" ? "" : "url(#arrow)"}"/>`));
+  const mk = path ? "p-arrow" : "arrow";
+  model.edges.forEach((e) => {
+    const taken = path && path.flows.has(e.id);
+    const cls = ["bpmn-flow", e.kind === "association" ? "assoc" : "", path && e.kind !== "association" ? (taken ? "taken" : "not-taken") : ""].join(" ");
+    parts.push(`<polyline class="${cls}" points="${e.points.map((pt) => pt.join(",")).join(" ")}" marker-end="${e.kind === "association" ? "" : `url(#${mk}${taken ? "-taken" : ""})`}"/>`);
+  });
   model.shapes.filter((s) => !s.expanded && !/Event$/.test(s.type)).forEach((s) => parts.push(shape(s)));
   model.shapes.filter((s) => /Event$/.test(s.type)).forEach((s) => parts.push(shape(s))); // boundary events sit on tasks
   parts.push(...outsideLabels);
   const { x, y, w, h } = model.box;
-  const zoom = state.hmZoom;
+  const zoom = path ? (path.zoom ? 1 : null) : state.hmZoom;
   // Fit: natural size, shrunk by CSS (max-width) when wider than the page, never blown up
   const size = `width="${Math.round(w * (zoom || 1))}" height="${Math.round(h * (zoom || 1))}"`;
   return `<svg class="bpmn ${zoom ? "" : "fit"}" viewBox="${x} ${y} ${w} ${h}" ${size} xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Process diagram">
-    <defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="arrowhead"/></marker></defs>
+    <defs><marker id="${mk}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="arrowhead"/></marker>
+      ${path ? `<marker id="${mk}-taken" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="arrowhead taken"/></marker>` : ""}</defs>
     ${parts.join("")}</svg>`;
 }
 
@@ -2757,6 +2846,7 @@ function init() {
   $("dTimeline").addEventListener("toggle", loadTimeline);
   $("dMessages").addEventListener("toggle", loadOrderMessages);
   $("dVariables").addEventListener("toggle", loadVariables);
+  $("dPath").addEventListener("toggle", () => loadPath());
   $("dVariablesBody").addEventListener("click", variableClick);
   $("msgForm").addEventListener("submit", sendMessage);
   $("decSample").addEventListener("change", loadDecision);

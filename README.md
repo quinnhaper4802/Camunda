@@ -141,6 +141,7 @@ support-case:     (customer complained) → [Tell customer: we're on it]
 | Bulk actions: batch operations (`newCreateBatchOperationCommand`: `resolveIncident`, `migrateProcessInstance` with mapping instructions) filtered by an exact list of instance keys, progress and per-instance results (`newBatchOperationGetRequest`, `newBatchOperationItemsSearchRequest`) | `process/BatchOperations.java`, `ops/BulkActionService.java`, `api/BulkController.java` |
 | Decision insights: decision instance search and get (matched rules), counts per decision, decision tables read from the DRD XML (`newDecisionInstanceSearchRequest`, `newDecisionInstanceGetRequest`) | `process/DecisionInsights.java`, `api/DecisionController.java` |
 | Shipping rates editor: DMN XML read from Camunda, edited and deployed as a new version, earlier versions deployed again (`newDecisionDefinitionSearchRequest`, `newDecisionRequirementsGetXmlRequest`, `newDeployResourceCommand`) | `shipping/ShippingRates.java`, `api/RatesController.java` |
+| Path on the diagram: element instances per element, sequence flows taken, the BPMN of the instance's own version (`newProcessInstanceSequenceFlowsRequest`, `newProcessDefinitionGetXmlRequest`) | `process/InstancePath.java`, `api/PathController.java` |
 | Process variables: variable search by scope, variable get, setting a local variable (`newVariableSearchRequest`, `newVariableGetRequest`, `newSetVariablesCommand(...).local(true)`) | `process/VariableInspector.java`, `api/VariableController.java` |
 | Messages: message subscription and correlated message subscription search, correlating a message (`newMessageSubscriptionSearchRequest`, `newCorrelatedMessageSubscriptionSearchRequest`, `newCorrelateMessageCommand`) | `process/MessageSubscriptions.java`, `api/MessageController.java` |
 | Job monitor: job search by type and state, counts, BPMN errors vs failures, job types read from the BPMN files (`newJobSearchRequest`) | `process/JobMonitor.java`, `api/JobController.java` |
@@ -227,6 +228,7 @@ Open **http://localhost:8081/** and log in when the browser asks (`api` / `api-s
 - see what every **job worker and connector** is doing in the **Ops** tab: jobs working, retrying, out of retries, BPMN errors and done, per job type
 - look at an order's **process variables** by scope and change one while its scope runs
 - see which instances **wait for which message** (with the correlation key) in the **Ops** tab and in an order's **Messages** box, and send a message to the instance that waits for it
+- see an order's **path on the diagram**: the steps it went through and the sequence flows it took, on the version it runs on, and the same for its shipping instance
 - open an order's **Timeline**: every step with its start time and how long it took, the shipping steps it called, incidents (open or resolved) and the slowest steps
 - work through **every open user task** in the **Tasks** tab: claim, hand over, change priority or due date
 - start a **subscription** in the **Subscriptions** tab (with a 2-minute demo interval), see its next order date and the orders it placed, and skip, pause, resume or cancel it
@@ -501,6 +503,14 @@ The order details have a **Timeline**: the history Operate shows for an instance
 - **Longest**: the three steps that took longest. Sub-processes and call activities are left out, since their time is the time of the steps inside them.
 - Event sub-processes that ran (a recall check, a late-delivery escalation) appear where they happened.
 
+## Path on the diagram
+
+The order details have a **Path on the diagram** box (`GET /orders/{id}/path`, also for returns and support cases): the order's way through its process, drawn on the BPMN of the **version the order runs on** (`GET /ops/diagrams/{processDefinitionKey}`, `newProcessDefinitionGetXmlRequest`; the newest version may look different). The dashboard draws it itself, like the heatmap:
+
+- **Elements** from the instance's element instances (`newElementInstanceSearchRequest`): green when completed, orange where the order is now, red with an open incident, dashed when terminated (for example a reminder timer that stopped when the approval was decided). ×2 and more: reached several times, such as each item's reservation or a step after a back-order loop. Elements the order never reached are faded.
+- **Sequence flows taken**, green, from `newProcessInstanceSequenceFlowsRequest` (`GET /v2/process-instances/{key}/sequence-flows`). Flows the order didn't take are faded, so which way each gateway went is easy to see.
+- Buttons switch to the **shipping instance** the call activity started (`?instance=` its key; only instances of this order are allowed). "Actual size" shows the diagram unscaled and scrolls to where the order is.
+
 ## Task inbox
 
 People work on three kinds of user tasks: **Approve order** (groups `approvers`, later `managers`), **Inspect returned item** and **Call the customer** (group `support`). Tasklist shows them all; the dashboard's **Tasks** tab does the same for this app, with each task's order, return or case one click away:
@@ -703,6 +713,8 @@ The first order is placed right away. Requests are messages correlated by `subsc
 | `GET /ops/messages` | Every message of the app's processes: elements that receive it, correlation key expression, instances waiting now, messages received, last received; the latest messages received | 200 |
 | `GET /ops/messages/declared` | The elements of the BPMN files that receive a message | 200 |
 | `POST /ops/messages/correlate` | Correlate a message: `{"messageName": "DeliveryConfirmed", "correlationKey": "ORD-…", "variables": {}}`. Returns the instance that got it. 404 when nobody waits, 400 for start messages and unknown names | 200, 400, 404 |
+| `GET /orders/{id}/path?instance=`, `GET /returns/{id}/path`, `GET /support-cases/{id}/path` | The path of the instance (or, with `instance`, of an instance it called): elements reached with how often they completed, are active or were terminated, open incidents, sequence flows taken, the process definition key of its version, the instances of the family | 200, 404 |
+| `GET /ops/diagrams/{processDefinitionKey}` | The BPMN XML of one deployed version (kept by the browser for an hour: a version never changes) | 200, 404 |
 | `GET /orders/{id}/variables` | The variables of the order's instances by scope (process instance, steps with local variables, the shipping instance), what can be changed and why not | 200, 404 |
 | `GET /orders/{id}/variables/{variableKey}` | The whole value of a variable the search cut short | 200, 404 |
 | `PUT /orders/{id}/variables` | Change a variable of a running scope: `{"scopeKey": 2251799813685251, "name": "customerTier", "value": "\"VIP\""}` (the value is JSON). 400 for read-only names and invalid JSON, 404 for a variable that doesn't exist there, 409 when the scope has ended | 200, 400, 404, 409 |
