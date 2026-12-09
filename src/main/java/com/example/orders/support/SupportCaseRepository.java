@@ -15,6 +15,9 @@ public interface SupportCaseRepository extends JpaRepository<SupportCaseEntity, 
 
   List<SupportCaseEntity> findAllByOrderByCreatedAtDesc(Pageable pageable);
 
+  @Query("select c.caseId from SupportCaseEntity c where c.processInstanceKey = :key")
+  Optional<String> findCaseIdByProcessInstanceKey(@Param("key") Long key);
+
   /** Locks the case row: the API and the job workers of one case take turns. */
   @Lock(LockModeType.PESSIMISTIC_WRITE)
   @Query("select c from SupportCaseEntity c where c.caseId = :caseId")

@@ -24,6 +24,7 @@
       <button type="button" class="view-tab" data-view="promotions" role="tab" aria-selected="false">Promotions &amp; gift cards</button>
       <button type="button" class="view-tab" data-view="subscriptions" role="tab" aria-selected="false">Subscriptions</button>
       <button type="button" class="view-tab" data-view="support" role="tab" aria-selected="false">Support</button>
+      <button type="button" class="view-tab" data-view="tasks" role="tab" aria-selected="false">Tasks</button>
       <button type="button" class="view-tab" data-view="heatmap" role="tab" aria-selected="false">Heatmap</button>
       <button type="button" class="view-tab" data-view="ops" role="tab" aria-selected="false">Ops</button>
     </div>
@@ -451,6 +452,44 @@
           <ul class="stock-lines" id="hmWaiting"></ul>
         </div>
       </div>
+    </section>
+
+    <section class="panel tasks" id="viewTasks" aria-label="Task inbox" hidden>
+      <div class="panel-head">
+        <div>
+          <h2 class="panel-title">Task inbox</h2>
+          <p class="muted small">Every open user task of the app's processes: approvals, return inspections and call backs. Claim a task before you work on it, hand it to a colleague, or change its priority and due date, as in Tasklist. You complete it where its data is: open the order, return or case.</p>
+        </div>
+        <label class="inline-label">You are
+          <input id="taskMe" maxlength="64" autocomplete="off" spellcheck="false">
+        </label>
+      </div>
+      <div class="bulk-bar">
+        <div class="filters" id="taskFilters">
+          <button type="button" class="chip active" data-task-view="ALL">All</button>
+          <button type="button" class="chip" data-task-view="UNASSIGNED">Unassigned</button>
+          <button type="button" class="chip" data-task-view="MINE">Mine</button>
+          <button type="button" class="chip" data-task-view="OVERDUE">Overdue</button>
+        </div>
+        <label class="inline-label">Group
+          <select id="taskGroup">
+            <option value="">All groups</option>
+            <option value="approvers">approvers</option>
+            <option value="managers">managers</option>
+            <option value="support">support</option>
+          </select>
+        </label>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th class="num">Priority</th><th>Task</th><th>About</th><th>Group</th><th>Assignee</th><th>Due</th><th>Waiting</th><th></th></tr>
+          </thead>
+          <tbody id="taskRows"></tbody>
+        </table>
+        <div class="empty" id="taskEmpty"><p>Loading…</p></div>
+      </div>
+      <p class="muted small" id="taskNote"></p>
     </section>
 
     <section class="panel ops" id="viewOps" aria-label="Operations" hidden>

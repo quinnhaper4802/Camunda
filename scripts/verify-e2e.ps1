@@ -15,6 +15,8 @@
 param(
   [string]$BaseUrl = "http://localhost:8081",
   [string]$WebhookUrl = "http://localhost:8086/inbound/new-order",
+  # Camunda's REST API (c8run: unprotected), to check what Camunda itself has
+  [string]$CamundaUrl = "http://localhost:8080",
   [string]$User = "api",
   [string]$Password = $(if ($env:APP_API_PASSWORD) { $env:APP_API_PASSWORD } else { "api-secret" }),
   [int]$TimeoutSeconds = 60,
@@ -1026,7 +1028,61 @@ if ($old) {
 Check "bulk: unknown action, no orders or more than 50: 400" ((Post-Support "/ops/bulk" @{ action = "CANCEL"; orderIds = @($bk3) }).code -eq 400 -and (Post-Support "/ops/bulk" @{ action = "RETRY_INCIDENTS"; orderIds = @() }).code -eq 400 -and (Post-Support "/ops/bulk" @{ action = "RETRY_INCIDENTS"; orderIds = @(1..51 | ForEach-Object { "ORD-$_" }) }).code -eq 400)
 Check "a batch this app didn't start: 404" ((Get-StatusCode "GET" "$BaseUrl/ops/bulk/1") -eq 404)
 
-Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc repairs=$rp1,$rp2,$rp3 heatmap=$hm1 shipping=$sc1 photos=$phRet bulk=$bk1,$bk2,$bk3"
+Write-Host "`n30. Task inbox (user tasks of all processes: claim, assign, priority, due date)"
+function Find-Task($subjectId) {
+  $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+  do {
+    try {
+      $t = @((Invoke-RestMethod -Uri "$BaseUrl/tasks?limit=200" -Headers $auth).tasks | ForEach-Object { $_ } | Where-Object { $_.subject -and $_.subject.id -eq $subjectId })
+      if ($t.Count -gt 0) { return $t[0] }
+    } catch { }
+    Start-Sleep -Milliseconds 1000
+  } while ((Get-Date) -lt $deadline)
+  return $null
+}
+function Send-Task($method, $path, $body) {
+  $p = @{ Method = $method; Uri = "$BaseUrl$path"; Headers = $auth }
+  if ($body) { $p.Body = ($body | ConvertTo-Json); $p.ContentType = "application/json" }
+  Invoke-RestMethod @p
+}
+$tkMe = "E2E Tester $(Get-Random -Maximum 9999)"
+$tk1 = New-Order @{ customerEmail = "inbox-$(Get-Random -Maximum 99999999)@example.com"; amount = 5000; items = $item }
+$task = Find-Task $tk1
+Check "inbox: the order's approval task is listed, with its order, group and priority" ($task -and $task.name -eq "Approve order" -and $task.subject.type -eq "ORDER" -and ($task.candidateGroups -contains "approvers") -and $task.priority -eq 50 -and -not $task.assignee)
+if ($task) {
+  $k = $task.userTaskKey
+  $unassigned = @((Invoke-RestMethod -Uri "$BaseUrl/tasks?view=UNASSIGNED&group=approvers&limit=200" -Headers $auth).tasks | ForEach-Object { $_ } | Where-Object { $_.userTaskKey -eq $k })
+  Check "inbox: it's in the unassigned view of group approvers" ($unassigned.Count -eq 1)
+  $c = Send-Task POST "/tasks/$k/assignment" @{ assignee = $tkMe }
+  Check "claim: assigned to me" ($c.assignee -eq $tkMe)
+  Check "someone else can't take a claimed task without override (409), even before the search data catches up" ((Get-StatusCode POST "$BaseUrl/tasks/$k/assignment" '{"assignee": "Ben"}') -eq 409)
+  $mine = @((Invoke-RestMethod -Uri "$BaseUrl/tasks?view=MINE&me=$([uri]::EscapeDataString($tkMe))" -Headers $auth).tasks | ForEach-Object { $_ } | Where-Object { $_.userTaskKey -eq $k })
+  Check "the task is in my view" ($mine.Count -eq 1)
+  $b = Send-Task POST "/tasks/$k/assignment" @{ assignee = "Ben"; override = $true }
+  Check "take over with override: assigned to Ben" ($b.assignee -eq "Ben")
+  $due = (Get-Date).ToUniversalTime().AddDays(2).ToString("yyyy-MM-ddTHH:mm:ssZ")
+  $u = Send-Task PATCH "/tasks/$k" @{ priority = 75; dueDate = $due }
+  Check "priority 75 and a new due date" ($u.priority -eq 75 -and $u.dueDate -and -not $u.overdue)
+  # Camunda has the changes (not only the app): wait until its search data shows them
+  $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+  do {
+    $raw = Invoke-RestMethod -Method Post -Uri "$CamundaUrl/v2/user-tasks/search" -ContentType "application/json" -Body (@{ filter = @{ userTaskKey = "$k" } } | ConvertTo-Json)
+    $r = @($raw.items | ForEach-Object { $_ })[0]
+    if ($r -and $r.assignee -eq "Ben" -and $r.priority -eq 75 -and $r.dueDate) { break }
+    Start-Sleep -Milliseconds 1000
+  } while ((Get-Date) -lt $deadline)
+  Check "Camunda's own task has assignee Ben, priority 75 and the due date (as Tasklist shows it)" ($r -and $r.assignee -eq "Ben" -and $r.priority -eq 75 -and $r.dueDate)
+  $n = Send-Task DELETE "/tasks/$k/assignment" $null
+  Check "unassign" (-not $n.assignee)
+  Check "validation: bad view, priority 101, no change, empty assignee: 400" ((Get-StatusCode GET "$BaseUrl/tasks?view=EVERYTHING") -eq 400 -and (Get-StatusCode PATCH "$BaseUrl/tasks/$k" '{"priority": 101}') -eq 400 -and (Get-StatusCode PATCH "$BaseUrl/tasks/$k" '{}') -eq 400 -and (Get-StatusCode POST "$BaseUrl/tasks/$k/assignment" '{"assignee": ""}') -eq 400)
+  Check "unknown task: 404" ((Get-StatusCode GET "$BaseUrl/tasks/1") -eq 404)
+  Post-Action $tk1 "cancel"
+  $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+  do { $gone = Get-StatusCode POST "$BaseUrl/tasks/$k/assignment" '{"assignee": "Ben"}'; if ($gone -eq 409) { break }; Start-Sleep -Milliseconds 1000 } while ((Get-Date) -lt $deadline)
+  Check "a cancelled order's task is no longer open: 409" ($gone -eq 409)
+}
+
+Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc repairs=$rp1,$rp2,$rp3 heatmap=$hm1 shipping=$sc1 photos=$phRet bulk=$bk1,$bk2,$bk3 tasks=$tk1"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."
 if ($script:failures -gt 0) { Write-Host "`n$($script:failures) check(s) FAILED" -ForegroundColor Red; exit 1 }
 Write-Host "`nAll checks passed" -ForegroundColor Green

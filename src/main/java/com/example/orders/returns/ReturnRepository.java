@@ -15,6 +15,9 @@ public interface ReturnRepository extends JpaRepository<ReturnEntity, String> {
 
   List<ReturnEntity> findAllByOrderByCreatedAtDesc(Pageable pageable);
 
+  @Query("select r.returnId from ReturnEntity r where r.processInstanceKey = :key")
+  Optional<String> findReturnIdByProcessInstanceKey(@Param("key") Long key);
+
   /** Locks the return row, so a retried job can't put the same items back in stock twice. */
   @Lock(LockModeType.PESSIMISTIC_WRITE)
   @Query("select r from ReturnEntity r where r.returnId = :returnId")

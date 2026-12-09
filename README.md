@@ -139,6 +139,7 @@ support-case:     (customer complained) → [Tell customer: we're on it]
 | Repair a running instance: process instance modification (terminate one element, activate another, from your own app), incident retry (set a variable, update the job's retries, resolve the incident) | `process/OpsProcessService.java` (`skipShipping`, `rerunAiReview`, `retryShipping`), `ops/RepairService.java` |
 | Process instance migration: mapping instructions built from both versions' BPMN (same id and type), one instance at a time, Camunda's refusal shown as the reason | `process/OpsProcessService.java` (`migrateVersion`, `migrateToLatest`), `process/MigrationPlanner.java` |
 | Bulk actions: batch operations (`newCreateBatchOperationCommand`: `resolveIncident`, `migrateProcessInstance` with mapping instructions) filtered by an exact list of instance keys, progress and per-instance results (`newBatchOperationGetRequest`, `newBatchOperationItemsSearchRequest`) | `process/BatchOperations.java`, `ops/BulkActionService.java`, `api/BulkController.java` |
+| Task inbox: user task search across processes, claim/assign/unassign, priority and due date (`newUserTaskSearchRequest`, `newAssignUserTaskCommand`, `newUnassignUserTaskCommand`, `newUpdateUserTaskCommand`) | `process/TaskInbox.java`, `api/TaskController.java` |
 | Process heatmap: process definition statistics per step (`newProcessDefinitionElementStatisticsRequest`, filtered to running instances or a time window), the element instance search sorted by start date for who waits longest, the BPMN diagram interchange drawn as SVG | `process/HeatmapService.java`, `api/HeatmapController.java`; `loadHeatmap`, `drawDiagram` in `static/dashboard.js` |
 | Shipping carrier: a business rule task calling a decision requirements graph (two required decisions feed the carrier table), evaluating the graph from your own app, the decision instance search that explains what was decided | `src/main/resources/camunda/shipping-carrier.dmn`, `Task_ChooseCarrier` in `shipping-process.bpmn`; `process/ShippingDecision.java`, `api/ShippingController.java` |
 | Photos on returns: Camunda's document store (`newCreateDocumentCommand` tied to the process instance, `newDocumentContentGetRequest`, `newDeleteDocumentCommand`), document references in a process variable, a `documentPreview` field in the user task form | `returns/ReturnPhotoService.java`, `api/ReturnController.java`; `inspect-return.form` |
@@ -215,6 +216,7 @@ Open **http://localhost:8081/** and log in when the browser asks (`api` / `api-s
 - **open a support case** for an order and handle it in the **Support** tab: refund part of the order, send a goodwill gift card or a replacement, schedule and log a call back, and close the case with a resolution
 - see the **Heatmap** tab: any process's diagram, shaded by how many instances sit at each step (running now, last 24 hours or all time), with incidents in red; click a step to see the orders waiting there longest
 - **repair a stuck order** from its details: retry a failed shipment, ship it by hand and skip the broken step, re-run the AI review, or move it to the newest process version; and move whole versions in the **Ops** tab, with the operator log of everything that was done
+- work through **every open user task** in the **Tasks** tab: claim, hand over, change priority or due date
 - start a **subscription** in the **Subscriptions** tab (with a 2-minute demo interval), see its next order date and the orders it placed, and skip, pause, resume or cancel it
 
 The dashboard uses the same REST API as everyone else. Because the browser remembers your login, the app rejects requests that change data when they come from another website (CSRF protection); scripts and API clients aren't affected. To log out, close the browser.
@@ -477,6 +479,17 @@ For many orders at once, the **Ops** tab lists running orders **with an incident
 - Batch operations run in the background. The list under the table follows each one (`GET /ops/bulk`, every 2 seconds while one is running): Camunda's state, a progress bar and each instance's result, with Camunda's error for an instance that failed (for example a migration it refuses). The search data can say a batch finished before its items arrive, so the app shows it as running until they do.
 - Each batch is kept in the `bulk_actions` table, and every order it touched gets an entry in the operator log.
 
+## Task inbox
+
+People work on three kinds of user tasks: **Approve order** (groups `approvers`, later `managers`), **Inspect returned item** and **Call the customer** (group `support`). Tasklist shows them all; the dashboard's **Tasks** tab does the same for this app, with each task's order, return or case one click away:
+
+- **Views:** all, unassigned, mine ("You are" at the top, remembered by the browser) and overdue, and a filter by candidate group. Highest priority first, then the oldest (`GET /tasks`).
+- **Claim** a task before you work on it, **take over** someone else's (only with `override`, otherwise 409), **assign** it to a colleague or **unassign** it (`POST`/`DELETE /tasks/{key}/assignment`: `newAssignUserTaskCommand`, `newUnassignUserTaskCommand`).
+- **Priority** (Low 25, Normal 50, High 75, Urgent 90, or any 0-100) and **due date** (`PATCH /tasks/{key}`: `newUpdateUserTaskCommand`; "+1 day" moves it a day later). Tasklist shows the same values. Escalated approvals start at 90, the others at 50.
+- **Completing** stays where the data is (the order's approval box, the return's inspection, the case's call back), so each kind keeps its own checks. The approval's four-eyes rule still looks at the assignee when the task completes.
+
+Camunda's search data lags a few seconds behind the engine. Right after a claim, a search still shows the task as free, so another claim would quietly win without "take over". The inbox therefore remembers its own changes of the last 30 seconds and lays them over the search data. Only open tasks of this app's processes can be changed (409 for a completed or cancelled task, 404 for others).
+
 ## Process heatmap
 
 The **Heatmap** tab answers "where are my orders, and where do they get stuck?" for each of the app's processes:
@@ -590,6 +603,11 @@ The first order is placed right away. Requests are messages correlated by `subsc
 | `GET /ops/heatmap/{processId}/diagram` | The newest version's BPMN XML | 200, 409 |
 | `POST /shipping/quote` | Body `{"shippingCountry": "NL", "expressShipping": false, "items": [...]}`: evaluates the `shipping-carrier` decisions; `choice` (carrier, service, cost, days) and every evaluated decision with inputs and matched rule | 200, 400 |
 | `GET /orders/{id}/shipping-decision` | What "Choose carrier" decided for the order, decision by decision; `decided: false` before the order ships | 200, 404 |
+| `GET /tasks?view=ALL&me=Anna&group=approvers&limit=50` | Open user tasks of the app's processes (`view`: `ALL`, `UNASSIGNED`, `MINE` for `me`, `OVERDUE`), with what each is about; counts `open`, `unassigned`, `overdue` | 200, 400 |
+| `GET /tasks/{userTaskKey}` | One open task | 200, 404, 409 |
+| `POST /tasks/{userTaskKey}/assignment` | Body `{"assignee": "Anna", "override": false}`: claim or assign; someone else's task needs `override: true` | 200, 400, 404, 409 |
+| `DELETE /tasks/{userTaskKey}/assignment` | Unassign | 200, 404, 409 |
+| `PATCH /tasks/{userTaskKey}` | Body `{"priority": 75, "dueDate": "2026-12-12T10:00:00Z"}` or `{"clearDueDate": true}` | 200, 400, 404, 409 |
 | `GET /actuator/health` | Health check (no login needed) | 200 |
 
 Errors use the standard `application/problem+json` format. If Camunda can't be reached, the API answers 502.

@@ -287,8 +287,10 @@ function showView(view) {
   $("viewSubscriptions").hidden = view !== "subscriptions";
   $("viewSupport").hidden = view !== "support";
   $("viewOps").hidden = view !== "ops";
+  $("viewTasks").hidden = view !== "tasks";
   $("viewHeatmap").hidden = view !== "heatmap";
   if (view === "ops") loadOps();
+  if (view === "tasks") loadTasks();
   if (view === "heatmap") loadHeatmap(false);
 }
 
@@ -1277,6 +1279,107 @@ function loadOps() {
   loadBulk();
 }
 
+// ---------- Task inbox (user tasks of all processes) ----------
+
+const TASK_PRIORITIES = [[25, "Low"], [50, "Normal"], [75, "High"], [90, "Urgent"]];
+const SUBJECT_LABEL = { ORDER: "Order", RETURN: "Return", CASE: "Case" };
+
+function taskMe() {
+  return ($("taskMe").value || "").trim();
+}
+
+function loadTasks() {
+  const view = state.taskView || "ALL";
+  const me = taskMe();
+  if (view === "MINE" && !me) {
+    state.tasks = { tasks: [], open: 0, unassigned: 0, overdue: 0 };
+    renderTasks();
+    return Promise.resolve();
+  }
+  const params = new URLSearchParams({ view, limit: "100" });
+  if (me) params.set("me", me);
+  if ($("taskGroup").value) params.set("group", $("taskGroup").value);
+  return api(`/tasks?${params}`)
+    .then((inbox) => { if (view === (state.taskView || "ALL")) { state.tasks = inbox; renderTasks(); } })
+    .catch((e) => { $("taskEmpty").hidden = false; $("taskEmpty").innerHTML = `<p>${escapeHtml(e.message)}</p>`; });
+}
+
+function renderTasks() {
+  const inbox = state.tasks || { tasks: [] };
+  const view = state.taskView || "ALL";
+  const me = taskMe();
+  document.querySelectorAll("[data-task-view]").forEach((c) => {
+    c.classList.toggle("active", c.dataset.taskView === view);
+    const base = { ALL: "All", UNASSIGNED: "Unassigned", MINE: "Mine", OVERDUE: "Overdue" }[c.dataset.taskView];
+    const n = { ALL: inbox.open, UNASSIGNED: inbox.unassigned, OVERDUE: inbox.overdue }[c.dataset.taskView];
+    c.textContent = n != null ? `${base} (${n})` : base;
+  });
+  $("taskEmpty").hidden = inbox.tasks.length > 0;
+  $("taskEmpty").innerHTML = `<p>${view === "MINE" && !me ? "Enter your name above to see your tasks." : "No open tasks here."}</p>`;
+  $("taskRows").innerHTML = inbox.tasks.map((t) => {
+    const mine = me && t.assignee && t.assignee.toLowerCase() === me.toLowerCase();
+    const prio = TASK_PRIORITIES.some(([v]) => v === t.priority) ? TASK_PRIORITIES : [...TASK_PRIORITIES, [t.priority, String(t.priority)]].sort((a, b) => a[0] - b[0]);
+    return `
+    <tr class="${t.overdue ? "overdue" : ""}">
+      <td class="num"><select data-task-priority="${t.userTaskKey}" aria-label="Priority">${prio.map(([v, l]) =>
+        `<option value="${v}" ${v === t.priority ? "selected" : ""}>${escapeHtml(l)} (${v})</option>`).join("")}</select></td>
+      <td>${escapeHtml(t.name)}<div class="muted small">${escapeHtml(t.processId)}</div></td>
+      <td>${t.subject ? `<button type="button" class="link order-id" data-task-open="${escapeHtml(t.subject.type)}:${escapeHtml(t.subject.id)}">${escapeHtml(SUBJECT_LABEL[t.subject.type])} ${escapeHtml(t.subject.id)}</button>` : '<span class="muted">–</span>'}</td>
+      <td>${escapeHtml(t.candidateGroups.join(", ") || "–")}</td>
+      <td>${t.assignee ? `<span class="badge ${mine ? "ok" : "info"}">${escapeHtml(t.assignee)}</span>` : '<span class="muted">nobody</span>'}</td>
+      <td>${t.dueDate ? `<span class="${t.overdue ? "bad-text" : ""}">${escapeHtml(dateTime.format(new Date(t.dueDate)))}</span>` : '<span class="muted">–</span>'}</td>
+      <td>${escapeHtml(ago(t.createdAt))}</td>
+      <td><div class="row-actions">
+        ${mine ? `<button type="button" data-task-unassign="${t.userTaskKey}">Unassign</button>`
+          : `<button type="button" data-task-claim="${t.userTaskKey}" ${me ? "" : 'disabled title="Enter your name above"'}>${t.assignee ? "Take over" : "Claim"}</button>`}
+        <button type="button" data-task-assign="${t.userTaskKey}">Assign…</button>
+        <button type="button" data-task-postpone="${t.userTaskKey}" title="Moves the due date one day later">+1 day</button>
+      </div></td>
+    </tr>`;
+  }).join("");
+  $("taskNote").textContent = inbox.open > inbox.tasks.length && view === "ALL"
+    ? `Showing the ${inbox.tasks.length} most urgent of ${inbox.open} open tasks.` : "";
+  const byKey = Object.fromEntries(inbox.tasks.map((t) => [t.userTaskKey, t]));
+  $("taskRows").querySelectorAll("[data-task-claim]").forEach((b) => b.addEventListener("click", () => {
+    const t = byKey[b.dataset.taskClaim];
+    if (t.assignee && !confirm(`${t.name} is assigned to ${t.assignee}. Take it over?`)) return;
+    taskAction(b, () => api(`/tasks/${t.userTaskKey}/assignment`, { method: "POST", body: { assignee: taskMe(), override: !!t.assignee } }),
+      `${t.name}: assigned to you`);
+  }));
+  $("taskRows").querySelectorAll("[data-task-unassign]").forEach((b) => b.addEventListener("click", () =>
+    taskAction(b, () => api(`/tasks/${b.dataset.taskUnassign}/assignment`, { method: "DELETE" }), "Task unassigned")));
+  $("taskRows").querySelectorAll("[data-task-assign]").forEach((b) => b.addEventListener("click", () => {
+    const t = byKey[b.dataset.taskAssign];
+    const who = (prompt(`Assign "${t.name}" to:`, t.assignee || "") || "").trim();
+    if (!who) return;
+    taskAction(b, () => api(`/tasks/${t.userTaskKey}/assignment`, { method: "POST", body: { assignee: who, override: true } }),
+      `${t.name}: assigned to ${who}`);
+  }));
+  $("taskRows").querySelectorAll("[data-task-postpone]").forEach((b) => b.addEventListener("click", () => {
+    const t = byKey[b.dataset.taskPostpone];
+    const from = t.dueDate && new Date(t.dueDate) > new Date() ? new Date(t.dueDate) : new Date();
+    const due = new Date(from.getTime() + 24 * 3600 * 1000).toISOString();
+    taskAction(b, () => api(`/tasks/${t.userTaskKey}`, { method: "PATCH", body: { dueDate: due } }), `${t.name}: due ${dateTime.format(new Date(due))}`);
+  }));
+  $("taskRows").querySelectorAll("[data-task-priority]").forEach((s) => s.addEventListener("change", () =>
+    taskAction(s, () => api(`/tasks/${s.dataset.taskPriority}`, { method: "PATCH", body: { priority: Number(s.value) } }), "Priority changed")));
+  $("taskRows").querySelectorAll("[data-task-open]").forEach((b) => b.addEventListener("click", () => {
+    const [type, id] = b.dataset.taskOpen.split(":");
+    if (type === "ORDER") { showView("orders"); select(id); }
+    else if (type === "RETURN") selectReturn(id);
+    else selectCase(id);
+  }));
+}
+
+/** Runs a task command, then reloads (twice: Camunda's search data catches up a moment later). */
+function taskAction(control, call, message) {
+  control.disabled = true;
+  call()
+    .then(() => { toast(message); setTimeout(loadTasks, 800); setTimeout(loadTasks, 2500); })
+    .catch((e) => { toast(e.message, true); loadTasks(); })
+    .finally(() => { control.disabled = false; });
+}
+
 // ---------- Ops: bulk actions (Camunda batch operations) ----------
 
 const BULK_LABEL = { RETRY_INCIDENTS: "Retry incidents", MOVE_TO_LATEST: "Move to newest version" };
@@ -2227,6 +2330,13 @@ function init() {
     if (button) runRepair(button, button.dataset.repair);
   });
   $("opsRefresh").addEventListener("click", loadOps);
+  $("taskMe").value = localStorage.getItem("deskUser") || "Anna";
+  $("taskMe").addEventListener("change", () => { localStorage.setItem("deskUser", taskMe()); loadTasks(); });
+  $("taskGroup").addEventListener("change", loadTasks);
+  document.querySelectorAll("[data-task-view]").forEach((c) => c.addEventListener("click", () => {
+    state.taskView = c.dataset.taskView;
+    loadTasks();
+  }));
   document.querySelectorAll("[data-bulk-kind]").forEach((c) => c.addEventListener("click", () => {
     state.bulkKind = c.dataset.bulkKind;
     state.bulkSelected = new Set();
@@ -2344,6 +2454,7 @@ function init() {
   setInterval(refresh, REFRESH_MS);
   // The heatmap asks Camunda for statistics of every version: refresh it less often, and only while it's shown
   setInterval(() => { if (state.view === "heatmap" && !document.hidden) loadHeatmap(false); }, HEAT_REFRESH_MS);
+  setInterval(() => { if (state.view === "tasks" && !document.hidden && !document.activeElement.closest("#taskRows")) loadTasks(); }, 10000);
 }
 
 document.addEventListener("DOMContentLoaded", init);
