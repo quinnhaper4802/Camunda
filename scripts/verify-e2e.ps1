@@ -660,7 +660,31 @@ $r = Wait-Decision $feNo @{ approved = $false; approver = "Anna E2E"; comment = 
 $o = Wait-Order $feNo { param($o) $o.order.status -eq "REJECTED" }
 Check "rejected in round 1: no second round (completion condition), order rejected" ($r.code -eq 202 -and $o.order.status -eq "REJECTED" -and -not $o.order.approvalDecidedBy.'2')
 
-Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo"
+Write-Host "`n22. Stock report (timer start event every 5 minutes; a second start event by message for 'Run report now')"
+$srSku = "E2E-SR-$(Get-Random -Maximum 99999999)"
+Save-Product $srSku "E2E empty shelf (stock report)" 0 2 0 | Out-Null  # out of stock, discontinued: no restock starts
+$srBefore = Invoke-RestMethod -Uri "$BaseUrl/stock-reports" -Headers $auth
+Check "schedule comes from the timer start event (R/PT5M)" ($srBefore.schedule -eq "R/PT5M")
+$srKnown = @($srBefore.reports | ForEach-Object { $_.reportId })
+$srRun = Post-Json "/stock-reports" @{}
+Check "Run report now: message published (no correlation key)" ($srRun.messageKey -gt 0)
+$deadline = (Get-Date).AddSeconds($TimeoutSeconds); $srNew = $null
+do {
+  $srNew = @((Invoke-RestMethod -Uri "$BaseUrl/stock-reports" -Headers $auth).reports |
+    Where-Object { $_.reportId -notin $srKnown -and $_.trigger -eq "request" -and $_.notifiedAt }) | Select-Object -First 1
+  if (-not $srNew) { Start-Sleep -Seconds 1 }
+} until ($srNew -or (Get-Date) -gt $deadline)
+Check "a new report, started by the message start event and sent to purchasing" ($null -ne $srNew -and $srNew.requestedBy -eq "api")
+$srLine = @($srNew.lines | Where-Object { $_.sku -eq $srSku }) | Select-Object -First 1
+Check "the empty product is listed as out of stock" ($srLine.kind -eq "OUT_OF_STOCK" -and $srLine.text -like "*discontinued*")
+$srScheduled = @((Invoke-RestMethod -Uri "$BaseUrl/stock-reports" -Headers $auth).reports | Where-Object { $_.trigger -eq "schedule" })
+if ($srScheduled.Count -gt 0) {
+  Write-Host "  info  the timer started $($srScheduled.Count) of the last 10 reports by itself"
+} else {
+  Write-Host "  info  no scheduled report yet: the timer fires 5 minutes after the process is deployed"
+}
+
+Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId)"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."
 if ($script:failures -gt 0) { Write-Host "`n$($script:failures) check(s) FAILED" -ForegroundColor Red; exit 1 }
 Write-Host "`nAll checks passed" -ForegroundColor Green

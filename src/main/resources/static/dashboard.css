@@ -295,3 +295,11 @@ dialog form { padding: 20px 22px; }
 /* Four-eyes rule line in the "Waiting for your approval" callout */
 .four-eyes { margin: 0 0 10px; font-size: 13px; font-weight: 600; }
 #dApprover { width: 100%; margin-bottom: 8px; }
+
+/* Stock report (Inventory view) */
+.stock-report-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.report-counts { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 8px; }
+.report-lines { margin: 0 0 6px; padding-left: 18px; font-size: 13px; line-height: 1.6; }
+.report-lines .order-id { margin-right: 6px; }
+.link-button { background: none; border: none; padding: 0; color: var(--info); cursor: pointer; font-size: 13px; }
+.link-button:hover { text-decoration: underline; }

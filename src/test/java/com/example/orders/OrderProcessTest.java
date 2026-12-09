@@ -68,6 +68,8 @@ class OrderProcessTest {
   @Autowired private OrderProcessService orderProcess;
   @Autowired private InventoryService inventory;
   @Autowired private RestockTrigger restockTrigger;
+  @Autowired private com.example.orders.stockreport.StockReportTrigger stockReportTrigger;
+  @Autowired private com.example.orders.stockreport.StockReportService stockReports;
   @Autowired private ReturnService returns;
   @Autowired private ReturnProcessService returnProcess;
   @Autowired private PromotionService promotions;
@@ -186,6 +188,30 @@ class OrderProcessTest {
         .hasActiveElements("CallActivity_ShipAndDeliver")
         .hasNotActivatedElements("UserTask_ApproveOrder", "Task_AiRiskReview")
         .hasVariable("needsApproval", false);
+  }
+
+  // ---------- Stock report (timer start event, second start event by message) ----------
+
+  @Test
+  void stockReportRunsOnRequestAndTellsPurchasing() {
+    inventory.save("T-EMPTY", "Empty shelf", 0, 3, 10);
+    stockReportTrigger.requestReport("tester");
+
+    org.awaitility.Awaitility.await().untilAsserted(() -> Assertions.assertThat(stockReports.latest())
+        .anySatisfy(r -> {
+          Assertions.assertThat(r.trigger()).isEqualTo("request");
+          Assertions.assertThat(r.requestedBy()).isEqualTo("tester");
+          Assertions.assertThat(r.lines()).extracting(l -> l.sku()).contains("T-EMPTY");
+          Assertions.assertThat(r.notifiedAt()).isNotNull(); // "Send report to purchasing" ran
+        }));
+  }
+
+  @Test
+  void stockReportStartsByItselfEveryFiveMinutes() {
+    processTestContext.increaseTime(Duration.ofMinutes(6)); // the timer start event fires
+
+    org.awaitility.Awaitility.await().untilAsserted(() -> Assertions.assertThat(stockReports.latest())
+        .anySatisfy(r -> Assertions.assertThat(r.trigger()).isEqualTo("schedule")));
   }
 
   // ---------- Four-eyes approval (sequential multi-instance, task listener) ----------

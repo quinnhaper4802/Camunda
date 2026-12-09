@@ -108,7 +108,7 @@ const FRAUD_CHECK_LABEL = { EMAIL: "E-mail", VELOCITY: "Velocity", GIFT_CARD: "G
 const state = {
   orders: [], stats: null, products: [], returns: [], codes: [], recalls: [], subscriptions: [], giftCards: [], recallSku: null, editingCode: null, view: "orders", filter: "all", search: "",
   selectedId: null, detail: null, returnId: null, returnDetail: null,
-  config: null, busy: false, editingSku: null,
+  config: null, busy: false, editingSku: null, stockReports: null, reportExpanded: false,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -177,13 +177,15 @@ async function refresh() {
   state.busy = true;
   try {
     [state.orders, state.stats, state.products, state.returns, state.codes, state.recalls, state.subscriptions,
-      state.giftCards, state.quotes] = await Promise.all(
+      state.giftCards, state.quotes, state.stockReports] = await Promise.all(
       [api(`/orders?limit=${ORDER_LIMIT}`), api("/orders/stats"), api("/inventory"), api("/returns?limit=200"),
-        api("/promo-codes"), api("/recalls"), api("/subscriptions"), api("/gift-cards"), api("/quotes?limit=20")]);
+        api("/promo-codes"), api("/recalls"), api("/subscriptions"), api("/gift-cards"), api("/quotes?limit=20"),
+        api("/stock-reports")]);
     renderTiles();
     renderTable();
     renderInventory();
     renderQuotes();
+    renderStockReport();
     renderRecalls();
     renderReturns();
     renderCodes();
@@ -288,6 +290,57 @@ function renderInventory() {
     .filter((p) => p.status !== "DISCONTINUED" && p.status !== "RECALLED")
     .map((p) => `<option value="${escapeHtml(p.sku)}" label="${escapeHtml(`${p.name} (${p.stock} in stock)`)}"></option>`)
     .join("");
+}
+
+// ---------- Stock report (timer start event) ----------
+
+const REPORT_KINDS = {
+  OUT_OF_STOCK: { label: "Out of stock", tone: "bad" },
+  LOW_NOT_REORDERED: { label: "Low, not reordered", tone: "warn" },
+  LOW_REORDERING: { label: "Low, restock running", tone: "info" },
+  SLOW_MOVER: { label: "Not selling", tone: "" },
+};
+const REPORT_LINES_SHOWN = 8;
+
+function reportTrigger(r) {
+  return r.trigger === "request" ? `requested${r.requestedBy ? " by " + r.requestedBy : ""}` : "on schedule";
+}
+
+function renderStockReport() {
+  const data = state.stockReports || { reports: [] };
+  const [latest, ...earlier] = data.reports;
+  $("stockReportEmpty").hidden = !!latest;
+  $("stockReportBody").hidden = !latest;
+  if (!latest) return;
+
+  const lastScheduled = data.reports.find((r) => r.trigger === "schedule");
+  const next = lastScheduled ? new Date(new Date(lastScheduled.createdAt).getTime() + 5 * 60000) : null;
+  $("stockReportSummary").innerHTML = `<strong>${escapeHtml(latest.reportId)}</strong> · ${escapeHtml(ago(latest.createdAt))}, `
+    + `${escapeHtml(reportTrigger(latest))} · ${latest.products} products · `
+    + (latest.findings === 0 ? "nothing to report (ended at “All fine”)"
+      : `${latest.findings} finding${latest.findings === 1 ? "" : "s"}, ${latest.notifiedAt ? "sent to purchasing" : "being sent to purchasing…"}`)
+    + (next && next > Date.now() ? ` · next scheduled run ${escapeHtml(ago(next.toISOString()))}` : "");
+
+  const counts = {};
+  latest.lines.forEach((l) => { counts[l.kind] = (counts[l.kind] || 0) + 1; });
+  $("stockReportCounts").innerHTML = Object.entries(REPORT_KINDS).filter(([kind]) => counts[kind])
+    .map(([kind, k]) => `<span class="badge ${k.tone}">${escapeHtml(k.label)}: ${counts[kind]}</span>`).join(" ");
+
+  const shown = state.reportExpanded ? latest.lines : latest.lines.slice(0, REPORT_LINES_SHOWN);
+  $("stockReportLines").innerHTML = shown.map((l) =>
+    `<li><span class="order-id">${escapeHtml(l.sku)}</span> ${escapeHtml(l.text)}</li>`).join("");
+  const hiddenCount = latest.lines.length - REPORT_LINES_SHOWN;
+  $("stockReportMore").hidden = hiddenCount <= 0;
+  $("stockReportMore").textContent = state.reportExpanded ? "Show fewer" : `Show ${hiddenCount} more`;
+
+  $("stockReportHistory").textContent = earlier.length === 0 ? ""
+    : "Earlier: " + earlier.slice(0, 5).map((r) =>
+      `${ago(r.createdAt)} (${reportTrigger(r)}, ${r.findings} finding${r.findings === 1 ? "" : "s"})`).join(" · ");
+}
+
+function runStockReport() {
+  runAction($("runStockReport"), "Starting…", () => api("/stock-reports", { method: "POST" }),
+    "Stock report started: a new stock-report instance runs now");
 }
 
 function renderQuotes() {
@@ -1228,6 +1281,8 @@ function init() {
   document.querySelectorAll(".view-tab").forEach((t) => t.addEventListener("click", () => showView(t.dataset.view)));
   $("tileLowStock").addEventListener("click", () => showView("inventory"));
   $("addProduct").addEventListener("click", () => openProductDialog(null));
+  $("runStockReport").addEventListener("click", runStockReport);
+  $("stockReportMore").addEventListener("click", () => { state.reportExpanded = !state.reportExpanded; renderStockReport(); });
   $("closeProduct").addEventListener("click", () => $("productDialog").close());
   $("cancelProduct").addEventListener("click", () => $("productDialog").close());
   $("productForm").addEventListener("submit", saveProduct);

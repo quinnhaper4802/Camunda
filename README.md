@@ -1,6 +1,6 @@
 # Camunda 8 order demo (Spring Boot)
 
-A complete, runnable Camunda 8.8 sample: an order fulfillment process with job workers, DMN, a user task with a form, connectors (REST, inbound webhook, AI agent), multi-instance, a call activity, an event subprocess, compensation, escalation, an order database, real inventory with automatic restocking, supplier quotes collected in parallel (a multi-instance subprocess that stops at enough answers or a deadline), back-orders that wait for the restock (process-to-process messages, a deadline), customer returns with a warehouse inspection, promotions and promo codes, gift cards that pay part of an order (a saga with compensation), product recalls with a signal broadcast, subscriptions that place an order every N days (a long-running timer loop), a secured REST API, a web dashboard, Docker Compose and automated tests.
+A complete, runnable Camunda 8.8 sample: an order fulfillment process with job workers, DMN, a user task with a form, connectors (REST, inbound webhook, AI agent), multi-instance, a call activity, an event subprocess, compensation, escalation, an order database, real inventory with automatic restocking, supplier quotes collected in parallel (a multi-instance subprocess that stops at enough answers or a deadline), back-orders that wait for the restock (process-to-process messages, a deadline), customer returns with a warehouse inspection, promotions and promo codes, gift cards that pay part of an order (a saga with compensation), product recalls with a signal broadcast, subscriptions that place an order every N days (a long-running timer loop), a stock report that starts by itself every 5 minutes (a timer start event), a secured REST API, a web dashboard, Docker Compose and automated tests.
 
 ```
 (Order received: API or webhook) → [Register order] → [Find automatic promotions] (DMN, COLLECT)
@@ -98,6 +98,7 @@ subscription-process (one long-running instance per subscription, a loop):
 | Approval deadlines: user task candidate group and due date (`zeebe:assignmentDefinition`, `zeebe:taskSchedule` with FEEL), an execution listener, non-interrupting boundary timers (a time cycle `R3/...` and a duration), changing an open user task from a worker (`newUpdateUserTaskCommand`) | `UserTask_ApproveOrder`, `Timer_RemindApprovers`, `Timer_ApprovalOverdue` in `order-process.bpmn`; `workers/ApprovalWorker.java` |
 | Fraud checks: inclusive gateway (split runs every branch whose condition is true, join waits for exactly those, default flow when none applies), terminate end event inside an embedded sub-process, sub-process input/output mappings that sum up the results in FEEL | `SubProcess_FraudChecks`, `Gateway_FraudSplit`, `End_Blocklisted` in `order-process.bpmn`; `workers/FraudWorker.java`, `fraud/FraudService.java`; rule `Rule_FraudSignal` in `order-approval.dmn` |
 | Four-eyes approval: sequential multi-instance user task (`inputCollection = approvalRounds`, completion condition `approved = false`), a task listener (`completing`) that denies a completion, the assignee as the decider, candidate group and priority as FEEL expressions | `UserTask_ApproveOrder` in `order-process.bpmn`; `ApprovalWorker.fourEyes`, `OrderProcessService.decideApproval` |
+| Stock report: a timer start event with a time cycle (`R/PT5M`), a second start event by message without a correlation key, an exclusive gateway with a default flow | `src/main/resources/camunda/stock-report.bpmn`; `workers/StockReportWorker.java`, `stockreport/` |
 | Restock process (message start event with correlation key) | `src/main/resources/camunda/restock-process.bpmn`; `workers/RestockWorker.java`, `inventory/RestockTrigger.java` |
 | Return process (event-based gateway: message vs. timer, user task, gateway on form data) | `src/main/resources/camunda/return-process.bpmn`, `inspect-return.form`; `workers/ReturnWorker.java` |
 | Return rules (only delivered orders, return window, one open return per order) | `returns/ReturnService.java` |
@@ -207,7 +208,30 @@ Stock lives in the app's database (`products` and `stock_reservations` tables). 
 - **Restock:** when a reservation brings a product to its reorder level, the app publishes the `LowStock` message with the SKU as correlation key. That starts **restock-process**: ask the suppliers for quotes (see [Supplier quotes](#supplier-quotes)), order from the best one, wait for its delivery (a timer), then add the delivered units. Camunda starts at most one restock per SKU at a time, so many orders hitting the level at once still order only once. A reorder quantity of 0 means discontinued: never restocked.
 - **Retries are safe:** every step is idempotent. Retried jobs don't reserve, release or add stock twice.
 
-In the dashboard, the **Inventory** tab lists stock, reserved units and status (In stock, Low, Out of stock, Restocking, Discontinued, Recalled, with the quarantined units). You can start a restock, edit stock and reorder settings, add products, or recall a product. Below the products, **Supplier quotes** shows each restock's quotes and which supplier won, and why. Each order's details show its stock lines (Reserved, Shipped, Released or Unavailable).
+In the dashboard, the **Inventory** tab lists stock, reserved units and status (In stock, Low, Out of stock, Restocking, Discontinued, Recalled, with the quarantined units). You can start a restock, edit stock and reorder settings, add products, or recall a product. Below the products, **Stock report** shows the latest report (see [Stock report](#stock-report)), and **Supplier quotes** shows each restock's quotes and which supplier won, and why. Each order's details show its stock lines (Reserved, Shipped, Released or Unavailable).
+
+## Stock report
+
+Nobody starts this process: Camunda does, every 5 minutes. **stock-report** looks at every product and tells purchasing what needs attention.
+
+```
+(Every 5 minutes) ──┐
+                    ├→ [Collect stock figures] → <Anything to report?> ─yes→ [Send report to purchasing] → (Purchasing told)
+(Report requested) ─┘                                    └─no→ (All fine)
+```
+
+1. **Every 5 minutes** is a **timer start event** with the time cycle `R/PT5M` (repeat forever, every 5 minutes). Camunda schedules it when the process is deployed and starts a new instance each time it fires. Deploying a new version replaces the old version's schedule. The cycle can't read process variables, because there is no instance yet, so it is a fixed value in the BPMN. Change it there (an ISO 8601 cycle such as `R/PT1H`) and redeploy.
+2. **Report requested** is a second start event in the same process: the message `StockReportRequested`. The dashboard's **Run report now** button (`POST /stock-reports`) publishes it **without a correlation key**, so every press starts a new instance. That message also sets `reportTrigger` and `requestedBy`; an instance started by the timer has no variables at all.
+3. **Collect stock figures** stores a report with these findings:
+   - **Out of stock**: no units left, and whether a restock is running, the product is discontinued, or nobody reordered it.
+   - **Low, not reordered**: at or below the reorder level without a restock, for example after editing the stock by hand.
+   - **Low, restock running**.
+   - **Not selling**: units in stock, but nothing sold for an hour (`APP_STOCK_REPORT_SLOW_AFTER`). A product counts from its last sale, or from its last stock change if it never sold.
+
+   Recalled products are left out, because the recall process takes care of them.
+4. **Anything to report?** is an exclusive gateway with a **default flow**: with no findings, the instance ends at **All fine**. Otherwise **Send report to purchasing** runs. A real system would e-mail purchasing; the demo logs the report and marks it as sent.
+
+The app keeps the last 20 reports (`APP_STOCK_REPORT_KEEP`). On the dashboard's **Inventory** tab, **Stock report** shows the latest one: when it ran, whether the schedule or a person started it, a count per kind of finding, the products, and earlier runs. In Operate, the instances of **Stock report** show which start event began each one.
 
 ## Back-orders
 
@@ -390,6 +414,8 @@ The first order is placed right away. Requests are messages correlated by `subsc
 | `GET /inventory/{sku}` | One product | 200, 404 |
 | `PUT /inventory/{sku}` | Body `{"name", "stock", "reorderLevel", "reorderQuantity"}`: create a product or correct it | 200, 400, 409 if recalled and stock or reorder settings change |
 | `POST /inventory/{sku}/restock` | Starts restock-process now (`LowStock` message) | 202, 404, 409 if discontinued or recalled |
+| `GET /stock-reports` | The schedule (`R/PT5M`), the "not selling" period and the latest 10 stock reports, newest first | 200 |
+| `POST /stock-reports` | Runs the stock report now (`StockReportRequested` message, no correlation key) | 202 with the message key |
 | `POST /inventory/{sku}/recall` | Body `{"reason": "..."}`: recalls the product and starts `recall-process` | 202 (Location header), 400, 404, 409 if already recalled, 502 |
 | `POST /gift-cards` | Body `{"amount": 50, "recipientEmail": "..."}` (1 to 10,000 EUR, email optional): issues a gift card with a new code | 201 (Location header), 400 |
 | `GET /quotes?sku=...&limit=30` | Latest requests for quotes (one per restock), newest first, with each supplier's quote, the decision and the purchase order | 200 |
@@ -457,7 +483,7 @@ Send one order per scenario (add `-ConfirmDelivery` to also finish the happy pat
 
 ## Check everything end to end
 
-With Camunda 8 Run and the app running, this script runs every scenario (API errors, dashboard login, cross-site protection, multi-instance, REST connector, approval through the API, cancellation with and without refund, card declined, incident, webhook, stock reserve/release/use-up, no overselling, automatic restock, returns with refund, restock, damage and rejection, promotions and promo codes, product recall, subscriptions with their timer, skip, pause, resume and cancel, gift cards with partial and full payment, compensation and a return, back-orders, supplier quotes, approval deadlines, fraud checks and four-eyes approval) and checks the results:
+With Camunda 8 Run and the app running, this script runs every scenario (API errors, dashboard login, cross-site protection, multi-instance, REST connector, approval through the API, cancellation with and without refund, card declined, incident, webhook, stock reserve/release/use-up, no overselling, automatic restock, returns with refund, restock, damage and rejection, promotions and promo codes, product recall, subscriptions with their timer, skip, pause, resume and cancel, gift cards with partial and full payment, compensation and a return, back-orders, supplier quotes, approval deadlines, fraud checks, four-eyes approval and the stock report) and checks the results:
 
 ```powershell
 .\scripts\verify-e2e.ps1
@@ -477,6 +503,8 @@ mvn test
 - `OrderServiceTest`: the order database logic against in-memory H2, including the back-order deadline that never moves and the approval reminders and hand-over
 - `InventoryServiceTest`: reserving, releasing, using up stock, reorder level, idempotent deliveries, which products an order can wait for (H2)
 - `InventoryApiTest`: the inventory API with validation, restock, 404 and 409
+- `StockReportServiceTest`: the stock report's rules, one report per process instance, keeping only the newest, and that the schedule matches the timer start event (H2)
+- `StockReportApiTest`: the stock report API: listing and "Run report now"
 - `ReturnServiceTest`: return rules (delivered only, window, one return per order) and idempotent refund and restock (H2)
 - `ReturnApiTest`: the returns API with validation, 404, 409 and the calls into Camunda
 - `PromotionServiceTest`: pricing rules, promo code checks, using a code once and giving it back (H2)
@@ -490,7 +518,7 @@ mvn test
 - `QuoteApiTest`: the supplier quotes API with validation, 404 and 409
 - `SubscriptionServiceTest`: interval rules, the schedule, counting orders once, skip/pause/resume, stopping after two failures (H2)
 - `SubscriptionApiTest`: the subscription API with validation, 404, 409, and undoing a subscription when Camunda is down
-- `OrderProcessTest`: all six processes against a real Camunda engine in Docker (Camunda Process Test), with the connectors mocked. **Skipped automatically when Docker isn't running.**
+- `OrderProcessTest`: all seven processes against a real Camunda engine in Docker (Camunda Process Test), with the connectors mocked. **Skipped automatically when Docker isn't running.**
 
 ## Run everything with Docker Compose
 
@@ -521,6 +549,8 @@ All settings are in `src/main/resources/application.yaml` and can be overridden 
 | `APP_APPROVAL_REMIND_EVERY` | `2m` | How often "Approve order" reminds whoever may decide (up to 3 times) |
 | `APP_APPROVAL_ESCALATE_AFTER` | `5m` | When the approval is due; after that it is handed over to the group `managers` |
 | `APP_APPROVAL_FOUR_EYES_FROM` | `10000` | From this amount (EUR), two different people must approve |
+| `APP_STOCK_REPORT_SLOW_AFTER` | `1h` | The stock report lists a product with stock as "not selling" when nothing sold for this long |
+| `APP_STOCK_REPORT_KEEP` | `20` | How many stock reports to keep |
 | `APP_FRAUD_BLOCKED_DOMAINS` | `blocked.test` | E-mail domains whose orders are blocked (comma-separated) |
 | `APP_FRAUD_VELOCITY_LIMIT`, `APP_FRAUD_VELOCITY_WINDOW` | `5`, `10m` | This many other orders from one address within the window are a red flag (checked from 500 EUR) |
 

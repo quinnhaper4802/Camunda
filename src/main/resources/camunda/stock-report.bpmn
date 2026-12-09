@@ -1,0 +1,137 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+                  xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+                  xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
+                  xmlns:zeebe="http://camunda.org/schema/zeebe/1.0"
+                  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                  xmlns:modeler="http://camunda.org/schema/modeler/1.0"
+                  id="Definitions_StockReport"
+                  targetNamespace="http://example.com/orders"
+                  exporter="Camunda Modeler" exporterVersion="5.30.0"
+                  modeler:executionPlatform="Camunda Cloud" modeler:executionPlatformVersion="8.8.0">
+
+  <!--
+    A stock report that nobody has to start: Camunda starts an instance by itself every 5 minutes.
+
+    Patterns shown:
+    - A timer start event with a time cycle ("R/PT5M": repeat forever, every 5 minutes). Camunda
+      schedules it when the process is deployed. Deploying a new version replaces the schedule of
+      the old one. The cycle can't read process variables (there is no instance yet), so it is a
+      fixed value.
+    - A second start event in the same process: the message "StockReportRequested", published
+      without a correlation key by the dashboard's "Run report now" button. A process can have
+      several start events; each instance knows which one started it from its variables.
+    - An exclusive gateway with a default flow: purchasing is only told when there is something
+      to report.
+  -->
+  <bpmn:process id="stock-report" name="Stock report" isExecutable="true">
+
+    <bpmn:startEvent id="StartEvent_Schedule" name="Every 5 minutes">
+      <bpmn:outgoing>Flow_Schedule_Collect</bpmn:outgoing>
+      <bpmn:timerEventDefinition id="TimerEventDefinition_Schedule">
+        <bpmn:timeCycle xsi:type="bpmn:tFormalExpression">R/PT5M</bpmn:timeCycle>
+      </bpmn:timerEventDefinition>
+    </bpmn:startEvent>
+
+    <bpmn:startEvent id="StartEvent_Requested" name="Report requested">
+      <bpmn:outgoing>Flow_Requested_Collect</bpmn:outgoing>
+      <bpmn:messageEventDefinition id="MessageEventDefinition_Requested" messageRef="Message_StockReportRequested" />
+    </bpmn:startEvent>
+
+    <!-- Looks at every product: out of stock, low and not reordered, not selling. Stores the report. -->
+    <bpmn:serviceTask id="Task_CollectFigures" name="Collect stock figures">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="stock-report-collect" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_Schedule_Collect</bpmn:incoming>
+      <bpmn:incoming>Flow_Requested_Collect</bpmn:incoming>
+      <bpmn:outgoing>Flow_Collect_Gateway</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:exclusiveGateway id="Gateway_Findings" name="Anything to report?" default="Flow_NothingToReport">
+      <bpmn:incoming>Flow_Collect_Gateway</bpmn:incoming>
+      <bpmn:outgoing>Flow_Findings</bpmn:outgoing>
+      <bpmn:outgoing>Flow_NothingToReport</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+
+    <!-- A real system would e-mail purchasing; the demo logs it and marks the report as sent -->
+    <bpmn:serviceTask id="Task_NotifyPurchasing" name="Send report to purchasing">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="stock-report-notify" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_Findings</bpmn:incoming>
+      <bpmn:outgoing>Flow_Notify_End</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:endEvent id="End_Reported" name="Purchasing told">
+      <bpmn:incoming>Flow_Notify_End</bpmn:incoming>
+    </bpmn:endEvent>
+
+    <bpmn:endEvent id="End_AllFine" name="All fine">
+      <bpmn:incoming>Flow_NothingToReport</bpmn:incoming>
+    </bpmn:endEvent>
+
+    <bpmn:sequenceFlow id="Flow_Schedule_Collect" sourceRef="StartEvent_Schedule" targetRef="Task_CollectFigures" />
+    <bpmn:sequenceFlow id="Flow_Requested_Collect" sourceRef="StartEvent_Requested" targetRef="Task_CollectFigures" />
+    <bpmn:sequenceFlow id="Flow_Collect_Gateway" sourceRef="Task_CollectFigures" targetRef="Gateway_Findings" />
+    <bpmn:sequenceFlow id="Flow_Findings" name="yes" sourceRef="Gateway_Findings" targetRef="Task_NotifyPurchasing">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=report.findings &gt; 0</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_NothingToReport" name="no" sourceRef="Gateway_Findings" targetRef="End_AllFine" />
+    <bpmn:sequenceFlow id="Flow_Notify_End" sourceRef="Task_NotifyPurchasing" targetRef="End_Reported" />
+  </bpmn:process>
+
+  <bpmn:message id="Message_StockReportRequested" name="StockReportRequested" />
+
+  <bpmndi:BPMNDiagram id="BPMNDiagram_StockReport">
+    <bpmndi:BPMNPlane id="BPMNPlane_StockReport" bpmnElement="stock-report">
+      <bpmndi:BPMNShape id="StartEvent_Schedule_di" bpmnElement="StartEvent_Schedule">
+        <dc:Bounds x="172" y="102" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="151" y="145" width="78" height="14" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="StartEvent_Requested_di" bpmnElement="StartEvent_Requested">
+        <dc:Bounds x="172" y="232" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="148" y="275" width="85" height="14" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_CollectFigures_di" bpmnElement="Task_CollectFigures">
+        <dc:Bounds x="290" y="145" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Gateway_Findings_di" bpmnElement="Gateway_Findings" isMarkerVisible="true">
+        <dc:Bounds x="455" y="160" width="50" height="50" />
+        <bpmndi:BPMNLabel><dc:Bounds x="433" y="130" width="94" height="14" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_NotifyPurchasing_di" bpmnElement="Task_NotifyPurchasing">
+        <dc:Bounds x="570" y="145" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="End_Reported_di" bpmnElement="End_Reported">
+        <dc:Bounds x="742" y="167" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="722" y="210" width="76" height="14" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="End_AllFine_di" bpmnElement="End_AllFine">
+        <dc:Bounds x="462" y="282" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="462" y="325" width="36" height="14" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Flow_Schedule_Collect_di" bpmnElement="Flow_Schedule_Collect">
+        <di:waypoint x="208" y="120" /><di:waypoint x="249" y="120" /><di:waypoint x="249" y="170" /><di:waypoint x="290" y="170" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Requested_Collect_di" bpmnElement="Flow_Requested_Collect">
+        <di:waypoint x="208" y="250" /><di:waypoint x="249" y="250" /><di:waypoint x="249" y="200" /><di:waypoint x="290" y="200" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Collect_Gateway_di" bpmnElement="Flow_Collect_Gateway">
+        <di:waypoint x="390" y="185" /><di:waypoint x="455" y="185" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Findings_di" bpmnElement="Flow_Findings">
+        <di:waypoint x="505" y="185" /><di:waypoint x="570" y="185" />
+        <bpmndi:BPMNLabel><dc:Bounds x="528" y="167" width="18" height="14" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_NothingToReport_di" bpmnElement="Flow_NothingToReport">
+        <di:waypoint x="480" y="210" /><di:waypoint x="480" y="282" />
+        <bpmndi:BPMNLabel><dc:Bounds x="488" y="238" width="14" height="14" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Notify_End_di" bpmnElement="Flow_Notify_End">
+        <di:waypoint x="670" y="185" /><di:waypoint x="742" y="185" />
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

@@ -154,6 +154,20 @@
           <tbody id="productRows"></tbody>
         </table>
       </div>
+      <div class="deals stock-report">
+        <div class="stock-report-head">
+          <h3>Stock report <span class="muted">(the stock-report process starts by itself every 5 minutes: a timer start event)</span></h3>
+          <button type="button" id="runStockReport" title="Publishes the message StockReportRequested: the process's second start event">Run report now</button>
+        </div>
+        <p class="muted small" id="stockReportEmpty">No report yet. The first one comes within 5 minutes, or press "Run report now".</p>
+        <div id="stockReportBody" hidden>
+          <p class="small" id="stockReportSummary"></p>
+          <div class="report-counts" id="stockReportCounts"></div>
+          <ul class="report-lines" id="stockReportLines"></ul>
+          <button type="button" class="link-button" id="stockReportMore" hidden></button>
+          <p class="muted small" id="stockReportHistory"></p>
+        </div>
+      </div>
       <div class="deals recalls quotes">
         <h3>Supplier quotes <span class="muted">(each restock asks all suppliers at once and takes the best answer that comes in time)</span></h3>
         <p class="muted small" id="quotesEmpty">No restock yet. A restock asks ACME, Bolt and Cargo for a quote, stops waiting after 2 answers or the deadline, then picks the cheapest, or the fastest when customers are waiting.</p>

@@ -73,6 +73,12 @@ app:
     # A red flag when the address placed this many other orders within the window (checked from 500 EUR)
     velocity-limit: ${APP_FRAUD_VELOCITY_LIMIT:5}
     velocity-window: ${APP_FRAUD_VELOCITY_WINDOW:10m}
+  stock-report:
+    # The stock-report process starts by itself every 5 minutes (timer start event in stock-report.bpmn).
+    # A product with stock that sold nothing for this long is listed as a slow mover
+    slow-after: ${APP_STOCK_REPORT_SLOW_AFTER:1h}
+    # How many reports to keep
+    keep: ${APP_STOCK_REPORT_KEEP:20}
   ui:
     # Links shown in the web dashboard (http://localhost:8081/)
     operate-url: ${APP_OPERATE_URL:http://localhost:8080/operate}
