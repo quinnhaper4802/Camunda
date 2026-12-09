@@ -647,6 +647,7 @@ function renderDetail() {
   $("dFacts").innerHTML = facts.map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd>`).join("");
 
   renderOrderReturns(order);
+  renderAddress(order);
 
   // Actions
   const final = FINAL.has(order.status);
@@ -726,6 +727,33 @@ async function runAction(button, label, request, success) {
     button.textContent = original;
     button.disabled = false;
   }
+}
+
+// ---------- Delivery address (non-interrupting message event subprocess) ----------
+
+function renderAddress(order) {
+  const shipped = !!order.trackingNumber;
+  const changeable = !FINAL.has(order.status) && !shipped && !!order.processInstanceKey;
+  $("dAddress").textContent = order.shippingAddress || "No address given";
+  $("dAddress").classList.toggle("muted", !order.shippingAddress);
+  const notes = [];
+  if (shipped) notes.push(`Handed to the carrier${order.shippedTo ? " with this address" : ""}: it can't be changed any more.`);
+  else if (changeable) notes.push("Can be changed until the parcel is handed to the carrier.");
+  if (order.addressChanges > 0) notes.push(`Changed ${order.addressChanges}×.`);
+  if (order.addressChangeNote && order.addressChangeNote.startsWith("Refused")) notes.push(`Last request: ${order.addressChangeNote}.`);
+  $("dAddressNote").textContent = notes.join(" ");
+  $("dAddressForm").hidden = !changeable;
+}
+
+function changeAddress(event) {
+  event.preventDefault();
+  const id = state.selectedId;
+  const address = $("dNewAddress").value.trim();
+  if (!address) { toast("Type the new address first", true); return; }
+  runAction($("btnChangeAddress"), "Sending…",
+    () => api(`/orders/${encodeURIComponent(id)}/address`, { method: "POST", body: { address } }),
+    `${id}: address change sent; the order applies it unless the parcel has left`)
+    .then(() => { $("dNewAddress").value = ""; });
 }
 
 function decide(approved) {
@@ -1191,6 +1219,7 @@ function applyPreset(name) {
 function openDialog() {
   $("formErrors").hidden = true;
   applyPreset("happy");
+  if (!$("orderForm").shippingAddress.value) $("orderForm").shippingAddress.value = "Main Street 1, 10115 Berlin";
   $("orderDialog").showModal();
   $("orderForm").customerEmail.focus();
 }
@@ -1222,6 +1251,8 @@ function orderBody() {
   if (code) body.promoCode = code;
   const giftCard = form.giftCardCode.value.trim();
   if (giftCard) body.giftCardCode = giftCard;
+  const address = form.shippingAddress.value.trim();
+  if (address) body.shippingAddress = address;
   return body;
 }
 
@@ -1256,6 +1287,7 @@ function init() {
   $("cancelDialog").addEventListener("click", () => $("orderDialog").close());
   $("addItem").addEventListener("click", () => addItemRow());
   $("orderForm").addEventListener("submit", submitOrder);
+  $("dAddressForm").addEventListener("submit", changeAddress);
   $("orderForm").addEventListener("input", scheduleQuote);
   $("orderForm").addEventListener("change", scheduleQuote);
   document.querySelectorAll("#presets .chip").forEach((c) => c.addEventListener("click", () => applyPreset(c.dataset.preset)));

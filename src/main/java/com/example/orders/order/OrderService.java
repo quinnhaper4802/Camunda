@@ -146,14 +146,82 @@ public class OrderService {
     }
   }
 
+  /**
+   * "Ship order" hands the parcel to the carrier. The row lock orders it against
+   * {@link #changeAddress}: an address change either comes first (and ships) or sees the tracking
+   * number and is refused, never half of each.
+   */
   @Transactional
   public void recordShipment(String orderId, String trackingNumber) {
-    update(orderId, order -> {
+    repository.findForUpdate(orderId).ifPresentOrElse(order -> {
       order.setTrackingNumber(trackingNumber);
+      if (order.getShippedTo() == null) {
+        order.setShippedTo(order.getShippingAddress());
+      }
       if (!order.getStatus().isFinal()) {
         order.setStatus(OrderStatus.SHIPPED);
       }
+    }, () -> LOG.warn("Order {} is not in the database (started before it existed?); skipping update", orderId));
+  }
+
+  /** The address given with the order. Only set once, so a retried job can't undo a later change. */
+  @Transactional
+  public void recordShippingAddress(String orderId, String address) {
+    String clean = cleanAddress(address);
+    if (clean == null) {
+      return;
+    }
+    repository.findForUpdate(orderId).ifPresent(order -> {
+      if (order.getShippingAddress() == null) {
+        order.setShippingAddress(clean);
+      }
     });
+  }
+
+  /** What happened to an address change: applied (with the address now used) or refused (why). */
+  public record AddressChange(boolean applied, String address, String reason) {}
+
+  /** Why the address can't be changed any more, or null if it still can. */
+  public static String addressChangeRefusal(OrderEntity order) {
+    if (order.getStatus().isFinal()) {
+      return "Order " + order.getOrderId() + " is already " + order.getStatus();
+    }
+    if (order.getTrackingNumber() != null) {
+      return "The parcel is already with the carrier (tracking " + order.getTrackingNumber() + ")";
+    }
+    return null;
+  }
+
+  /**
+   * "Change delivery address": applies the change unless the parcel was already handed to the
+   * carrier (or the order ended). Locks the row, see {@link #recordShipment}.
+   */
+  @Transactional
+  public AddressChange changeAddress(String orderId, String newAddress) {
+    String clean = cleanAddress(newAddress);
+    OrderEntity order = repository.findForUpdate(orderId).orElse(null);
+    if (order == null) {
+      return new AddressChange(false, null, "Order " + orderId + " is not in the database");
+    }
+    String refusal = clean == null ? "No address given" : addressChangeRefusal(order);
+    if (refusal != null) {
+      order.setAddressChangeNote("Refused: " + refusal);
+      return new AddressChange(false, order.getShippingAddress(), refusal);
+    }
+    if (!clean.equals(order.getShippingAddress())) {
+      order.setShippingAddress(clean);
+      order.addAddressChange();
+    }
+    order.setAddressChangeNote("Changed " + java.time.Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS));
+    return new AddressChange(true, clean, null);
+  }
+
+  static String cleanAddress(String address) {
+    if (address == null) {
+      return null;
+    }
+    String clean = address.strip().replaceAll("\\s*\\R\\s*", ", ").replaceAll("\\s{2,}", " ");
+    return clean.isEmpty() ? null : clean.length() > 300 ? clean.substring(0, 300) : clean;
   }
 
   /**

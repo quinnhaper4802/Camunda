@@ -190,6 +190,39 @@ class OrderProcessTest {
         .hasVariable("needsApproval", false);
   }
 
+  // ---------- Delivery address (non-interrupting message event subprocess) ----------
+
+  @Test
+  void addressChangesWhileTheOrderWaitsAndTheParcelGoesThere() {
+    Map<String, Object> variables = orderVariables("ORD-AD1", 5000.0, "STANDARD", "VISA", null,
+        List.of(new OrderItem("SKU-1", 1)));
+    variables.put("shippingAddress", "Old Street 1, Berlin");
+    ProcessInstanceEvent instance = client.newCreateInstanceCommand().bpmnProcessId("order-process")
+        .latestVersion().variables(variables).send().join();
+    assertThat(instance).hasActiveElements("UserTask_ApproveOrder");
+
+    orderProcess.requestAddressChange("ORD-AD1", "New Road 5, Hamburg");
+    assertThat(instance)
+        .hasCompletedElements("Task_ChangeAddress", "Task_NotifyAddressChanged", "End_AddressChanged")
+        .hasActiveElements("UserTask_ApproveOrder") // non-interrupting: the order just carries on
+        .hasVariable("shippingAddress", "New Road 5, Hamburg");
+
+    org.awaitility.Awaitility.await().ignoreExceptions().untilAsserted(() ->
+        orderProcess.decideApproval(instance.getProcessInstanceKey(), true, null, "anna"));
+    assertThat(instance).hasActiveElements("CallActivity_ShipAndDeliver");
+    Assertions.assertThat(orders.get("ORD-AD1").getShippedTo()).isEqualTo("New Road 5, Hamburg");
+  }
+
+  @Test
+  void addressChangeAfterHandOverIsRefusedByTheProcess() {
+    ProcessInstanceEvent instance = startOrder("ORD-AD2", 50.0, "STANDARD", "VISA", "SKU-1");
+    assertThat(instance).hasActiveElements("CallActivity_ShipAndDeliver");
+
+    orderProcess.requestAddressChange("ORD-AD2", "Too Late 1"); // the API would say 409; the process checks too
+    assertThat(instance).hasCompletedElements("Task_NotifyAddressRefused", "End_AddressRefused");
+    Assertions.assertThat(orders.get("ORD-AD2").getAddressChangeNote()).startsWith("Refused");
+  }
+
   // ---------- Stock report (timer start event, second start event by message) ----------
 
   @Test

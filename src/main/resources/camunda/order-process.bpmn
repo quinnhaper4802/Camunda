@@ -28,7 +28,7 @@
           <zeebe:property name="inbound.auth.type" value="NONE" />
           <zeebe:property name="consumeUnmatchedEvents" value="true" />
           <zeebe:property name="deduplicationMode" value="AUTO" />
-          <zeebe:property name="resultExpression" value="={&#10;  orderId: if request.body.orderId = null then &#34;WH-&#34; + string(floor(random number() * 100000000)) else request.body.orderId,&#10;  orderSource: &#34;webhook&#34;,&#10;  customerEmail: request.body.customerEmail,&#10;  customerTier: if request.body.customerTier = null then &#34;STANDARD&#34; else request.body.customerTier,&#10;  amount: request.body.amount,&#10;  items: request.body.items,&#10;  paymentMethod: if request.body.paymentMethod = null then &#34;VISA&#34; else request.body.paymentMethod,&#10;  simulateShippingOutage: false&#10;}" />
+          <zeebe:property name="resultExpression" value="={&#10;  orderId: if request.body.orderId = null then &#34;WH-&#34; + string(floor(random number() * 100000000)) else request.body.orderId,&#10;  orderSource: &#34;webhook&#34;,&#10;  customerEmail: request.body.customerEmail,&#10;  customerTier: if request.body.customerTier = null then &#34;STANDARD&#34; else request.body.customerTier,&#10;  amount: request.body.amount,&#10;  items: request.body.items,&#10;  shippingAddress: request.body.shippingAddress,&#10;  paymentMethod: if request.body.paymentMethod = null then &#34;VISA&#34; else request.body.paymentMethod,&#10;  simulateShippingOutage: false&#10;}" />
         </zeebe:properties>
       </bpmn:extensionElements>
       <bpmn:outgoing>Flow_Start_Register</bpmn:outgoing>
@@ -679,6 +679,63 @@
       <bpmn:sequenceFlow id="Flow_NotifyCancelled_End" sourceRef="Task_NotifyCancelled" targetRef="End_CancelledByCustomer" />
     </bpmn:subProcess>
 
+    <!-- ===== Customer changes the delivery address: a NON-interrupting message event subprocess.
+         It can start any number of times while the order runs; the order itself carries on.
+         "Change delivery address" applies the change unless "Ship order" already handed the
+         parcel to the carrier (both lock the order row, so one of them is always first). ===== -->
+    <bpmn:subProcess id="EventSubProcess_ChangeAddress" name="Customer changes address" triggeredByEvent="true">
+      <bpmn:startEvent id="StartEvent_AddressChange" name="Address change requested" isInterrupting="false">
+        <bpmn:outgoing>Flow_AddressChange_Apply</bpmn:outgoing>
+        <bpmn:messageEventDefinition id="MessageEventDefinition_AddressChange" messageRef="Message_AddressChangeRequested" />
+      </bpmn:startEvent>
+      <bpmn:serviceTask id="Task_ChangeAddress" name="Change delivery address">
+        <bpmn:extensionElements>
+          <zeebe:taskDefinition type="change-address" retries="3" />
+        </bpmn:extensionElements>
+        <bpmn:incoming>Flow_AddressChange_Apply</bpmn:incoming>
+        <bpmn:outgoing>Flow_Apply_Gateway</bpmn:outgoing>
+      </bpmn:serviceTask>
+      <bpmn:exclusiveGateway id="Gateway_AddressChanged" name="Changed?" default="Flow_AddressChanged_No">
+        <bpmn:incoming>Flow_Apply_Gateway</bpmn:incoming>
+        <bpmn:outgoing>Flow_AddressChanged_Yes</bpmn:outgoing>
+        <bpmn:outgoing>Flow_AddressChanged_No</bpmn:outgoing>
+      </bpmn:exclusiveGateway>
+      <bpmn:serviceTask id="Task_NotifyAddressChanged" name="Notify customer: address changed">
+        <bpmn:extensionElements>
+          <zeebe:taskDefinition type="notify-customer" retries="3" />
+          <zeebe:taskHeaders>
+            <zeebe:header key="template" value="ADDRESS_CHANGED" />
+          </zeebe:taskHeaders>
+        </bpmn:extensionElements>
+        <bpmn:incoming>Flow_AddressChanged_Yes</bpmn:incoming>
+        <bpmn:outgoing>Flow_NotifyAddressChanged_End</bpmn:outgoing>
+      </bpmn:serviceTask>
+      <bpmn:serviceTask id="Task_NotifyAddressRefused" name="Notify customer: too late to change">
+        <bpmn:extensionElements>
+          <zeebe:taskDefinition type="notify-customer" retries="3" />
+          <zeebe:taskHeaders>
+            <zeebe:header key="template" value="ADDRESS_CHANGE_REFUSED" />
+          </zeebe:taskHeaders>
+        </bpmn:extensionElements>
+        <bpmn:incoming>Flow_AddressChanged_No</bpmn:incoming>
+        <bpmn:outgoing>Flow_NotifyAddressRefused_End</bpmn:outgoing>
+      </bpmn:serviceTask>
+      <bpmn:endEvent id="End_AddressChanged" name="Address changed">
+        <bpmn:incoming>Flow_NotifyAddressChanged_End</bpmn:incoming>
+      </bpmn:endEvent>
+      <bpmn:endEvent id="End_AddressRefused" name="Address kept">
+        <bpmn:incoming>Flow_NotifyAddressRefused_End</bpmn:incoming>
+      </bpmn:endEvent>
+      <bpmn:sequenceFlow id="Flow_AddressChange_Apply" sourceRef="StartEvent_AddressChange" targetRef="Task_ChangeAddress" />
+      <bpmn:sequenceFlow id="Flow_Apply_Gateway" sourceRef="Task_ChangeAddress" targetRef="Gateway_AddressChanged" />
+      <bpmn:sequenceFlow id="Flow_AddressChanged_Yes" name="yes" sourceRef="Gateway_AddressChanged" targetRef="Task_NotifyAddressChanged">
+        <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=addressChange.applied = true</bpmn:conditionExpression>
+      </bpmn:sequenceFlow>
+      <bpmn:sequenceFlow id="Flow_AddressChanged_No" name="no (parcel left)" sourceRef="Gateway_AddressChanged" targetRef="Task_NotifyAddressRefused" />
+      <bpmn:sequenceFlow id="Flow_NotifyAddressChanged_End" sourceRef="Task_NotifyAddressChanged" targetRef="End_AddressChanged" />
+      <bpmn:sequenceFlow id="Flow_NotifyAddressRefused_End" sourceRef="Task_NotifyAddressRefused" targetRef="End_AddressRefused" />
+    </bpmn:subProcess>
+
     <!-- ===== Product recall: a signal reaches EVERY running order (one-to-many) ===== -->
     <bpmn:subProcess id="EventSubProcess_ProductRecalled" name="Product recalled?" triggeredByEvent="true">
       <!-- Non-interrupting: orders that don't contain the SKU just carry on -->
@@ -824,6 +881,11 @@
     <bpmn:association id="Association_ReleasePromo" associationDirection="One" sourceRef="Boundary_ReleasePromoOnCompensation" targetRef="Task_ReleasePromoCode" />
   </bpmn:process>
 
+  <bpmn:message id="Message_AddressChangeRequested" name="AddressChangeRequested">
+    <bpmn:extensionElements>
+      <zeebe:subscription correlationKey="=orderId" />
+    </bpmn:extensionElements>
+  </bpmn:message>
   <bpmn:message id="Message_CancelOrder" name="CancelOrder">
     <bpmn:extensionElements>
       <zeebe:subscription correlationKey="=orderId" />
@@ -1090,6 +1152,55 @@
       <bpmndi:BPMNShape id="End_CancelledByCustomer_di" bpmnElement="End_CancelledByCustomer">
         <dc:Bounds x="1872" y="762" width="36" height="36" />
       </bpmndi:BPMNShape>
+
+      <bpmndi:BPMNShape id="EventSubProcess_ChangeAddress_di" bpmnElement="EventSubProcess_ChangeAddress" isExpanded="true">
+        <dc:Bounds x="2100" y="700" width="660" height="240" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="StartEvent_AddressChange_di" bpmnElement="StartEvent_AddressChange">
+        <dc:Bounds x="2140" y="752" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="2118" y="795" width="80" height="27" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_ChangeAddress_di" bpmnElement="Task_ChangeAddress">
+        <dc:Bounds x="2220" y="730" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Gateway_AddressChanged_di" bpmnElement="Gateway_AddressChanged" isMarkerVisible="true">
+        <dc:Bounds x="2375" y="745" width="50" height="50" />
+        <bpmndi:BPMNLabel><dc:Bounds x="2375" y="725" width="50" height="14" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_NotifyAddressChanged_di" bpmnElement="Task_NotifyAddressChanged">
+        <dc:Bounds x="2480" y="730" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_NotifyAddressRefused_di" bpmnElement="Task_NotifyAddressRefused">
+        <dc:Bounds x="2480" y="840" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="End_AddressChanged_di" bpmnElement="End_AddressChanged">
+        <dc:Bounds x="2632" y="752" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="2608" y="795" width="84" height="14" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="End_AddressRefused_di" bpmnElement="End_AddressRefused">
+        <dc:Bounds x="2632" y="862" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="2618" y="905" width="64" height="14" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Flow_AddressChange_Apply_di" bpmnElement="Flow_AddressChange_Apply">
+        <di:waypoint x="2176" y="770" /><di:waypoint x="2220" y="770" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Apply_Gateway_di" bpmnElement="Flow_Apply_Gateway">
+        <di:waypoint x="2320" y="770" /><di:waypoint x="2375" y="770" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_AddressChanged_Yes_di" bpmnElement="Flow_AddressChanged_Yes">
+        <di:waypoint x="2425" y="770" /><di:waypoint x="2480" y="770" />
+        <bpmndi:BPMNLabel><dc:Bounds x="2444" y="752" width="18" height="14" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_AddressChanged_No_di" bpmnElement="Flow_AddressChanged_No">
+        <di:waypoint x="2400" y="795" /><di:waypoint x="2400" y="880" /><di:waypoint x="2480" y="880" />
+        <bpmndi:BPMNLabel><dc:Bounds x="2406" y="840" width="70" height="14" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_NotifyAddressChanged_End_di" bpmnElement="Flow_NotifyAddressChanged_End">
+        <di:waypoint x="2580" y="770" /><di:waypoint x="2632" y="770" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_NotifyAddressRefused_End_di" bpmnElement="Flow_NotifyAddressRefused_End">
+        <di:waypoint x="2580" y="880" /><di:waypoint x="2632" y="880" />
+      </bpmndi:BPMNEdge>
 
       <bpmndi:BPMNShape id="Boundary_AiUnavailable_di" bpmnElement="Boundary_AiUnavailable">
         <dc:Bounds x="2092" y="452" width="36" height="36" />

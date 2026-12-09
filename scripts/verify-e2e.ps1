@@ -684,7 +684,38 @@ if ($srScheduled.Count -gt 0) {
   Write-Host "  info  no scheduled report yet: the timer fires 5 minutes after the process is deployed"
 }
 
-Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId)"
+Write-Host "`n23. Change the delivery address (non-interrupting message event subprocess; refused once the parcel is with the carrier)"
+function Post-Address($orderId, $address) {
+  try {
+    Invoke-RestMethod -Method Post -Uri "$BaseUrl/orders/$orderId/address" -Headers $auth -ContentType "application/json" `
+      -Body (@{ address = $address } | ConvertTo-Json) | Out-Null
+    return @{ code = 202; detail = "" }
+  } catch {
+    $body = "$($_.ErrorDetails.Message)"
+    if (-not $body) { try { $body = (New-Object IO.StreamReader($_.Exception.Response.GetResponseStream())).ReadToEnd() } catch { } }
+    $detail = ""; try { $detail = ($body | ConvertFrom-Json).detail } catch { }
+    return @{ code = [int]$_.Exception.Response.StatusCode; detail = "$detail" }
+  }
+}
+$ad = New-Order @{ customerEmail = "addr-$(Get-Random -Maximum 99999999)@example.com"; amount = 2500; items = $item
+  shippingAddress = "Old Street 1, 10115 Berlin" }
+$o = Wait-Order $ad { param($o) (Has-Step $o "UserTask_ApproveOrder") -and $o.order.shippingAddress }
+Check "order stores its shipping address" ($o.order.shippingAddress -eq "Old Street 1, 10115 Berlin")
+$r = Post-Address $ad "New Road 5, 20095 Hamburg"
+$o = Wait-Order $ad { param($o) $o.order.shippingAddress -eq "New Road 5, 20095 Hamburg" }
+Check "change while waiting for approval: applied, the order carries on" ($r.code -eq 202 -and $o.order.shippingAddress -eq "New Road 5, 20095 Hamburg" -and (Has-Step $o "UserTask_ApproveOrder") -and $o.order.addressChanges -eq 1)
+$r = Post-Address $ad "Final Lane 9, 80331 Munich"
+$o = Wait-Order $ad { param($o) $o.order.shippingAddress -eq "Final Lane 9, 80331 Munich" }
+Check "a second change: the event subprocess runs again" ($r.code -eq 202 -and $o.order.addressChanges -eq 2 -and $o.order.lastNotification -eq "ADDRESS_CHANGED")
+Check "blank address: 400" ((Post-Address $ad " ").code -eq 400)
+Invoke-RestMethod -Method Post -Uri "$BaseUrl/orders/$ad/approval" -Headers $auth -ContentType "application/json" -Body '{"approved": true}' | Out-Null
+$o = Wait-Order $ad { param($o) $o.order.trackingNumber }
+Check "the parcel was handed over with the latest address" ($o.order.shippedTo -eq "Final Lane 9, 80331 Munich")
+$r = Post-Address $ad "Too Late 1, Cologne"
+Check "change after the hand-over: 409" ($r.code -eq 409 -and $r.detail -like "*already with the carrier*")
+Check "unknown order: 404" ((Post-Address "ORD-NOPE-$(Get-Random)" "Somewhere 1").code -eq 404)
+
+Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."
 if ($script:failures -gt 0) { Write-Host "`n$($script:failures) check(s) FAILED" -ForegroundColor Red; exit 1 }
 Write-Host "`nAll checks passed" -ForegroundColor Green

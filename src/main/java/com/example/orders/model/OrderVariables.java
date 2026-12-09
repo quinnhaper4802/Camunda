@@ -23,4 +23,5 @@ public record OrderVariables(
     Boolean approved,
     String approvalComment,
     String transactionId,
-    String trackingNumber) {}
+    String trackingNumber,
+    String shippingAddress) {}

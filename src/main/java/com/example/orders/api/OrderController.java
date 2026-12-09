@@ -127,6 +127,28 @@ public class OrderController {
     return ResponseEntity.accepted().body(Map.of("orderId", orderId, "messageKey", messageKey));
   }
 
+  /** Body of POST /orders/{orderId}/address. */
+  public record AddressRequest(@jakarta.validation.constraints.NotBlank @jakarta.validation.constraints.Size(max = 300) String address) {}
+
+  /**
+   * Changes the delivery address while the order runs: 202 when the change was sent to the process
+   * (which applies it, or refuses it if the parcel left in the meantime), 409 if it is too late.
+   */
+  @PostMapping("/{orderId}/address")
+  public ResponseEntity<Map<String, Object>> changeAddress(@PathVariable String orderId,
+      @Valid @RequestBody AddressRequest request) {
+    OrderEntity order = orders.get(orderId); // 404 if unknown
+    String refusal = OrderService.addressChangeRefusal(order);
+    if (refusal != null) {
+      throw new OrderConflictException("Cannot change the address: " + refusal);
+    }
+    if (order.getProcessInstanceKey() == null) {
+      throw new OrderConflictException("Cannot change the address: order " + orderId + " has not started yet");
+    }
+    long messageKey = process.requestAddressChange(orderId, request.address());
+    return ResponseEntity.accepted().body(Map.of("orderId", orderId, "messageKey", messageKey));
+  }
+
   @PostMapping("/{orderId}/cancel")
   public ResponseEntity<Map<String, Object>> cancel(@PathVariable String orderId) {
     requireRunning(orderId, "cancel");

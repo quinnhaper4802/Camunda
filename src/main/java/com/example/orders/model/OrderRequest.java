@@ -25,6 +25,9 @@ import java.util.List;
  * <p>promoCode (optional): checked when the order is placed (400 if it can't be used) and applied
  * by the "Price order" step together with the automatic promotions.
  *
+ * <p>shippingAddress (optional): where the parcel goes. POST /orders/{id}/address changes it
+ * until the parcel is handed to the carrier.
+ *
  * <p>giftCardCode (optional): checked when the order is placed (400 if unknown or empty); after
  * approval, "Pay with gift card" takes what it can and the card pays the rest.
  */
@@ -36,17 +39,24 @@ public record OrderRequest(
     @Size(max = 40) String paymentMethod,
     boolean simulateShippingOutage,
     @Pattern(regexp = "[A-Za-z0-9-]{1,32}", message = "letters, digits and dashes only (max 32)") String promoCode,
-    @Pattern(regexp = "[A-Za-z0-9-]{1,32}", message = "letters, digits and dashes only (max 32)") String giftCardCode) {
+    @Pattern(regexp = "[A-Za-z0-9-]{1,32}", message = "letters, digits and dashes only (max 32)") String giftCardCode,
+    @Size(max = 300) String shippingAddress) {
+
+  /** Without a shipping address. */
+  public OrderRequest(String customerEmail, String customerTier, double amount, List<OrderItem> items,
+      String paymentMethod, boolean simulateShippingOutage, String promoCode, String giftCardCode) {
+    this(customerEmail, customerTier, amount, items, paymentMethod, simulateShippingOutage, promoCode, giftCardCode, null);
+  }
 
   /** Without a promo code or gift card (keeps older callers and tests short). */
   public OrderRequest(String customerEmail, String customerTier, double amount, List<OrderItem> items,
       String paymentMethod, boolean simulateShippingOutage) {
-    this(customerEmail, customerTier, amount, items, paymentMethod, simulateShippingOutage, null, null);
+    this(customerEmail, customerTier, amount, items, paymentMethod, simulateShippingOutage, null, null, null);
   }
 
   /** Without a gift card. */
   public OrderRequest(String customerEmail, String customerTier, double amount, List<OrderItem> items,
       String paymentMethod, boolean simulateShippingOutage, String promoCode) {
-    this(customerEmail, customerTier, amount, items, paymentMethod, simulateShippingOutage, promoCode, null);
+    this(customerEmail, customerTier, amount, items, paymentMethod, simulateShippingOutage, promoCode, null, null);
   }
 }

@@ -43,6 +43,7 @@ public class RegistrationWorker {
     orders.register(order.orderId(), job.getProcessInstanceKey(), source,
         order.customerEmail(), order.customerTier() == null ? "STANDARD" : order.customerTier(),
         order.amount());
+    orders.recordShippingAddress(order.orderId(), order.shippingAddress());
     LOG.info("[register-order] order={} source={} instance={}",
         order.orderId(), source, job.getProcessInstanceKey());
     return Map.of(

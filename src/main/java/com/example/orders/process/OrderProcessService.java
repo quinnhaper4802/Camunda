@@ -28,6 +28,7 @@ public class OrderProcessService {
   public static final String PROCESS_ID = "order-process";
   public static final String DELIVERY_MESSAGE = "DeliveryConfirmed";
   public static final String CANCEL_MESSAGE = "CancelOrder";
+  public static final String ADDRESS_MESSAGE = "AddressChangeRequested";
   public static final String APPROVAL_TASK = "UserTask_ApproveOrder";
 
   /** Element types that are containers, not steps a person would call "where the order is". */
@@ -60,6 +61,8 @@ public class OrderProcessService {
     variables.put("aiModel", properties.ai().model());
     variables.put("promoCode", request.promoCode() == null || request.promoCode().isBlank()
         ? null : request.promoCode().trim().toUpperCase(java.util.Locale.ROOT));
+    variables.put("shippingAddress", request.shippingAddress() == null || request.shippingAddress().isBlank()
+        ? null : request.shippingAddress().strip());
     variables.put("giftCardCode", com.example.orders.giftcards.GiftCardService.normalize(request.giftCardCode()));
 
     return camunda.newCreateInstanceCommand()
@@ -84,6 +87,22 @@ public class OrderProcessService {
   }
 
   /** Customer cancels. Not buffered: a cancel only counts while the order is running. */
+  /**
+   * Asks the running order to change its delivery address: the message starts the non-interrupting
+   * event subprocess "Customer changes address", which may run any number of times.
+   */
+  public long requestAddressChange(String orderId, String address) {
+    return camunda.newPublishMessageCommand()
+        .messageName(ADDRESS_MESSAGE)
+        .correlationKey(orderId)
+        .timeToLive(Duration.ZERO) // the order is running (checked by the caller): it is listening
+        .variables(Map.of("requestedAddress", address.strip(),
+            "addressChangeRequestedAt", Instant.now().toString()))
+        .send()
+        .join()
+        .getMessageKey();
+  }
+
   public long cancel(String orderId) {
     return camunda.newPublishMessageCommand()
         .messageName(CANCEL_MESSAGE)

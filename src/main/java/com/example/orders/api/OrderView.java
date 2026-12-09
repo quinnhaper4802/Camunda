@@ -37,6 +37,10 @@ public record OrderView(
     String transactionId,
     String refundId,
     String trackingNumber,
+    String shippingAddress,
+    String shippedTo,
+    int addressChanges,
+    String addressChangeNote,
     String lastNotification,
     String recalledSku,
     Long processInstanceKey,
@@ -57,6 +61,7 @@ public record OrderView(
         order.getApprovalsNeeded(), order.getApprovalDecidedBy(),
         order.getApprovalEscalatedAt(),
         order.getTransactionId(), order.getRefundId(), order.getTrackingNumber(),
+        order.getShippingAddress(), order.getShippedTo(), order.getAddressChanges(), order.getAddressChangeNote(),
         order.getLastNotification(), order.getRecalledSku(), order.getProcessInstanceKey(), order.getCreatedAt(),
         order.getUpdatedAt(), order.getCompletedAt());
   }

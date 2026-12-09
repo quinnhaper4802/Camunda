@@ -43,6 +43,10 @@ A complete, runnable Camunda 8.8 sample: an order fulfillment process with job w
   Event subprocess "Customer cancels order" (message CancelOrder, interrupting):
     → [Undo completed work] (compensation throw: refunds the card if charged, gives the gift card balance back, releases stock and the promo code) → [Notify: cancelled]
 
+  Event subprocess "Customer changes address" (message AddressChangeRequested, NON-interrupting: any number of times):
+    → [Change delivery address] → <Changed?> ─yes→ [Notify: address changed]
+                                      └─no (parcel already with the carrier)→ [Notify: too late to change]
+
   Event subprocess "Product recalled?" (signal ProductRecalled, NON-interrupting: every running order gets it):
     → <Order contains the recalled SKU?> ─no→ (Not affected: the order carries on)
                    │yes
@@ -124,6 +128,7 @@ subscription-process (one long-running instance per subscription, a loop):
 | Inbound webhook connector (start event) | `StartEvent_OrderReceived` in the BPMN |
 | REST connector calling a public API (frankfurter.dev) | `Task_GetUsdAmount` in the BPMN |
 | AI agent connector (Anthropic Claude) | `Task_AiRiskReview` in the BPMN |
+| Change the delivery address: a non-interrupting message event subprocess that can run many times, a job in it updating the order's root variable, a row lock that orders it against "Ship order" | `EventSubProcess_ChangeAddress` in `order-process.bpmn`; `workers/AddressWorker.java`, `OrderService.changeAddress` |
 | Event subprocess + compensation (refund) | `EventSubProcess_CancelOrder`, `Task_RefundPayment`; `workers/PaymentWorker.java` |
 | BPMN error from a worker (`CamundaError.bpmnError`) | `workers/PaymentWorker.java` |
 | Retries with backoff, then incident (`autoComplete = false`) | `workers/ShippingWorker.java` |
@@ -232,6 +237,23 @@ Nobody starts this process: Camunda does, every 5 minutes. **stock-report** look
 4. **Anything to report?** is an exclusive gateway with a **default flow**: with no findings, the instance ends at **All fine**. Otherwise **Send report to purchasing** runs. A real system would e-mail purchasing; the demo logs the report and marks it as sent.
 
 The app keeps the last 20 reports (`APP_STOCK_REPORT_KEEP`). On the dashboard's **Inventory** tab, **Stock report** shows the latest one: when it ran, whether the schedule or a person started it, a count per kind of finding, the products, and earlier runs. In Operate, the instances of **Stock report** show which start event began each one.
+
+## Change the delivery address
+
+Customers can change where the parcel goes while the order runs, until **Ship order** hands it to the carrier.
+
+1. An order can come with a `shippingAddress` (`POST /orders`, the dashboard's new-order form, or the webhook). `register-order` stores it on the order.
+2. `POST /orders/{id}/address` with `{"address": "New Road 5, 20095 Hamburg"}` publishes the message `AddressChangeRequested` with the order ID as correlation key. If the order already ended or the parcel already left, the API answers 409 straight away.
+3. The message starts the event subprocess **Customer changes address**. It is **non-interrupting**: the order carries on where it is (waiting for approval, a back-order, payment…), and the subprocess can start again for every further change. This differs from **Customer cancels order**, which is interrupting and ends everything else.
+4. **Change delivery address** locks the order row and applies the change, unless the parcel is already with the carrier. **Ship order** takes the same lock when it records the hand-over, so one of them is always first: either the change wins and the parcel goes to the new address, or the change sees the tracking number and is refused. The process then tells the customer (**address changed** or **too late to change**). The 409 from the API covers almost every late request; this check covers the race in between.
+5. When the change is applied, the job returns `shippingAddress`. The variable already exists on the order's process instance, so the new value replaces it there, not just inside the subprocess. Operate shows the current address on the order.
+
+Two things to know about variables here:
+
+- **Message variables land on the process instance** (`requestedAddress` is a root variable). If two changes arrive at the same moment, both subprocess instances may read the later address: the last request wins.
+- **A call activity copies the variables when it starts.** A shipping-process instance that is already running doesn't see a later change in its parent. That is why **Ship order** takes the address from the database, not from its variables. The order's `shippedTo` shows the address the parcel left with.
+
+In the dashboard, the order details show **Delivery address** with a **Change address** field while it can still change, and how often it changed.
 
 ## Back-orders
 
@@ -396,6 +418,7 @@ The first order is placed right away. Requests are messages correlated by `subsc
 | `GET /orders/stats` | Counts per status, in progress, completed, not completed and revenue over **all** orders (computed by the database) | 200 |
 | `GET /orders/{id}` | The order record plus live process status (active steps, incidents) from Camunda | 200, 404 |
 | `POST /orders/{id}/delivery-confirmed` | Publishes the `DeliveryConfirmed` message | 202, 404, 409 if the order already ended |
+| `POST /orders/{id}/address` | Body `{"address": "..."}` (max 300 characters): publishes `AddressChangeRequested`, the order applies it unless the parcel already left | 202, 400, 404, 409 if the order ended or the parcel is already with the carrier |
 | `POST /orders/{id}/cancel` | Publishes `CancelOrder`: cancels and refunds if already charged | 202, 404, 409 if the order already ended |
 | `POST /orders/{id}/approval` | Body `{"approved": true, "comment": "...", "approver": "Anna"}`: completes the "Approve order" user task (`approver` is required from 10,000 EUR, four-eyes rule) | 202, 400, 404, 409 if not waiting for approval or refused by the four-eyes rule |
 | `GET /orders/{id}` → `reservations` | Stock lines of the order: SKU, quantity, status and reason | |
@@ -474,6 +497,7 @@ Send one order per scenario (add `-ConfirmDelivery` to also finish the happy pat
 | Approval + AI review | `amount = 5000` | AI review, then a task in **Tasklist**: claim it, tick "Approve", complete |
 | VIP skips approval | `amount = 5000; customerTier = "VIP"` | DMN returns `needsApproval = false` |
 | Card declined | `paymentMethod = "DECLINED-CARD"` | BPMN error → "payment failed" path (no incident) |
+| Customer changes the address | `POST /orders/{id}/address` | Non-interrupting event subprocess; refused once the parcel is with the carrier |
 | Customer cancels | `POST /orders/{id}/cancel` | Event subprocess; card refunded by compensation if it was charged |
 | Technical failure | `simulateShippingOutage = $true` | 3 failed attempts, 5 s apart → **incident in Operate** (shipping-process). Fix: set the variable to `false` in Operate, then Retry |
 | Promo code | `promoCode = "SAVE20"` (amount 100 or more) | 20 EUR off; the code's use shows in the Promotions tab |
@@ -483,7 +507,7 @@ Send one order per scenario (add `-ConfirmDelivery` to also finish the happy pat
 
 ## Check everything end to end
 
-With Camunda 8 Run and the app running, this script runs every scenario (API errors, dashboard login, cross-site protection, multi-instance, REST connector, approval through the API, cancellation with and without refund, card declined, incident, webhook, stock reserve/release/use-up, no overselling, automatic restock, returns with refund, restock, damage and rejection, promotions and promo codes, product recall, subscriptions with their timer, skip, pause, resume and cancel, gift cards with partial and full payment, compensation and a return, back-orders, supplier quotes, approval deadlines, fraud checks, four-eyes approval and the stock report) and checks the results:
+With Camunda 8 Run and the app running, this script runs every scenario (API errors, dashboard login, cross-site protection, multi-instance, REST connector, approval through the API, cancellation with and without refund, card declined, incident, webhook, stock reserve/release/use-up, no overselling, automatic restock, returns with refund, restock, damage and rejection, promotions and promo codes, product recall, subscriptions with their timer, skip, pause, resume and cancel, gift cards with partial and full payment, compensation and a return, back-orders, supplier quotes, approval deadlines, fraud checks, four-eyes approval, the stock report and address changes) and checks the results:
 
 ```powershell
 .\scripts\verify-e2e.ps1
@@ -497,10 +521,10 @@ It only creates new orders, subscriptions, gift cards and its own test products 
 mvn test
 ```
 
-- `OrderApiTest`: the REST API with security, validation, approval (including the approver and a four-eyes refusal) and error responses (no Camunda needed)
+- `OrderApiTest`: the REST API with security, validation, approval (including the approver and a four-eyes refusal), address changes and error responses (no Camunda needed)
 - `RegistrationWorkerTest`, `ApprovalDenialTest`: when the four-eyes rule applies, and reading a task listener's reason out of Camunda's error
 - `DashboardTest`: dashboard login, static files, config, and the cross-site request protection
-- `OrderServiceTest`: the order database logic against in-memory H2, including the back-order deadline that never moves and the approval reminders and hand-over
+- `OrderServiceTest`: the order database logic against in-memory H2, including the back-order deadline that never moves, the approval reminders and hand-over, and address changes before and after the parcel left
 - `InventoryServiceTest`: reserving, releasing, using up stock, reorder level, idempotent deliveries, which products an order can wait for (H2)
 - `InventoryApiTest`: the inventory API with validation, restock, 404 and 409
 - `StockReportServiceTest`: the stock report's rules, one report per process instance, keeping only the newest, and that the schedule matches the timer start event (H2)

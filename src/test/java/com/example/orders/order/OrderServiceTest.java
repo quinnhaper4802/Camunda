@@ -231,6 +231,38 @@ class OrderServiceTest {
   }
 
   @Test
+  void addressCanChangeUntilTheParcelIsWithTheCarrier() {
+    service.register("ORD-AD", null, "api", "ana@example.com", "STANDARD", 50.0);
+    service.recordShippingAddress("ORD-AD", "  Old Street 1\n 10115   Berlin ");
+    assertThat(service.get("ORD-AD").getShippingAddress()).isEqualTo("Old Street 1, 10115 Berlin");
+
+    OrderService.AddressChange first = service.changeAddress("ORD-AD", "New Road 5, Hamburg");
+    assertThat(first.applied()).isTrue();
+    assertThat(first.address()).isEqualTo("New Road 5, Hamburg");
+    service.recordShippingAddress("ORD-AD", "Old Street 1, 10115 Berlin"); // retried register job: no undo
+    assertThat(service.get("ORD-AD").getShippingAddress()).isEqualTo("New Road 5, Hamburg");
+    assertThat(service.changeAddress("ORD-AD", "New Road 5, Hamburg").applied()).isTrue(); // same again
+    assertThat(service.get("ORD-AD").getAddressChanges()).isEqualTo(1);
+    assertThat(service.changeAddress("ORD-AD", "   ").reason()).isEqualTo("No address given");
+
+    service.recordShipment("ORD-AD", "TRK-1");
+    assertThat(service.get("ORD-AD").getShippedTo()).isEqualTo("New Road 5, Hamburg");
+    OrderService.AddressChange late = service.changeAddress("ORD-AD", "Too Late 1");
+    assertThat(late.applied()).isFalse();
+    assertThat(late.address()).isEqualTo("New Road 5, Hamburg");
+    assertThat(late.reason()).isEqualTo("The parcel is already with the carrier (tracking TRK-1)");
+    assertThat(service.get("ORD-AD").getAddressChangeNote()).startsWith("Refused: The parcel is already");
+    assertThat(OrderService.addressChangeRefusal(service.get("ORD-AD"))).contains("TRK-1");
+    assertThat(service.changeAddress("ORD-NOPE", "Anywhere").applied()).isFalse();
+  }
+
+  @Test
+  void addressNotificationsDoNotChangeTheStatus() {
+    assertThat(OrderStatus.fromNotificationTemplate("ADDRESS_CHANGED")).isNull();
+    assertThat(OrderStatus.fromNotificationTemplate("ADDRESS_CHANGE_REFUSED")).isNull();
+  }
+
+  @Test
   void backorderNotificationDoesNotChangeTheStatus() {
     service.register("ORD-BO2", null, "api", "ana@example.com", "STANDARD", 10.0);
     service.recordNotification("ORD-BO2", "ORDER_BACKORDERED", null);

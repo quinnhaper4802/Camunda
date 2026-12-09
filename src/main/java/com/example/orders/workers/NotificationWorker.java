@@ -55,6 +55,9 @@ public class NotificationWorker {
       case "DELIVERY_DELAYED" -> "Order %s (tracking %s) is delayed. We're on it."
           .formatted(order.orderId(), order.trackingNumber());
       case "ORDER_COMPLETED" -> "Order %s was delivered. Thank you!".formatted(order.orderId());
+      case "ADDRESS_CHANGED" -> "Order %s will be delivered to: %s".formatted(order.orderId(), order.shippingAddress());
+      case "ADDRESS_CHANGE_REFUSED" -> ("We could not change the delivery address of order %s: the parcel is"
+          + " already on its way to %s.").formatted(order.orderId(), order.shippingAddress());
       case "ORDER_CANCELLED" -> "Order %s was cancelled as requested%s.".formatted(order.orderId(),
           order.transactionId() == null ? "" : "; your payment will be refunded");
       case "ORDER_RECALLED" -> "Order %s was stopped because product %s was recalled (%s)%s."

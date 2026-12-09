@@ -109,6 +109,20 @@ public class OrderEntity {
 
   private Instant approvalEscalatedAt;
 
+  /** Where the parcel goes. The customer can change it until "Ship order" hands it to the carrier. */
+  @Column(length = 300)
+  private String shippingAddress;
+
+  /** The address the parcel was handed over with (set by "Ship order"). */
+  @Column(length = 300)
+  private String shippedTo;
+
+  /** How many address changes were applied, and what happened to the last request. */
+  private Integer addressChanges;
+
+  @Column(length = 400)
+  private String addressChangeNote;
+
   /** When the order was delivered (status COMPLETED); starts the return window. */
   private Instant completedAt;
 
@@ -240,6 +254,16 @@ public class OrderEntity {
     byRound.put(round, name.replace("\n", " ").replace(":", " "));
     this.approvalDecidedBy = String.join("\n",
         byRound.entrySet().stream().map(e -> e.getKey() + ":" + e.getValue()).toList());
+  }
+  public String getShippingAddress() { return shippingAddress; }
+  public String getShippedTo() { return shippedTo; }
+  public int getAddressChanges() { return addressChanges == null ? 0 : addressChanges; }
+  public String getAddressChangeNote() { return addressChangeNote; }
+  void setShippingAddress(String address) { this.shippingAddress = address; }
+  void setShippedTo(String address) { this.shippedTo = address; }
+  void addAddressChange() { this.addressChanges = getAddressChanges() + 1; }
+  void setAddressChangeNote(String note) {
+    this.addressChangeNote = note == null || note.length() <= 400 ? note : note.substring(0, 400);
   }
   void addApprovalReminder() { this.approvalReminders = getApprovalReminders() + 1; }
   void setApprovalEscalated(String group, Instant at) {

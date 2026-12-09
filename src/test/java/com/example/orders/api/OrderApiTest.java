@@ -193,6 +193,38 @@ class OrderApiTest {
   }
 
   @Test
+  void addressChangeIsSentToTheRunningOrder() throws Exception {
+    OrderEntity order = mock(OrderEntity.class);
+    when(order.getStatus()).thenReturn(OrderStatus.PAID);
+    when(order.getProcessInstanceKey()).thenReturn(5L);
+    when(orders.get("ORD-A1")).thenReturn(order);
+    when(process.requestAddressChange("ORD-A1", "New Road 5")).thenReturn(77L);
+
+    mvc.perform(post("/orders/ORD-A1/address").with(auth()).contentType(MediaType.APPLICATION_JSON)
+            .content("{\"address\": \"New Road 5\"}"))
+        .andExpect(status().isAccepted())
+        .andExpect(jsonPath("$.messageKey").value(77));
+  }
+
+  @Test
+  void addressChangeAfterHandOverIs409AndBlankIs400() throws Exception {
+    OrderEntity order = mock(OrderEntity.class);
+    when(order.getStatus()).thenReturn(OrderStatus.SHIPPED);
+    when(order.getTrackingNumber()).thenReturn("TRK-9");
+    when(orders.get("ORD-A2")).thenReturn(order);
+
+    mvc.perform(post("/orders/ORD-A2/address").with(auth()).contentType(MediaType.APPLICATION_JSON)
+            .content("{\"address\": \"New Road 5\"}"))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.detail").value("Cannot change the address: The parcel is already with the carrier (tracking TRK-9)"));
+    mvc.perform(post("/orders/ORD-A2/address").with(auth()).contentType(MediaType.APPLICATION_JSON)
+            .content("{\"address\": \" \"}"))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.errors.address").exists());
+    verify(process, never()).requestAddressChange(any(), any());
+  }
+
+  @Test
   void cancellingAFinishedOrderReturns409() throws Exception {
     OrderEntity order = mock(OrderEntity.class);
     when(order.getStatus()).thenReturn(OrderStatus.COMPLETED);

@@ -119,6 +119,17 @@
           <h3>Stock</h3>
           <ul class="stock-lines" id="dStock"></ul>
 
+          <h3>Delivery address</h3>
+          <div class="address-box">
+            <p class="address" id="dAddress"></p>
+            <p class="note" id="dAddressNote"></p>
+            <form class="address-form" id="dAddressForm" hidden>
+              <label class="sr-only" for="dNewAddress">New delivery address</label>
+              <input id="dNewAddress" maxlength="300" placeholder="New address, e.g. New Road 5, 20095 Hamburg" autocomplete="street-address">
+              <button type="submit" id="btnChangeAddress" title="Publishes the AddressChangeRequested message: the order's non-interrupting event subprocess applies it">Change address</button>
+            </form>
+          </div>
+
           <h3>Details</h3>
           <dl class="facts" id="dFacts"></dl>
 
@@ -381,6 +392,9 @@
         </label>
         <label>Gift card (optional)
           <input name="giftCardCode" maxlength="32" placeholder="e.g. GC-AB12-CD34" autocomplete="off" spellcheck="false" list="giftCardList">
+        </label>
+        <label class="wide">Shipping address
+          <input name="shippingAddress" maxlength="300" placeholder="Street, postcode and city" autocomplete="street-address">
         </label>
       </div>
 
