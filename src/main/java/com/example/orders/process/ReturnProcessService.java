@@ -40,6 +40,8 @@ public class ReturnProcessService {
     variables.put("customerComment", ret.getCustomerComment() == null ? "" : ret.getCustomerComment());
     // ISO-8601 duration (e.g. PT336H), read by the "Item not sent back in time" timer
     variables.put("returnShippingDeadline", properties.returns().shippingDeadline().toString());
+    // Document references of the customer's photos (POST /returns/{id}/photos fills it in)
+    variables.put("damagePhotos", java.util.List.of());
 
     return camunda.newCreateInstanceCommand()
         .bpmnProcessId(PROCESS_ID)

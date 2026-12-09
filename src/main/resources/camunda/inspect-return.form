@@ -15,6 +15,13 @@
       "text": "## Inspect return {{returnId}}\n\nOrder **{{orderId}}** from {{customerEmail}}, refund amount **{{amount}} EUR**\n\nCustomer's reason: **{{reason}}**\n\n{{customerComment}}"
     },
     {
+      "id": "Field_DamagePhotos",
+      "type": "documentPreview",
+      "label": "Customer's photos",
+      "dataSource": "=damagePhotos",
+      "maxHeight": 320
+    },
+    {
       "id": "Field_Condition",
       "type": "select",
       "key": "condition",

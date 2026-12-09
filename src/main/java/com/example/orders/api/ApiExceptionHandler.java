@@ -146,6 +146,11 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
     return problem(HttpStatus.CONFLICT, "Return not possible", e.getMessage());
   }
 
+  @ExceptionHandler(com.example.orders.returns.PhotoProblemException.class)
+  ProblemDetail photoProblem(com.example.orders.returns.PhotoProblemException e) {
+    return problem(e.getStatus(), "Photo not possible", e.getMessage());
+  }
+
   @ExceptionHandler(com.example.orders.support.SupportCaseNotFoundException.class)
   ProblemDetail supportCaseNotFound(com.example.orders.support.SupportCaseNotFoundException e) {
     return problem(HttpStatus.NOT_FOUND, "Support case not found", e.getMessage());

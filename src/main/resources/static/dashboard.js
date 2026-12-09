@@ -906,9 +906,86 @@ function renderReturnDetail() {
   ].filter(([, v]) => v);
   $("rFacts").innerHTML = facts.map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd>`).join("");
 
+  renderReturnPhotos(ret, state.returnDetail.photos || []);
+
   const operate = state.config && ret.processInstanceKey;
   $("rOperate").hidden = !operate;
   if (operate) $("rOperate").href = `${state.config.operateUrl}/processes/${ret.processInstanceKey}`;
+}
+
+// ---------- Photos on returns (Camunda document store) ----------
+
+const MAX_PHOTOS = 5;
+
+function renderReturnPhotos(ret, photos) {
+  const open = !RETURN_FINAL.has(ret.status);
+  // Re-rendered every 3 s: keep the images if the list didn't change, so they don't flicker
+  const key = ret.returnId + ":" + open + ":" + photos.map((p) => p.photoId).join(",");
+  $("rPhotoCount").textContent = photos.length ? `(${photos.length} of ${MAX_PHOTOS})` : "";
+  $("rPhotoAdd").hidden = !open || photos.length >= MAX_PHOTOS;
+  $("rPhotoNote").hidden = photos.length === 0 && !open;
+  if ($("rPhotos").dataset.key === key) return;
+  $("rPhotos").dataset.key = key;
+  $("rPhotos").innerHTML = photos.length
+    ? photos.map((p) => `
+      <figure class="photo">
+        <a href="${escapeHtml(p.url)}" target="_blank" rel="noopener"><img src="${escapeHtml(p.url)}" alt="${escapeHtml(p.fileName)}" loading="lazy"></a>
+        <figcaption>
+          <span title="${escapeHtml(p.documentId)}">${escapeHtml(p.fileName)} · ${Math.max(1, Math.round(p.size / 1024))} KB</span>
+          ${open ? `<button type="button" class="link danger" data-photo="${escapeHtml(p.photoId)}">Remove</button>` : ""}
+        </figcaption>
+      </figure>`).join("")
+    : `<p class="small muted">${open ? "No photos yet." : "No photos."}</p>`;
+  $("rPhotos").querySelectorAll("img").forEach((img) => img.addEventListener("error", () => {
+    img.closest("figure").classList.add("gone");
+    img.replaceWith(Object.assign(document.createElement("span"), {
+      className: "small muted", textContent: "No longer in Camunda's document store" }));
+  }));
+  $("rPhotos").querySelectorAll("[data-photo]").forEach((b) => b.addEventListener("click", () => removePhoto(b.dataset.photo)));
+}
+
+async function uploadPhotos(returnId, files) {
+  const errors = [];
+  for (const file of files) {
+    const data = new FormData();
+    data.append("file", file);
+    const response = await fetch(new URL(`/returns/${encodeURIComponent(returnId)}/photos`, location.origin),
+      { method: "POST", headers: { Accept: "application/json" }, body: data });
+    if (!response.ok) {
+      const text = await response.text();
+      let detail = `HTTP ${response.status}`;
+      try { detail = JSON.parse(text).detail || detail; } catch { /* not JSON */ }
+      errors.push(`${file.name}: ${response.status === 413 ? "larger than 5 MB" : detail}`);
+    }
+  }
+  return errors;
+}
+
+async function addPhotos(files) {
+  const id = state.returnId;
+  if (!id || !files.length) return;
+  $("rPhotoAdd").classList.add("busy");
+  try {
+    const errors = await uploadPhotos(id, files);
+    if (errors.length) toast(errors.join("; "), true);
+    else toast(files.length === 1 ? "Photo added" : `${files.length} photos added`);
+    if (state.returnId === id) selectReturn(id);
+  } finally {
+    $("rPhotoAdd").classList.remove("busy");
+    $("rPhotoInput").value = "";
+  }
+}
+
+async function removePhoto(photoId) {
+  const id = state.returnId;
+  if (!confirm("Remove this photo? It is deleted from Camunda's document store.")) return;
+  try {
+    await api(`/returns/${encodeURIComponent(id)}/photos/${encodeURIComponent(photoId)}`, { method: "DELETE" });
+    toast("Photo removed");
+    if (state.returnId === id) selectReturn(id);
+  } catch (e) {
+    toast(e.message, true);
+  }
 }
 
 function openReturnDialog() {
@@ -917,6 +994,7 @@ function openReturnDialog() {
   const form = $("returnForm");
   form.reason.value = "CHANGED_MIND";
   form.comment.value = "";
+  form.photos.value = "";
   $("returnDialogInfo").textContent = `Order ${order.orderId} · ${eur.format(order.amount)} · ${order.customerEmail}`;
   $("returnErrors").hidden = true;
   $("returnDialog").showModal();
@@ -933,8 +1011,11 @@ async function submitReturn(event) {
     const ret = await api(`/orders/${encodeURIComponent(orderId)}/returns`, {
       method: "POST", body: { reason: form.reason.value, comment: form.comment.value.trim() },
     });
+    const files = [...form.photos.files].slice(0, MAX_PHOTOS);
+    const photoErrors = files.length ? await uploadPhotos(ret.returnId, files) : [];
     $("returnDialog").close();
-    toast(`Return ${ret.returnId} requested: a return label is on its way to the customer`);
+    toast(`Return ${ret.returnId} requested: a return label is on its way to the customer` +
+      (files.length ? ` (${files.length - photoErrors.length} of ${files.length} photos attached)` : ""), photoErrors.length > 0);
     await refresh();
     selectReturn(ret.returnId);
   } catch (e) {
@@ -2070,6 +2151,7 @@ function init() {
   });
   $("btnAcceptReturn").addEventListener("click", () => inspectReturn(true));
   $("btnRejectReturn").addEventListener("click", () => inspectReturn(false));
+  $("rPhotoInput").addEventListener("change", (e) => addPhotos([...e.target.files].slice(0, MAX_PHOTOS)));
   $("btnOpenOrder").addEventListener("click", () => {
     if (!state.returnDetail) return;
     showView("orders");

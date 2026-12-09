@@ -288,6 +288,14 @@
           <h3>Details</h3>
           <dl class="facts" id="rFacts"></dl>
 
+          <h3>Photos <span class="muted small" id="rPhotoCount"></span></h3>
+          <p class="small muted" id="rPhotoNote">Kept in Camunda's document store; the warehouse sees them in the inspection form in Tasklist.</p>
+          <div class="photos" id="rPhotos"></div>
+          <label class="button-link photo-add" id="rPhotoAdd">
+            Add photo
+            <input type="file" id="rPhotoInput" accept="image/jpeg,image/png,image/gif,image/webp" multiple hidden>
+          </label>
+
           <div class="actions">
             <button type="button" id="btnOpenOrder">Open order</button>
             <a class="button-link" id="rOperate" href="#" target="_blank" rel="noopener">Open in Operate ↗</a>
@@ -733,6 +741,9 @@
         </label>
         <label>Comment (optional)
           <textarea name="comment" rows="3" maxlength="500" placeholder="Anything the warehouse should know"></textarea>
+        </label>
+        <label>Photos (optional, up to 5 pictures of 5 MB)
+          <input type="file" name="photos" accept="image/jpeg,image/png,image/gif,image/webp" multiple>
         </label>
       </div>
       <p class="note">Starts the return process: the customer gets a return label and has a deadline to send the item back. The whole order is returned and refunded if the inspection accepts it.</p>

@@ -34,6 +34,8 @@ import org.springframework.web.bind.annotation.RestController;
  *   <li>GET /returns/{id}: return record and live process status</li>
  *   <li>POST /returns/{id}/item-received: the parcel arrived at the warehouse (message)</li>
  *   <li>POST /returns/{id}/inspection: the warehouse's inspection result (completes the user task)</li>
+ *   <li>GET/POST /returns/{id}/photos, GET/DELETE /returns/{id}/photos/{photoId}: the customer's
+ *       photos, kept in Camunda's document store</li>
  * </ul>
  */
 @Validated
@@ -55,11 +57,14 @@ public class ReturnController {
   private final ReturnService returns;
   private final ReturnProcessService process;
   private final OrderService orders;
+  private final com.example.orders.returns.ReturnPhotoService photos;
 
-  public ReturnController(ReturnService returns, ReturnProcessService process, OrderService orders) {
+  public ReturnController(ReturnService returns, ReturnProcessService process, OrderService orders,
+      com.example.orders.returns.ReturnPhotoService photos) {
     this.returns = returns;
     this.process = process;
     this.orders = orders;
+    this.photos = photos;
   }
 
   @PostMapping("/orders/{orderId}/returns")
@@ -81,7 +86,41 @@ public class ReturnController {
   @GetMapping("/returns/{returnId}")
   public Map<String, Object> getReturn(@PathVariable String returnId) {
     ReturnEntity ret = returns.get(returnId);
-    return Map.of("return", ReturnView.of(ret), "process", process.status(ret.getProcessInstanceKey()));
+    return Map.of("return", ReturnView.of(ret), "process", process.status(ret.getProcessInstanceKey()),
+        "photos", photos.list(returnId));
+  }
+
+  @GetMapping("/returns/{returnId}/photos")
+  public List<com.example.orders.returns.ReturnPhotoService.PhotoView> listPhotos(@PathVariable String returnId) {
+    return photos.list(returnId);
+  }
+
+  /** Multipart upload, field "file": JPEG, PNG, GIF or WebP up to 5 MB, at most 5 per return. */
+  @PostMapping(path = "/returns/{returnId}/photos", consumes = org.springframework.http.MediaType.MULTIPART_FORM_DATA_VALUE)
+  public ResponseEntity<com.example.orders.returns.ReturnPhotoService.PhotoView> addPhoto(
+      @PathVariable String returnId,
+      @org.springframework.web.bind.annotation.RequestParam("file") org.springframework.web.multipart.MultipartFile file)
+      throws java.io.IOException {
+    var photo = photos.add(returnId, file.getOriginalFilename(), file.getBytes());
+    return ResponseEntity.created(URI.create(photo.url())).body(photo);
+  }
+
+  @GetMapping("/returns/{returnId}/photos/{photoId}")
+  public ResponseEntity<byte[]> photo(@PathVariable String returnId, @PathVariable String photoId) {
+    var content = photos.content(returnId, photoId);
+    return ResponseEntity.ok()
+        .contentType(org.springframework.http.MediaType.parseMediaType(content.contentType()))
+        .header("X-Content-Type-Options", "nosniff")
+        .header("Content-Disposition", org.springframework.http.ContentDisposition.inline()
+            .filename(content.fileName()).build().toString())
+        .cacheControl(org.springframework.http.CacheControl.maxAge(java.time.Duration.ofHours(1)).cachePrivate())
+        .body(content.bytes());
+  }
+
+  @org.springframework.web.bind.annotation.DeleteMapping("/returns/{returnId}/photos/{photoId}")
+  public ResponseEntity<Void> deletePhoto(@PathVariable String returnId, @PathVariable String photoId) {
+    photos.delete(returnId, photoId);
+    return ResponseEntity.noContent().build();
   }
 
   @PostMapping("/returns/{returnId}/item-received")

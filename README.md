@@ -139,6 +139,8 @@ support-case:     (customer complained) → [Tell customer: we're on it]
 | Repair a running instance: process instance modification (terminate one element, activate another, from your own app), incident retry (set a variable, update the job's retries, resolve the incident) | `process/OpsProcessService.java` (`skipShipping`, `rerunAiReview`, `retryShipping`), `ops/RepairService.java` |
 | Process instance migration: mapping instructions built from both versions' BPMN (same id and type), one instance at a time, Camunda's refusal shown as the reason | `process/OpsProcessService.java` (`migrateVersion`, `migrateToLatest`), `process/MigrationPlanner.java` |
 | Process heatmap: process definition statistics per step (`newProcessDefinitionElementStatisticsRequest`, filtered to running instances or a time window), the element instance search sorted by start date for who waits longest, the BPMN diagram interchange drawn as SVG | `process/HeatmapService.java`, `api/HeatmapController.java`; `loadHeatmap`, `drawDiagram` in `static/dashboard.js` |
+| Shipping carrier: a business rule task calling a decision requirements graph (two required decisions feed the carrier table), evaluating the graph from your own app, the decision instance search that explains what was decided | `src/main/resources/camunda/shipping-carrier.dmn`, `Task_ChooseCarrier` in `shipping-process.bpmn`; `process/ShippingDecision.java`, `api/ShippingController.java` |
+| Photos on returns: Camunda's document store (`newCreateDocumentCommand` tied to the process instance, `newDocumentContentGetRequest`, `newDeleteDocumentCommand`), document references in a process variable, a `documentPreview` field in the user task form | `returns/ReturnPhotoService.java`, `api/ReturnController.java`; `inspect-return.form` |
 | Event subprocess + compensation (refund) | `EventSubProcess_CancelOrder`, `Task_RefundPayment`; `workers/PaymentWorker.java` |
 | BPMN error from a worker (`CamundaError.bpmnError`) | `workers/PaymentWorker.java` |
 | Retries with backoff, then incident (`autoComplete = false`) | `workers/ShippingWorker.java` |
@@ -403,6 +405,18 @@ A delivered (completed) order can be returned within the **return window** (14 d
 3. **Inspect returned item** (user task with the `inspect-return` form, in Tasklist or the dashboard): the warehouse picks the condition (as new, used, damaged), accepts or rejects, and can add a note.
 4. **Accepted:** the order amount is refunded. Items in sellable condition go back in stock; damaged items don't. **Rejected:** no refund, and the customer gets the note.
 
+### Photos
+
+The customer can attach up to **5 photos** (JPEG, PNG, GIF or WebP, 5 MB each) while the return is open: in the return dialog, under **Photos** in the return's detail, or with `POST /returns/{id}/photos` (multipart, field `file`).
+
+- The picture goes to **Camunda's document store** (`newCreateDocumentCommand`, linked to the return's process instance, kept 90 days). The app saves only the document reference (store, id, content hash) in its `return_photos` table.
+- The return instance gets the variable `damagePhotos`: the list of document references. The **Inspect returned item** form shows them with a `documentPreview` field (`"dataSource": "=damagePhotos"`), so the warehouse sees the photos in Tasklist next to the condition and decision.
+- The dashboard shows thumbnails that the app streams from the store (`newDocumentContentGetRequest`), so the browser never needs Camunda credentials.
+- Only real pictures are accepted: the app checks the first bytes, not the file name or the browser's content type, renames the file to match, and serves it with `X-Content-Type-Options: nosniff`.
+- Once the inspection decided (refunded, rejected or expired), the photos stay but can't be added or removed (409).
+
+Camunda 8 Run keeps documents **in memory**: after it restarts, older photos are listed but show "No longer in Camunda's document store" (410 from the API). A production cluster configures a persistent store (AWS S3, Google Cloud Storage, Azure Blob or a local folder).
+
 An order has at most one return (unless the earlier one expired). Refund and restock are idempotent: a retried job never refunds or restocks twice. Return statuses: Requested, Awaiting item, Inspecting, Refunded, Rejected, Expired.
 
 ## Support cases
@@ -515,6 +529,10 @@ The first order is placed right away. Requests are messages correlated by `subsc
 | `GET /returns/{id}` | The return record plus live process status | 200, 404 |
 | `POST /returns/{id}/item-received` | The parcel arrived: publishes `ReturnItemReceived` | 202, 404, 409 if not awaiting the item |
 | `POST /returns/{id}/inspection` | Body `{"accepted": true, "condition": "AS_NEW", "note": "..."}` (condition: `AS_NEW`, `USED`, `DAMAGED`): completes the inspection user task | 202, 400, 404, 409 if not waiting for inspection |
+| `GET /returns/{id}/photos` | The return's photos (also in `GET /returns/{id}` → `photos`): file name, type, size, Camunda document id and `url` | 200, 404 |
+| `POST /returns/{id}/photos` | Multipart, field `file`: a JPEG, PNG, GIF or WebP picture, stored in Camunda's document store and added to `damagePhotos` | 201 (Location header), 400 if not a picture, 404, 409 if the return is closed or has 5 photos, 413 over 5 MB |
+| `GET /returns/{id}/photos/{photoId}` | The picture | 200, 404, 410 if Camunda no longer has it |
+| `DELETE /returns/{id}/photos/{photoId}` | Removes the photo from the store and the return | 204, 404, 409 if the return is closed |
 | `POST /promotions/quote` | Body like an order (`amount`, `items`, `customerTier`, `promoCode`): price preview with the applied promotions and the code's status | 200, 400, 502 |
 | `GET /promo-codes` | All promo codes with uses and status (Active, Inactive, Expired, Used up) | 200 |
 | `GET /promo-codes/{code}` | One promo code | 200, 404 |

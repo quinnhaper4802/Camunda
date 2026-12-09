@@ -48,6 +48,7 @@ class ReturnApiTest {
   @MockitoBean private ReturnService returns;
   @MockitoBean private ReturnProcessService process;
   @MockitoBean private OrderService orders;
+  @MockitoBean private com.example.orders.returns.ReturnPhotoService photos;
 
   private static RequestPostProcessor auth() {
     return httpBasic("api", "api-secret");
@@ -162,5 +163,62 @@ class ReturnApiTest {
         .andExpect(jsonPath("$.errors.accepted").exists())
         .andExpect(jsonPath("$.errors.condition").exists());
     verify(process, never()).inspect(any(), anyBoolean(), any(), any());
+  }
+
+  // ---------- Photos (Camunda document store) ----------
+
+  private static final com.example.orders.returns.ReturnPhotoService.PhotoView PHOTO =
+      new com.example.orders.returns.ReturnPhotoService.PhotoView("PH-1", "dent.png", "image/png", 68, "doc-1",
+          "/returns/RET-5/photos/PH-1", java.time.Instant.parse("2026-12-09T10:00:00Z"));
+
+  @Test
+  void uploadingAPhotoReturns201WithItsUrl() throws Exception {
+    byte[] png = {(byte) 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+    when(photos.add(org.mockito.ArgumentMatchers.eq("RET-5"), org.mockito.ArgumentMatchers.eq("dent.png"),
+        any(byte[].class))).thenReturn(PHOTO);
+    mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart("/returns/RET-5/photos")
+            .file(new org.springframework.mock.web.MockMultipartFile("file", "dent.png", "image/png", png))
+            .with(auth()))
+        .andExpect(status().isCreated())
+        .andExpect(header().string("Location", "/returns/RET-5/photos/PH-1"))
+        .andExpect(jsonPath("$.documentId").value("doc-1"));
+  }
+
+  @Test
+  void aPhotoIsServedAsAnImageThatBrowsersMustNotSniff() throws Exception {
+    when(photos.content("RET-5", "PH-1")).thenReturn(
+        new com.example.orders.returns.ReturnPhotoService.Content("image/png", "dent.png", new byte[] {1, 2, 3}));
+    mvc.perform(get("/returns/RET-5/photos/PH-1").with(auth()))
+        .andExpect(status().isOk())
+        .andExpect(header().string("Content-Type", "image/png"))
+        .andExpect(header().string("X-Content-Type-Options", "nosniff"))
+        .andExpect(header().string("Content-Disposition", startsWith("inline")));
+  }
+
+  @Test
+  void photoProblemsKeepTheirStatus() throws Exception {
+    when(photos.add(anyString(), any(), any(byte[].class))).thenThrow(new com.example.orders.returns.PhotoProblemException(
+        org.springframework.http.HttpStatus.BAD_REQUEST, "Only JPEG, PNG, GIF and WebP pictures can be attached."));
+    mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart("/returns/RET-5/photos")
+            .file(new org.springframework.mock.web.MockMultipartFile("file", "x.txt", "text/plain", "hello".getBytes()))
+            .with(auth()))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.title").value("Photo not possible"));
+    when(photos.content("RET-5", "PH-9")).thenThrow(new com.example.orders.returns.PhotoProblemException(
+        org.springframework.http.HttpStatus.GONE, "gone"));
+    mvc.perform(get("/returns/RET-5/photos/PH-9").with(auth())).andExpect(status().isGone());
+  }
+
+  @Test
+  void removingAPhotoReturns204AndAClosedReturnRefuses() throws Exception {
+    mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete("/returns/RET-5/photos/PH-1")
+            .with(auth()))
+        .andExpect(status().isNoContent());
+    verify(photos).delete("RET-5", "PH-1");
+    org.mockito.Mockito.doThrow(new ReturnConflictException("Cannot remove photos from a return that is REFUNDED."))
+        .when(photos).delete("RET-6", "PH-2");
+    mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete("/returns/RET-6/photos/PH-2")
+            .with(auth()))
+        .andExpect(status().isConflict());
   }
 }

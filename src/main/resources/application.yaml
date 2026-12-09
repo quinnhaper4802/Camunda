@@ -15,6 +15,11 @@ spring:
     hibernate:
       ddl-auto: update
     open-in-view: false
+  # Photos on returns (POST /returns/{id}/photos): 5 MB each
+  servlet:
+    multipart:
+      max-file-size: 5MB
+      max-request-size: 6MB
 
 camunda:
   client:

@@ -387,3 +387,12 @@ svg.bpmn.fit { max-width: 100%; height: auto; }
 .decision-chain li { margin-bottom: 8px; }
 .decision-chain code { font-size: 12px; background: var(--neutral-bg); padding: 0 4px; border-radius: 4px; }
 
+/* Photos on returns (Camunda document store) */
+.photos { display: flex; flex-wrap: wrap; gap: 10px; margin: 6px 0 10px; }
+.photo { margin: 0; width: 140px; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--neutral-bg); }
+.photo img { display: block; width: 140px; height: 105px; object-fit: cover; }
+.photo.gone { padding: 10px; }
+.photo figcaption { padding: 4px 8px; font-size: 11px; display: flex; flex-direction: column; gap: 2px; word-break: break-all; }
+.photo-add { cursor: pointer; display: inline-block; margin-bottom: 12px; }
+.photo-add.busy { opacity: .5; pointer-events: none; }
+button.link.danger { color: var(--bad); align-self: flex-start; padding: 0; }

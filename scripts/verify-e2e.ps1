@@ -919,7 +919,59 @@ Check "an order that never shipped has nothing to explain" (-not (Get-ShipWhy $a
 Check "an order with a country that isn't two letters: 400" ((Get-StatusCode "POST" "$BaseUrl/orders" (@{ customerEmail = $email; amount = 40; items = $item; shippingCountry = "Austria" } | ConvertTo-Json -Depth 5)) -eq 400)
 Check "shipping decision of an unknown order: 404" ((Get-StatusCode "GET" "$BaseUrl/orders/ORD-NOPE/shipping-decision") -eq 404)
 
-Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc repairs=$rp1,$rp2,$rp3 heatmap=$hm1 shipping=$sc1"
+Write-Host "`n28. Photos on returns (Camunda document store, document preview in the inspection form)"
+Add-Type -AssemblyName System.Net.Http
+function Send-Photo($returnId, [byte[]]$bytes, $fileName, $contentType) {
+  $client = New-Object System.Net.Http.HttpClient
+  try {
+    $client.DefaultRequestHeaders.Authorization = New-Object System.Net.Http.Headers.AuthenticationHeaderValue("Basic", $token)
+    $form = New-Object System.Net.Http.MultipartFormDataContent
+    $file = New-Object System.Net.Http.ByteArrayContent(, $bytes)
+    $file.Headers.ContentType = [System.Net.Http.Headers.MediaTypeHeaderValue]::Parse($contentType)
+    $form.Add($file, "file", $fileName)
+    $res = $client.PostAsync("$BaseUrl/returns/$returnId/photos", $form).Result
+    $text = $res.Content.ReadAsStringAsync().Result
+    $body = $null; try { $body = $text | ConvertFrom-Json } catch { }
+    return @{ code = [int]$res.StatusCode; body = $body; location = "$($res.Headers.Location)" }
+  } finally { $client.Dispose() }
+}
+function Get-PhotoBytes($url) {
+  $client = New-Object System.Net.Http.HttpClient
+  try {
+    $client.DefaultRequestHeaders.Authorization = New-Object System.Net.Http.Headers.AuthenticationHeaderValue("Basic", $token)
+    $res = $client.GetAsync("$BaseUrl$url").Result
+    return @{ code = [int]$res.StatusCode; type = "$($res.Content.Headers.ContentType)"; nosniff = (@($res.Headers.GetValues("X-Content-Type-Options")) -contains "nosniff"); bytes = $res.Content.ReadAsByteArrayAsync().Result }
+  } finally { $client.Dispose() }
+}
+$png = [Convert]::FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEklEQVR4nGM4oaFxQkODAUIBACEuBGGeECA5AAAAAElFTkSuQmCC")
+
+$ph = New-Order @{ customerEmail = $email; amount = 40; items = $item }
+Wait-Order $ph { param($o) Has-Step $o "ReceiveTask_AwaitDelivery" } | Out-Null
+Post-Action $ph "delivery-confirmed"
+Wait-Order $ph { param($o) $o.order.status -eq "COMPLETED" } | Out-Null
+$phRet = Request-Return $ph "DAMAGED"
+$r = Wait-Return $phRet { param($r) $r.return.processInstanceKey }
+
+$up = Send-Photo $phRet $png "C:\fakepath\Dent on the box.PNG" "image/png"
+Check "a photo is stored (201), named safely, with its document id from Camunda" ($up.code -eq 201 -and $up.body.fileName -eq "Dent-on-the-box.png" -and $up.body.documentId -and $up.location -eq $up.body.url)
+$got = Get-PhotoBytes $up.body.url
+Check "the photo comes back byte for byte as image/png, with nosniff" ($got.code -eq 200 -and $got.type -eq "image/png" -and $got.nosniff -and [Convert]::ToBase64String($got.bytes) -eq [Convert]::ToBase64String($png))
+$svg = [Text.Encoding]::UTF8.GetBytes('<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>')
+Check "a file that isn't a picture is refused (400), whatever its name and type say" ((Send-Photo $phRet $svg "dent.png" "image/png").code -eq 400)
+$big = New-Object byte[] (5MB + 10); $big[0] = 0xFF; $big[1] = 0xD8; $big[2] = 0xFF
+Check "a photo over 5 MB is refused (413)" ((Send-Photo $phRet $big "huge.jpg" "image/jpeg").code -eq 413)
+$second = Send-Photo $phRet $png "second.png" "image/png"
+$r = Get-Return $phRet
+Check "the return lists its photos" ($second.code -eq 201 -and @($r.photos).Count -eq 2 -and $r.photos[0].photoId -eq $up.body.photoId)
+Check "removing a photo (204) deletes it" ((Get-StatusCode "DELETE" "$BaseUrl$($second.body.url)") -eq 204 -and @((Get-Return $phRet).photos).Count -eq 1 -and (Get-StatusCode "GET" "$BaseUrl$($second.body.url)") -eq 404)
+for ($i = 0; $i -lt 4; $i++) { Send-Photo $phRet $png "more-$i.png" "image/png" | Out-Null }
+Check "at most 5 photos per return (409 for the sixth)" ((Send-Photo $phRet $png "sixth.png" "image/png").code -eq 409 -and @((Get-Return $phRet).photos).Count -eq 5)
+Check "photos of an unknown return: 404" ((Send-Photo "RET-NOPE" $png "x.png" "image/png").code -eq 404 -and (Get-StatusCode "GET" "$BaseUrl/returns/RET-NOPE/photos") -eq 404)
+Receive-AndInspect $phRet $true "DAMAGED" "Photos confirm transport damage"
+$r = Wait-Return $phRet { param($r) $r.return.status -eq "REFUNDED" }
+Check "after the inspection the photos stay, but none can be added or removed (409)" ($r.return.status -eq "REFUNDED" -and @($r.photos).Count -eq 5 -and (Send-Photo $phRet $png "late.png" "image/png").code -eq 409 -and (Get-StatusCode "DELETE" "$BaseUrl$($up.body.url)") -eq 409 -and (Get-PhotoBytes $up.body.url).code -eq 200)
+
+Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc repairs=$rp1,$rp2,$rp3 heatmap=$hm1 shipping=$sc1 photos=$phRet"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."
 if ($script:failures -gt 0) { Write-Host "`n$($script:failures) check(s) FAILED" -ForegroundColor Red; exit 1 }
 Write-Host "`nAll checks passed" -ForegroundColor Green
