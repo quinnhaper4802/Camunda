@@ -41,6 +41,7 @@ class ReturnServiceTest {
   @Autowired private OrderService orders;
   @Autowired private InventoryService inventory;
   @Autowired private com.example.orders.giftcards.GiftCardService giftCards;
+  @Autowired private com.example.orders.support.SupportActionRepository supportSteps;
 
   @BeforeEach
   void deliveredOrder() {
@@ -83,7 +84,8 @@ class ReturnServiceTest {
 
   @Test
   void noReturnAfterTheWindowClosed() {
-    ReturnService closedWindow = new ReturnService(repository, orders, inventory, properties(Duration.ZERO), giftCards);
+    ReturnService closedWindow = new ReturnService(repository, orders, inventory, properties(Duration.ZERO), giftCards,
+        supportSteps);
     assertThatThrownBy(() -> closedWindow.open("ORD-1", "CHANGED_MIND", null))
         .isInstanceOf(ReturnConflictException.class)
         .hasMessageContaining("return window");

@@ -146,6 +146,16 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
     return problem(HttpStatus.CONFLICT, "Return not possible", e.getMessage());
   }
 
+  @ExceptionHandler(com.example.orders.support.SupportCaseNotFoundException.class)
+  ProblemDetail supportCaseNotFound(com.example.orders.support.SupportCaseNotFoundException e) {
+    return problem(HttpStatus.NOT_FOUND, "Support case not found", e.getMessage());
+  }
+
+  @ExceptionHandler(com.example.orders.support.SupportConflictException.class)
+  ProblemDetail supportConflict(com.example.orders.support.SupportConflictException e) {
+    return problem(HttpStatus.CONFLICT, "Support step not possible", e.getMessage());
+  }
+
   @ExceptionHandler(ConstraintViolationException.class)
   ProblemDetail invalidParameter(ConstraintViolationException e) {
     return problem(HttpStatus.BAD_REQUEST, "Invalid request", e.getMessage());

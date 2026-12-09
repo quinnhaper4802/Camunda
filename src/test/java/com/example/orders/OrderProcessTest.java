@@ -43,7 +43,7 @@ import org.testcontainers.DockerClientFactory;
 
 /**
  * End-to-end tests of order-process (with its shipping-process child), restock-process,
- * return-process, recall-process and subscription-process against a real Camunda
+ * return-process, recall-process, subscription-process, stock-report and support-case against a real Camunda
  * engine that Camunda Process Test starts in Docker (Testcontainers).
  *
  * <p>Skipped automatically when Docker isn't running. The app's own @JobWorker beans do the
@@ -78,6 +78,8 @@ class OrderProcessTest {
   @Autowired private SubscriptionService subscriptions;
   @Autowired private SubscriptionProcessService subscriptionProcess;
   @Autowired private com.example.orders.giftcards.GiftCardService giftCards;
+  @Autowired private com.example.orders.support.SupportCaseService support;
+  @Autowired private com.example.orders.process.SupportProcessService supportProcess;
   @Autowired private com.example.orders.suppliers.QuoteService quotes;
   @Autowired private com.example.orders.suppliers.SupplierPortal supplierPortal;
   @Autowired private com.example.orders.suppliers.SupplierSimulator supplierSimulator;
@@ -245,6 +247,76 @@ class OrderProcessTest {
 
     org.awaitility.Awaitility.await().untilAsserted(() -> Assertions.assertThat(stockReports.latest())
         .anySatisfy(r -> Assertions.assertThat(r.trigger()).isEqualTo("schedule")));
+  }
+
+  // ---------- Support case (ad-hoc sub-process) ----------
+
+  @Test
+  void supportStepsRunWhenPickedAndClosingCancelsWhatIsLeft() {
+    startOrder("ORD-SC1", 50.0, "STANDARD", "VISA", "SKU-1");
+    org.awaitility.Awaitility.await().untilAsserted(() ->
+        Assertions.assertThat(orders.get("ORD-SC1").getTransactionId()).isNotNull()); // paid
+    long caseInstance = openCase("ORD-SC1", "LATE_DELIVERY");
+    // activeElementsCollection: a late delivery starts with a call back, nothing else
+    assertThat(ProcessInstanceSelectors.byKey(caseInstance))
+        .hasActiveElements("AdHoc_HandleCase", "Task_CallCustomer")
+        .hasNotActivatedElements("Task_Refund", "Task_CloseCase");
+
+    String caseId = support.latest(1).get(0).getCaseId();
+    String refund = startStep(caseId, com.example.orders.support.SupportCaseService.REFUND, new java.math.BigDecimal("10"), null);
+    org.awaitility.Awaitility.await().untilAsserted(() -> Assertions.assertThat(support.actions(caseId))
+        .filteredOn(a -> a.getActionId().equals(refund)).singleElement()
+        .satisfies(a -> Assertions.assertThat(a.getStatus()).isEqualTo("DONE")));
+    assertThat(ProcessInstanceSelectors.byKey(caseInstance))
+        .hasCompletedElements("Task_Refund")
+        .hasActiveElements("AdHoc_HandleCase", "Task_CallCustomer"); // the case stays open
+
+    startStep(caseId, com.example.orders.support.SupportCaseService.CLOSE, null, "Refunded the shipping");
+    assertThat(ProcessInstanceSelectors.byKey(caseInstance))
+        .isCompleted()
+        .hasCompletedElements("Task_CloseCase", "AdHoc_HandleCase", "Task_NotifyClosed", "End_CaseClosed")
+        .hasTerminatedElements("Task_CallCustomer"); // cancelRemainingInstances
+    Assertions.assertThat(support.get(caseId).getStatus()).isEqualTo("CLOSED");
+    Assertions.assertThat(support.get(caseId).getLastNotification()).isEqualTo("CASE_CLOSED");
+  }
+
+  @Test
+  void theCallCompletesTheUserTaskAndTheCaseStaysOpen() {
+    startOrder("ORD-SC2", 50.0, "STANDARD", "VISA", "SKU-1");
+    long caseInstance = openCase("ORD-SC2", "LATE_DELIVERY");
+    assertThat(ProcessInstanceSelectors.byKey(caseInstance)).hasActiveElements("Task_CallCustomer");
+
+    String caseId = support.latest(1).get(0).getCaseId();
+    var call = support.requireOpenCall(caseId);
+    org.awaitility.Awaitility.await().ignoreExceptions().untilAsserted(() ->
+        supportProcess.completeCall(caseInstance, "Parcel is with the neighbour"));
+    support.recordCall(call.getActionId(), "Parcel is with the neighbour");
+
+    assertThat(ProcessInstanceSelectors.byKey(caseInstance))
+        .hasCompletedElements("Task_CallCustomer")
+        .hasActiveElements("AdHoc_HandleCase") // empty, but waiting for the agent's next step
+        .isActive();
+  }
+
+  /** Like POST /orders/{id}/support-cases. */
+  private long openCase(String orderId, String topic) {
+    var c = support.open(orderId, topic, "Test complaint");
+    long key = supportProcess.start(c, com.example.orders.support.SupportCaseService.initialSteps(topic));
+    support.attachProcess(c.getCaseId(), key);
+    return key;
+  }
+
+  /** Like POST /support-cases/{id}/steps (retried: Camunda's search data may lag). */
+  private String startStep(String caseId, String kind, java.math.BigDecimal amount, String note) {
+    var action = support.request(caseId, kind, amount, note);
+    Map<String, Object> variables = new java.util.HashMap<>();
+    variables.put("actionId", action.getActionId());
+    if (action.getAmount() != null) {
+      variables.put("amount", action.getAmount());
+    }
+    org.awaitility.Awaitility.await().ignoreExceptions().untilAsserted(() ->
+        supportProcess.activate(support.get(caseId).getProcessInstanceKey(), kind, variables));
+    return action.getActionId();
   }
 
   // ---------- Four-eyes approval (sequential multi-instance, task listener) ----------

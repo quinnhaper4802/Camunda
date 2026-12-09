@@ -35,7 +35,9 @@ public class OrderProcessService {
   private static final Set<ElementInstanceType> NOT_A_STEP = Set.of(
       ElementInstanceType.PROCESS,
       ElementInstanceType.MULTI_INSTANCE_BODY,
-      ElementInstanceType.EVENT_SUB_PROCESS);
+      ElementInstanceType.EVENT_SUB_PROCESS,
+      // The wrapper Camunda puts around each activity an ad-hoc sub-process runs
+      ElementInstanceType.AD_HOC_SUB_PROCESS_INNER_INSTANCE);
 
   private final CamundaClient camunda;
   private final AppProperties properties;

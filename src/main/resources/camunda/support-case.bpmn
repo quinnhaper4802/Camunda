@@ -1,0 +1,157 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+                  xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+                  xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
+                  xmlns:zeebe="http://camunda.org/schema/zeebe/1.0"
+                  xmlns:modeler="http://camunda.org/schema/modeler/1.0"
+                  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                  id="Definitions_SupportCase"
+                  targetNamespace="http://example.com/orders"
+                  exporter="Camunda Modeler" exporterVersion="5.40.0"
+                  modeler:executionPlatform="Camunda Cloud" modeler:executionPlatformVersion="8.8.0">
+
+  <!--
+    A customer's complaint about an order. Started by the app (POST /orders/{id}/support-cases).
+
+    Pattern shown: an ad-hoc sub-process. Its activities have no sequence flows: a support agent
+    picks which ones run, in any order, as often as needed (the app activates them through the
+    API: POST /support-cases/{id}/steps). The case can start with some steps already running
+    (activeElementsCollection = initialSteps: a late delivery always gets a call back).
+
+    "Close case" sets caseClosed = true, which fulfils the completion condition. Because
+    cancelRemainingInstances is true, Camunda then cancels whatever is still running, such as a
+    call back nobody made, and the process carries on after the sub-process.
+  -->
+  <bpmn:process id="support-case" name="Support case" isExecutable="true">
+
+    <bpmn:startEvent id="StartEvent_CaseOpened" name="Customer complained">
+      <bpmn:outgoing>Flow_Start_Notify</bpmn:outgoing>
+    </bpmn:startEvent>
+
+    <bpmn:serviceTask id="Task_NotifyOpened" name="Tell customer: we're on it">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="support-notify" retries="3" />
+        <zeebe:taskHeaders>
+          <zeebe:header key="template" value="CASE_OPENED" />
+        </zeebe:taskHeaders>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_Start_Notify</bpmn:incoming>
+      <bpmn:outgoing>Flow_Notify_Handle</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:adHocSubProcess id="AdHoc_HandleCase" name="Handle the case" cancelRemainingInstances="true">
+      <bpmn:extensionElements>
+        <zeebe:adHoc activeElementsCollection="=initialSteps" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_Notify_Handle</bpmn:incoming>
+      <bpmn:outgoing>Flow_Handle_NotifyClosed</bpmn:outgoing>
+
+      <bpmn:serviceTask id="Task_Refund" name="Refund customer">
+        <bpmn:extensionElements>
+          <zeebe:taskDefinition type="support-refund" retries="3" />
+        </bpmn:extensionElements>
+      </bpmn:serviceTask>
+
+      <bpmn:serviceTask id="Task_SendReplacement" name="Send replacement">
+        <bpmn:extensionElements>
+          <zeebe:taskDefinition type="support-replacement" retries="3" />
+        </bpmn:extensionElements>
+      </bpmn:serviceTask>
+
+      <bpmn:serviceTask id="Task_GiftCard" name="Send goodwill gift card">
+        <bpmn:extensionElements>
+          <zeebe:taskDefinition type="support-gift-card" retries="3" />
+        </bpmn:extensionElements>
+      </bpmn:serviceTask>
+
+      <bpmn:userTask id="Task_CallCustomer" name="Call the customer">
+        <bpmn:extensionElements>
+          <zeebe:userTask />
+          <zeebe:assignmentDefinition candidateGroups="support" />
+        </bpmn:extensionElements>
+      </bpmn:userTask>
+
+      <bpmn:serviceTask id="Task_CloseCase" name="Close case">
+        <bpmn:extensionElements>
+          <zeebe:taskDefinition type="support-close" retries="3" />
+        </bpmn:extensionElements>
+      </bpmn:serviceTask>
+
+      <bpmn:completionCondition xsi:type="bpmn:tFormalExpression">=caseClosed = true</bpmn:completionCondition>
+    </bpmn:adHocSubProcess>
+
+    <bpmn:serviceTask id="Task_NotifyClosed" name="Tell customer: resolved">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="support-notify" retries="3" />
+        <zeebe:taskHeaders>
+          <zeebe:header key="template" value="CASE_CLOSED" />
+        </zeebe:taskHeaders>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_Handle_NotifyClosed</bpmn:incoming>
+      <bpmn:outgoing>Flow_NotifyClosed_End</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:endEvent id="End_CaseClosed" name="Case closed">
+      <bpmn:incoming>Flow_NotifyClosed_End</bpmn:incoming>
+    </bpmn:endEvent>
+
+    <bpmn:sequenceFlow id="Flow_Start_Notify" sourceRef="StartEvent_CaseOpened" targetRef="Task_NotifyOpened" />
+    <bpmn:sequenceFlow id="Flow_Notify_Handle" sourceRef="Task_NotifyOpened" targetRef="AdHoc_HandleCase" />
+    <bpmn:sequenceFlow id="Flow_Handle_NotifyClosed" sourceRef="AdHoc_HandleCase" targetRef="Task_NotifyClosed" />
+    <bpmn:sequenceFlow id="Flow_NotifyClosed_End" sourceRef="Task_NotifyClosed" targetRef="End_CaseClosed" />
+  </bpmn:process>
+
+  <bpmndi:BPMNDiagram id="Diagram_SupportCase">
+    <bpmndi:BPMNPlane id="Plane_SupportCase" bpmnElement="support-case">
+      <bpmndi:BPMNShape id="Shape_StartEvent_CaseOpened" bpmnElement="StartEvent_CaseOpened">
+        <dc:Bounds x="152" y="222" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="133" y="265" width="75" height="27" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Task_NotifyOpened" bpmnElement="Task_NotifyOpened">
+        <dc:Bounds x="240" y="200" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_AdHoc_HandleCase" bpmnElement="AdHoc_HandleCase" isExpanded="true">
+        <dc:Bounds x="400" y="80" width="580" height="320" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Task_Refund" bpmnElement="Task_Refund">
+        <dc:Bounds x="440" y="130" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Task_SendReplacement" bpmnElement="Task_SendReplacement">
+        <dc:Bounds x="570" y="130" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Task_GiftCard" bpmnElement="Task_GiftCard">
+        <dc:Bounds x="700" y="130" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Task_CallCustomer" bpmnElement="Task_CallCustomer">
+        <dc:Bounds x="830" y="130" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Task_CloseCase" bpmnElement="Task_CloseCase">
+        <dc:Bounds x="640" y="270" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Task_NotifyClosed" bpmnElement="Task_NotifyClosed">
+        <dc:Bounds x="1040" y="200" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_End_CaseClosed" bpmnElement="End_CaseClosed">
+        <dc:Bounds x="1202" y="222" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="1191" y="265" width="58" height="14" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Edge_Flow_Start_Notify" bpmnElement="Flow_Start_Notify">
+        <di:waypoint x="188" y="240" />
+        <di:waypoint x="240" y="240" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_Flow_Notify_Handle" bpmnElement="Flow_Notify_Handle">
+        <di:waypoint x="340" y="240" />
+        <di:waypoint x="400" y="240" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_Flow_Handle_NotifyClosed" bpmnElement="Flow_Handle_NotifyClosed">
+        <di:waypoint x="980" y="240" />
+        <di:waypoint x="1040" y="240" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_Flow_NotifyClosed_End" bpmnElement="Flow_NotifyClosed_End">
+        <di:waypoint x="1140" y="240" />
+        <di:waypoint x="1202" y="240" />
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

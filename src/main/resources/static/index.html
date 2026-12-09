@@ -23,6 +23,7 @@
       <button type="button" class="view-tab" data-view="returns" role="tab" aria-selected="false">Returns</button>
       <button type="button" class="view-tab" data-view="promotions" role="tab" aria-selected="false">Promotions &amp; gift cards</button>
       <button type="button" class="view-tab" data-view="subscriptions" role="tab" aria-selected="false">Subscriptions</button>
+      <button type="button" class="view-tab" data-view="support" role="tab" aria-selected="false">Support</button>
     </div>
     <nav class="toplinks">
       <span class="live" id="live" title="Refreshes every 3 seconds"><span class="dot"></span><span id="liveText">Connecting…</span></span>
@@ -143,6 +144,7 @@
             <button type="button" id="btnDeliver">Confirm delivery</button>
             <button class="danger-outline" type="button" id="btnCancel">Cancel order</button>
             <button type="button" id="btnRequestReturn" hidden>Request return</button>
+            <button type="button" id="btnSupportCase" hidden>Open support case</button>
             <a class="button-link" id="dOperate" href="#" target="_blank" rel="noopener">Open in Operate ↗</a>
           </div>
         </div>
@@ -274,6 +276,101 @@
           <div class="actions">
             <button type="button" id="btnOpenOrder">Open order</button>
             <a class="button-link" id="rOperate" href="#" target="_blank" rel="noopener">Open in Operate ↗</a>
+          </div>
+        </div>
+      </aside>
+    </div>
+
+    <div class="layout" id="viewSupport" hidden>
+      <section class="panel support" aria-label="Support cases">
+        <div class="panel-head">
+          <div>
+            <h2 class="panel-title">Support cases</h2>
+            <p class="muted small">Each case runs an ad-hoc sub-process: there's no fixed order. The agent picks the steps (refund, replacement, goodwill gift card, call back) as often as needed, and closing the case cancels whatever is still waiting.</p>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Case</th><th>Order</th><th>Topic</th><th>Status</th><th>Opened</th></tr>
+            </thead>
+            <tbody id="caseRows"></tbody>
+          </table>
+          <div class="empty" id="casesEmpty" hidden>
+            <p>No support cases yet. Open an order and choose “Open support case”.</p>
+          </div>
+        </div>
+      </section>
+
+      <aside class="panel detail" id="caseDetail" aria-label="Support case details">
+        <div class="placeholder" id="cPlaceholder">
+          <p>Select a case to pick the next step.</p>
+        </div>
+        <div id="cBody" hidden>
+          <div class="detail-head">
+            <div>
+              <h2 id="cCaseId"></h2>
+              <p class="muted" id="cMeta"></p>
+            </div>
+            <span class="badge" id="cStatus"></span>
+          </div>
+          <p class="case-text" id="cDescription"></p>
+
+          <div class="callout warn" id="cCall" hidden>
+            <h3>Call the customer</h3>
+            <p class="small">A user task in Camunda (group “support”); logging the call here completes it.</p>
+            <label for="cCallNote">What was agreed</label>
+            <textarea id="cCallNote" rows="2" maxlength="500" placeholder="e.g. Parcel is with the neighbour"></textarea>
+            <div class="actions">
+              <button class="primary" type="button" id="btnLogCall">Log call</button>
+            </div>
+          </div>
+
+          <div class="callout info" id="cPick" hidden>
+            <h3>Pick the next step</h3>
+            <div class="step-picker">
+              <label for="cRefund">Refund (EUR)</label>
+              <div class="step-row">
+                <input id="cRefund" type="number" min="0.01" step="0.01" placeholder="Amount">
+                <button type="button" data-step="REFUND" id="btnStepRefund">Refund</button>
+              </div>
+              <p class="note" id="cRefundNote"></p>
+              <label for="cGiftCard">Goodwill gift card (EUR)</label>
+              <div class="step-row">
+                <input id="cGiftCard" type="number" min="0.01" step="0.01" placeholder="Amount">
+                <button type="button" data-step="GIFT_CARD" id="btnStepGiftCard">Send gift card</button>
+              </div>
+              <p class="note" id="cGiftCardNote"></p>
+              <label for="cReplacementNote">Replacement (note for the warehouse, optional)</label>
+              <div class="step-row">
+                <input id="cReplacementNote" maxlength="500" placeholder="e.g. Same item, new box">
+                <button type="button" data-step="REPLACEMENT" id="btnStepReplacement">Send replacement</button>
+              </div>
+              <div class="actions">
+                <button type="button" data-step="CALLBACK" id="btnStepCallback">Schedule call back</button>
+              </div>
+              <label for="cResolution">Resolution (needed to close)</label>
+              <textarea id="cResolution" rows="2" maxlength="500" placeholder="How the case was resolved: the customer reads this"></textarea>
+              <div class="actions">
+                <button class="ok-btn" type="button" data-step="CLOSE" id="btnStepClose">Close case</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="callout bad" id="cIncidents" hidden></div>
+
+          <h3>Running in Camunda</h3>
+          <ul class="steps" id="cSteps"></ul>
+
+          <h3>Steps taken</h3>
+          <ul class="stock-lines" id="cActions"></ul>
+
+          <h3>Details</h3>
+          <dl class="facts" id="cFacts"></dl>
+
+          <div class="actions">
+            <button type="button" id="btnCaseOrder">Open order</button>
+            <a class="button-link" id="cOperate" href="#" target="_blank" rel="noopener">Open in Operate ↗</a>
           </div>
         </div>
       </aside>
@@ -470,6 +567,36 @@
       <div class="dialog-actions">
         <button type="button" id="cancelRecall">Cancel</button>
         <button type="submit" class="danger" id="submitRecall">Recall product</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="caseDialog" aria-labelledby="caseDialogTitle">
+    <form id="caseForm" novalidate>
+      <div class="dialog-head">
+        <h2 id="caseDialogTitle">Open support case</h2>
+        <button type="button" class="icon" id="closeCase" aria-label="Close">×</button>
+      </div>
+      <p class="muted" id="caseDialogInfo"></p>
+      <div class="grid one">
+        <label>Topic
+          <select name="topic" required>
+            <option value="DAMAGED_ITEM">Item arrived damaged</option>
+            <option value="LATE_DELIVERY">Late delivery (starts with a call back)</option>
+            <option value="WRONG_ITEM">Wrong item</option>
+            <option value="BILLING">Billing question</option>
+            <option value="OTHER">Other</option>
+          </select>
+        </label>
+        <label>What the customer said
+          <textarea name="description" rows="3" maxlength="500" required placeholder="e.g. The screen has a crack"></textarea>
+        </label>
+      </div>
+      <p class="note">Starts the support-case process. A late delivery starts with a call back by itself (the ad-hoc sub-process's activeElementsCollection); every other step is picked by the agent.</p>
+      <ul class="form-errors" id="caseErrors" hidden></ul>
+      <div class="dialog-actions">
+        <button type="button" id="cancelCase">Cancel</button>
+        <button type="submit" class="primary" id="submitCase">Open case</button>
       </div>
     </form>
   </dialog>

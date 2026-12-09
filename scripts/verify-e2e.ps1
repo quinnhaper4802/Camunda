@@ -717,7 +717,79 @@ $r = Post-Address $ad "Too Late 1, Cologne"
 Check "change after the hand-over: 409" ($r.code -eq 409 -and $r.detail -like "*already with the carrier*")
 Check "unknown order: 404" ((Post-Address "ORD-NOPE-$(Get-Random)" "Somewhere 1").code -eq 404)
 
-Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad"
+Write-Host "`n24. Support case (ad-hoc sub-process: the agent picks the steps; closing cancels what is still waiting)"
+function Post-Support($path, $body) {
+  try {
+    $res = Invoke-RestMethod -Method Post -Uri "$BaseUrl$path" -Headers $auth -ContentType "application/json" `
+      -Body ($body | ConvertTo-Json)
+    return @{ code = 200; detail = ""; body = $res }
+  } catch {
+    $text = "$($_.ErrorDetails.Message)"
+    if (-not $text) { try { $text = (New-Object IO.StreamReader($_.Exception.Response.GetResponseStream())).ReadToEnd() } catch { } }
+    $detail = ""; try { $detail = ($text | ConvertFrom-Json).detail } catch { }
+    return @{ code = [int]$_.Exception.Response.StatusCode; detail = "$detail"; body = $null }
+  }
+}
+function Get-Case($caseId) { Invoke-RestMethod -Uri "$BaseUrl/support-cases/$caseId" -Headers $auth }
+function Wait-Case($caseId, [scriptblock]$condition) {
+  $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+  do {
+    $c = Get-Case $caseId
+    if (& $condition $c) { return $c }
+    Start-Sleep -Milliseconds 700
+  } while ((Get-Date) -lt $deadline)
+  return $c
+}
+function Case-Step($c, $actionId) { $c.steps | Where-Object { $_.actionId -eq $actionId } | Select-Object -First 1 }
+function Running($c, $elementId) { @($c.process.activeSteps | Where-Object { $_.elementId -eq $elementId }).Count -gt 0 }
+
+$sc = New-Order @{ customerEmail = "support-$(Get-Random -Maximum 99999999)@example.com"; amount = 40; items = $item }
+$o = Wait-Order $sc { param($o) $o.order.trackingNumber }
+$r = Post-Support "/orders/$sc/support-cases" @{ topic = "LATE_DELIVERY"; description = "A week late and the box is dented" }
+$case = $r.body.caseId
+Check "case opened for a shipped order" ($r.code -eq 200 -and $case -like "CASE-*") "got $($r.code): $($r.detail)"
+$c = Wait-Case $case { param($c) (Running $c "Task_CallCustomer") -and $c.case.lastNotification -eq "CASE_OPENED" }
+Check "late delivery starts with a call back by itself (activeElementsCollection)" ((Running $c "AdHoc_HandleCase") -and (Running $c "Task_CallCustomer") -and $c.limits.callOpen)
+Check "a second open case for the same order: 409" ((Post-Support "/orders/$sc/support-cases" @{ topic = "OTHER"; description = "Again" }).code -eq 409)
+
+$r = Post-Support "/support-cases/$case/steps" @{ kind = "REFUND"; amount = 15 }
+$refund = $r.body.actionId
+$c = Wait-Case $case { param($c) (Case-Step $c $refund).status -eq "DONE" }
+Check "refund of 15 EUR: the activity runs and books a refund" ($r.code -eq 200 -and (Case-Step $c $refund).result -like "RF-*" -and [double]$c.limits.refundable -eq 25)
+$r = Post-Support "/support-cases/$case/steps" @{ kind = "REFUND"; amount = 30 }
+Check "refund above what is left: 409" ($r.code -eq 409 -and $r.detail -like "*At most 25.00 EUR*") "got $($r.code): $($r.detail)"
+Check "goodwill above 50 EUR per case: 409" ((Post-Support "/support-cases/$case/steps" @{ kind = "GIFT_CARD"; amount = 60 }).code -eq 409)
+$r1 = Post-Support "/support-cases/$case/steps" @{ kind = "GIFT_CARD"; amount = 20 }
+$r2 = Post-Support "/support-cases/$case/steps" @{ kind = "REPLACEMENT"; note = "Same item, new box" }
+$c = Wait-Case $case { param($c) (Case-Step $c $r1.body.actionId).status -eq "DONE" -and (Case-Step $c $r2.body.actionId).status -eq "DONE" }
+$card = (Case-Step $c $r1.body.actionId).result
+Check "gift card and replacement run side by side" ($card -like "GC-*" -and (Case-Step $c $r2.body.actionId).result -like "RS-*")
+Check "the goodwill gift card holds 20 EUR for the customer" ([double](Get-Card $card).balance -eq 20)
+Check "a second call back while one waits: 409" ((Post-Support "/support-cases/$case/steps" @{ kind = "CALLBACK" }).code -eq 409)
+
+$r = Post-Support "/support-cases/$case/call" @{ note = "Apologised; parcel was with a neighbour" }
+$c = Wait-Case $case { param($c) -not (Running $c "Task_CallCustomer") -and -not $c.limits.callOpen }
+Check "logging the call completes the user task; the case stays open" ($r.code -eq 200 -and (Running $c "AdHoc_HandleCase") -and $c.case.status -eq "OPEN")
+Check "logging a call when none waits: 409" ((Post-Support "/support-cases/$case/call" @{ note = "x" }).code -eq 409)
+
+$r = Post-Support "/support-cases/$case/steps" @{ kind = "CALLBACK" }
+$call2 = $r.body.actionId
+$c = Wait-Case $case { param($c) Running $c "Task_CallCustomer" }
+Check "the same activity can run again: a new call back" ($r.code -eq 200 -and (Running $c "Task_CallCustomer"))
+Check "closing without a resolution: 409" ((Post-Support "/support-cases/$case/steps" @{ kind = "CLOSE" }).code -eq 409)
+$r = Post-Support "/support-cases/$case/steps" @{ kind = "CLOSE"; note = "Refunded 15 EUR, gift card and replacement sent" }
+$c = Wait-Case $case { param($c) $c.case.status -eq "CLOSED" -and $c.process.state -eq "COMPLETED" -and $c.case.lastNotification -eq "CASE_CLOSED" }
+Check "closing completes the sub-process and the case (completion condition)" ($c.case.status -eq "CLOSED" -and $c.process.state -eq "COMPLETED" -and $c.case.resolution -like "Refunded 15 EUR*")
+Check "the call back still waiting was cancelled (cancelRemainingInstances)" ((Case-Step $c $call2).status -eq "CANCELLED")
+Check "no steps after closing: 409" ((Post-Support "/support-cases/$case/steps" @{ kind = "GIFT_CARD"; amount = 1 }).code -eq 409)
+Check "unknown step kind: 400" ((Post-Support "/support-cases/$case/steps" @{ kind = "SHOUT" }).code -eq 400)
+Check "unknown case: 404" ((Get-StatusCode "GET" "$BaseUrl/support-cases/CASE-NOPE") -eq 404)
+$r = Post-Support "/orders/$sc/support-cases" @{ topic = "BILLING"; description = "Invoice question" }
+$c = Wait-Case $r.body.caseId { param($c) Running $c "AdHoc_HandleCase" }
+Check "after closing, a new case can be opened; it starts with no steps" ($r.code -eq 200 -and -not (Running $c "Task_CallCustomer") -and [double]$c.limits.refundable -eq 25)
+Post-Support "/support-cases/$($r.body.caseId)/steps" @{ kind = "CLOSE"; note = "Answered by e-mail" } | Out-Null
+
+Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."
 if ($script:failures -gt 0) { Write-Host "`n$($script:failures) check(s) FAILED" -ForegroundColor Red; exit 1 }
 Write-Host "`nAll checks passed" -ForegroundColor Green

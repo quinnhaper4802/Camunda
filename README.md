@@ -1,6 +1,6 @@
 # Camunda 8 order demo (Spring Boot)
 
-A complete, runnable Camunda 8.8 sample: an order fulfillment process with job workers, DMN, a user task with a form, connectors (REST, inbound webhook, AI agent), multi-instance, a call activity, an event subprocess, compensation, escalation, an order database, real inventory with automatic restocking, supplier quotes collected in parallel (a multi-instance subprocess that stops at enough answers or a deadline), back-orders that wait for the restock (process-to-process messages, a deadline), customer returns with a warehouse inspection, promotions and promo codes, gift cards that pay part of an order (a saga with compensation), product recalls with a signal broadcast, subscriptions that place an order every N days (a long-running timer loop), a stock report that starts by itself every 5 minutes (a timer start event), a secured REST API, a web dashboard, Docker Compose and automated tests.
+A complete, runnable Camunda 8.8 sample: an order fulfillment process with job workers, DMN, a user task with a form, connectors (REST, inbound webhook, AI agent), multi-instance, a call activity, an event subprocess, compensation, escalation, an order database, real inventory with automatic restocking, supplier quotes collected in parallel (a multi-instance subprocess that stops at enough answers or a deadline), back-orders that wait for the restock (process-to-process messages, a deadline), customer returns with a warehouse inspection, promotions and promo codes, gift cards that pay part of an order (a saga with compensation), product recalls with a signal broadcast, subscriptions that place an order every N days (a long-running timer loop), a stock report that starts by itself every 5 minutes (a timer start event), support cases where an agent picks the steps (an ad-hoc sub-process), a secured REST API, a web dashboard, Docker Compose and automated tests.
 
 ```
 (Order received: API or webhook) → [Register order] → [Find automatic promotions] (DMN, COLLECT)
@@ -89,6 +89,12 @@ subscription-process (one long-running instance per subscription, a loop):
                                       │       ├─(message SubscriptionResume)→ [Resume] → back to waiting
                                       │       └─(message SubscriptionCancel)→ [Notify: cancelled] → (Cancelled)
                                       └─(message SubscriptionCancel)→ [Notify: cancelled] → (Cancelled)
+
+support-case:     (customer complained) → [Tell customer: we're on it]
+                     → [Handle the case] (ad-hoc sub-process: no flows inside, the agent activates steps through the API)
+                     │    [Refund customer]  [Send replacement]  [Send goodwill gift card]  [Call the customer] (user task)
+                     │    [Close case] → caseClosed = true: completion condition met, what still runs is cancelled
+                     → [Tell customer: resolved] → (Case closed)
 ```
 
 ## What each feature looks like in code
@@ -129,6 +135,7 @@ subscription-process (one long-running instance per subscription, a loop):
 | REST connector calling a public API (frankfurter.dev) | `Task_GetUsdAmount` in the BPMN |
 | AI agent connector (Anthropic Claude) | `Task_AiRiskReview` in the BPMN |
 | Change the delivery address: a non-interrupting message event subprocess that can run many times, a job in it updating the order's root variable, a row lock that orders it against "Ship order" | `EventSubProcess_ChangeAddress` in `order-process.bpmn`; `workers/AddressWorker.java`, `OrderService.changeAddress` |
+| Support case: an ad-hoc sub-process whose activities an agent picks through the API (`newActivateAdHocSubProcessActivitiesCommand`), each activation with its own local variables, `activeElementsCollection` for the steps a case starts with, a completion condition with `cancelRemainingInstances` | `AdHoc_HandleCase` in `support-case.bpmn`; `process/SupportProcessService.java`, `workers/SupportWorker.java`, `support/SupportCaseService.java` |
 | Event subprocess + compensation (refund) | `EventSubProcess_CancelOrder`, `Task_RefundPayment`; `workers/PaymentWorker.java` |
 | BPMN error from a worker (`CamundaError.bpmnError`) | `workers/PaymentWorker.java` |
 | Retries with backoff, then incident (`autoComplete = false`) | `workers/ShippingWorker.java` |
@@ -199,6 +206,7 @@ Open **http://localhost:8081/** and log in when the browser asks (`api` / `api-s
 - **issue gift cards** in the same tab, pay with one in the order form (the price preview shows what the gift card and the card pay), and see which orders used each card
 - **request a return** for a delivered order, then follow it in the **Returns** tab: record that the parcel arrived, and inspect it (condition, accept and refund, or reject)
 - **recall a product** from the **Inventory** tab and watch the recall: which running orders it stopped and which delivered customers got a free return
+- **open a support case** for an order and handle it in the **Support** tab: refund part of the order, send a goodwill gift card or a replacement, schedule and log a call back, and close the case with a resolution
 - start a **subscription** in the **Subscriptions** tab (with a 2-minute demo interval), see its next order date and the orders it placed, and skip, pause, resume or cancel it
 
 The dashboard uses the same REST API as everyone else. Because the browser remembers your login, the app rejects requests that change data when they come from another website (CSRF protection); scripts and API clients aren't affected. To log out, close the browser.
@@ -392,6 +400,28 @@ A delivered (completed) order can be returned within the **return window** (14 d
 
 An order has at most one return (unless the earlier one expired). Refund and restock are idempotent: a retried job never refunds or restocks twice. Return statuses: Requested, Awaiting item, Inspecting, Refunded, Rejected, Expired.
 
+## Support cases
+
+When a customer complains about an order, an agent opens a **support case** (from the order in the dashboard, or `POST /orders/{id}/support-cases`). That starts **support-case**, whose middle is an **ad-hoc sub-process**: its activities have no sequence flows, so nothing runs in a fixed order. The agent picks the steps, in any order, as often as needed:
+
+| Step | Activity | Rule |
+|---|---|---|
+| Refund | **Refund customer** (service task) | Only a paid order, and all refunds of the order (a return's refund, earlier support refunds) add up to at most what was paid |
+| Goodwill gift card | **Send goodwill gift card** (service task) | Issues a gift card to the customer; at most 50 EUR per case |
+| Replacement | **Send replacement** (service task) | Only once the order shipped |
+| Call back | **Call the customer** (user task for group `support`, in Tasklist or the dashboard) | One call back waiting at a time |
+| Close | **Close case** (service task) | Needs a resolution; the customer is told |
+
+How it works:
+
+1. Picking a step (`POST /support-cases/{id}/steps`) records it in the database, then activates the matching activity of the running ad-hoc sub-process through the API (`newActivateAdHocSubProcessActivitiesCommand`, with the sub-process's element instance key). The step's id and amount are passed as **local variables of that one activation**, so two refunds running at the same time each see their own.
+2. A case can start with steps already running: the sub-process's `activeElementsCollection` is `=initialSteps`, which the app sets when it starts the case. A **late delivery** starts with a call back; other topics start empty, and the empty sub-process simply waits for the agent.
+3. **Close case** returns `caseClosed = true`, which fulfils the sub-process's **completion condition** (evaluated each time one of its activities completes). Because `cancelRemainingInstances` is true, Camunda then cancels whatever is still running, such as a call back nobody made, and the process carries on: it tells the customer the resolution.
+
+The workers write their outcome (refund id, gift card code, tracking number) to the database, not to process variables: a job's result variables are written to the process instance's root scope, where two refunds running side by side would overwrite each other. The rules are checked when the agent asks (so the API answers 409 at once) and again when the job runs. Every step is idempotent, so a retried job never refunds or issues a gift card twice. A return of the same order refunds only what support hasn't refunded yet.
+
+An order has at most one open case; after it's closed, a new one can be opened. Case statuses: Open, Closing, Closed. Step statuses: Running, Done, Refused (the rule check when the job ran said no), Cancelled (still waiting when the case closed).
+
 ## Subscriptions
 
 A subscription is a **long-running process instance**: one **subscription-process** instance lives for as long as the subscription does, possibly months. It shows timers, loops and messages to a waiting instance.
@@ -452,6 +482,11 @@ The first order is placed right away. Requests are messages correlated by `subsc
 | `GET /subscriptions` | All subscriptions, newest first, with next order date, counts and the orders placed | 200 |
 | `GET /subscriptions/{id}` | One subscription | 200, 404 |
 | `POST /subscriptions/{id}/skip`, `/pause`, `/resume`, `/cancel` | Sends the request to the waiting process as a message | 202, 404, 409 if it doesn't fit the status or another request is still pending, 502 |
+| `POST /orders/{id}/support-cases` | Body `{"topic": "LATE_DELIVERY", "description": "..."}` (topic: `DAMAGED_ITEM`, `LATE_DELIVERY`, `WRONG_ITEM`, `BILLING`, `OTHER`): starts `support-case` | 201 (Location header), 400, 404, 409 if the order already has an open case |
+| `GET /support-cases?limit=50` | Latest support cases (limit 1-200) | 200, 400 |
+| `GET /support-cases/{id}` | The case, its steps, what is still allowed (`refundable`, `giftCardLeft`, `canReplace`, `callOpen`) and the live process status | 200, 404 |
+| `POST /support-cases/{id}/steps` | Body `{"kind": "REFUND", "amount": 15}`; kind: `REFUND` and `GIFT_CARD` (with `amount`), `REPLACEMENT` (optional `note`), `CALLBACK`, `CLOSE` (`note` = the resolution): activates that activity in the ad-hoc sub-process | 202, 400, 404, 409 if the case isn't open or the rules don't allow the step |
+| `POST /support-cases/{id}/call` | Body `{"note": "..."}`: the agent called the customer (completes the "Call the customer" user task) | 202, 400, 404, 409 if no call back is waiting |
 | `GET /actuator/health` | Health check (no login needed) | 200 |
 
 Errors use the standard `application/problem+json` format. If Camunda can't be reached, the API answers 502.
@@ -503,11 +538,12 @@ Send one order per scenario (add `-ConfirmDelivery` to also finish the happy pat
 | Promo code | `promoCode = "SAVE20"` (amount 100 or more) | 20 EUR off; the code's use shows in the Promotions tab |
 | Bundle deal | 5 or more units | 15 EUR off from the DMN table, no code needed |
 | Return | Order delivered, then **Request return** in the dashboard | Label sent; "Item arrived at warehouse", then inspect: refund + restock, refund only (damaged) or rejected |
+| Support case | Open an order, **Open support case** (topic "Late delivery") | A call back starts by itself; pick a refund, gift card or replacement in the **Support** tab; **Close case** cancels a call back still waiting |
 | Late delivery | Don't confirm delivery | After 10 minutes the child process escalates; the customer is told about the delay and the order keeps waiting |
 
 ## Check everything end to end
 
-With Camunda 8 Run and the app running, this script runs every scenario (API errors, dashboard login, cross-site protection, multi-instance, REST connector, approval through the API, cancellation with and without refund, card declined, incident, webhook, stock reserve/release/use-up, no overselling, automatic restock, returns with refund, restock, damage and rejection, promotions and promo codes, product recall, subscriptions with their timer, skip, pause, resume and cancel, gift cards with partial and full payment, compensation and a return, back-orders, supplier quotes, approval deadlines, fraud checks, four-eyes approval, the stock report and address changes) and checks the results:
+With Camunda 8 Run and the app running, this script runs every scenario (API errors, dashboard login, cross-site protection, multi-instance, REST connector, approval through the API, cancellation with and without refund, card declined, incident, webhook, stock reserve/release/use-up, no overselling, automatic restock, returns with refund, restock, damage and rejection, promotions and promo codes, product recall, subscriptions with their timer, skip, pause, resume and cancel, gift cards with partial and full payment, compensation and a return, back-orders, supplier quotes, approval deadlines, fraud checks, four-eyes approval, the stock report, address changes and support cases) and checks the results:
 
 ```powershell
 .\scripts\verify-e2e.ps1
@@ -540,9 +576,11 @@ mvn test
 - `FraudServiceTest`: the three fraud checks: blocklisted and disposable domains, order velocity per address, gift cards used by other customers (H2)
 - `QuoteServiceTest`: asking each supplier once, answers in time or too late, one purchase order per request, the simulated suppliers (H2)
 - `QuoteApiTest`: the supplier quotes API with validation, 404 and 409
+- `SupportCaseServiceTest`: support case rules (one open case per order, refund and goodwill limits, replacement only once shipped, one call back at a time), steps that a retried job doesn't repeat, closing cancels what is still waiting, and a return refunding only what support hasn't (H2)
+- `SupportApiTest`: the support case API with validation, 409, and a step that Camunda couldn't start
 - `SubscriptionServiceTest`: interval rules, the schedule, counting orders once, skip/pause/resume, stopping after two failures (H2)
 - `SubscriptionApiTest`: the subscription API with validation, 404, 409, and undoing a subscription when Camunda is down
-- `OrderProcessTest`: all seven processes against a real Camunda engine in Docker (Camunda Process Test), with the connectors mocked. **Skipped automatically when Docker isn't running.**
+- `OrderProcessTest`: all eight processes against a real Camunda engine in Docker (Camunda Process Test), with the connectors mocked. **Skipped automatically when Docker isn't running.**
 
 ## Run everything with Docker Compose
 

@@ -312,3 +312,14 @@ dialog form { padding: 20px 22px; }
 .address-form input { flex: 1; min-width: 0; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .grid label.wide { grid-column: 1 / -1; }
+
+/* Support cases (ad-hoc sub-process) */
+.case-text { margin: 10px 0 0; padding: 10px 12px; border-left: 3px solid var(--border); white-space: pre-wrap; }
+.step-picker label { margin-top: 12px; }
+.step-picker label:first-child { margin-top: 0; }
+.step-row { display: flex; gap: 8px; }
+.step-row input { flex: 1; min-width: 0; }
+.step-row button { flex: none; min-width: 140px; }
+.step-picker .note { margin: 4px 0 0; }
+.step-picker .actions { margin-top: 12px; }
+.stock-lines .step-result { color: var(--muted); font-size: 12px; word-break: break-word; }

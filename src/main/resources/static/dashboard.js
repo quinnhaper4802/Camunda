@@ -70,6 +70,26 @@ const REASONS = {
 };
 const CONDITIONS = { AS_NEW: "As new", USED: "Used", DAMAGED: "Damaged" };
 const INSPECT_STEP = "UserTask_InspectReturn";
+
+// Support cases (ad-hoc sub-process)
+const CASE_STATUS = {
+  OPEN: { label: "Open", tone: "info" },
+  CLOSING: { label: "Closing", tone: "warn" },
+  CLOSED: { label: "Closed", tone: "ok" },
+};
+const STEP_STATUS = {
+  REQUESTED: { label: "Running", tone: "info" },
+  DONE: { label: "Done", tone: "ok" },
+  REFUSED: { label: "Refused", tone: "bad" },
+  CANCELLED: { label: "Cancelled", tone: "" },
+};
+const TOPICS = {
+  DAMAGED_ITEM: "Damaged item", LATE_DELIVERY: "Late delivery", WRONG_ITEM: "Wrong item", BILLING: "Billing", OTHER: "Other",
+};
+const STEP_KINDS = {
+  REFUND: "Refund", REPLACEMENT: "Replacement", GIFT_CARD: "Goodwill gift card", CALLBACK: "Call back", CLOSE: "Close case",
+};
+const CALL_STEP = "Task_CallCustomer";
 const CODE_STATUS = {
   ACTIVE: { label: "Active", tone: "ok" },
   INACTIVE: { label: "Inactive", tone: "" },
@@ -107,7 +127,7 @@ const FRAUD_CHECK_LABEL = { EMAIL: "E-mail", VELOCITY: "Velocity", GIFT_CARD: "G
 
 const state = {
   orders: [], stats: null, products: [], returns: [], codes: [], recalls: [], subscriptions: [], giftCards: [], recallSku: null, editingCode: null, view: "orders", filter: "all", search: "",
-  selectedId: null, detail: null, returnId: null, returnDetail: null,
+  selectedId: null, detail: null, returnId: null, returnDetail: null, cases: [], caseId: null, caseDetail: null,
   config: null, busy: false, editingSku: null, stockReports: null, reportExpanded: false,
 };
 
@@ -177,10 +197,10 @@ async function refresh() {
   state.busy = true;
   try {
     [state.orders, state.stats, state.products, state.returns, state.codes, state.recalls, state.subscriptions,
-      state.giftCards, state.quotes, state.stockReports] = await Promise.all(
+      state.giftCards, state.quotes, state.stockReports, state.cases] = await Promise.all(
       [api(`/orders?limit=${ORDER_LIMIT}`), api("/orders/stats"), api("/inventory"), api("/returns?limit=200"),
         api("/promo-codes"), api("/recalls"), api("/subscriptions"), api("/gift-cards"), api("/quotes?limit=20"),
-        api("/stock-reports")]);
+        api("/stock-reports"), api("/support-cases?limit=200")]);
     renderTiles();
     renderTable();
     renderInventory();
@@ -191,10 +211,13 @@ async function refresh() {
     renderCodes();
     renderSubscriptions();
     renderGiftCards();
-    const [detail, returnDetail] = await Promise.all([
+    renderCases();
+    const [detail, returnDetail, caseDetail] = await Promise.all([
       state.selectedId ? api(`/orders/${encodeURIComponent(state.selectedId)}`) : null,
       state.returnId ? api(`/returns/${encodeURIComponent(state.returnId)}`) : null,
+      state.caseId ? api(`/support-cases/${encodeURIComponent(state.caseId)}`) : null,
     ]);
+    if (caseDetail && caseDetail.case.caseId === state.caseId) { state.caseDetail = caseDetail; renderCaseDetail(); }
     if (detail && detail.order.orderId === state.selectedId) { state.detail = detail; renderDetail(); }
     if (returnDetail && returnDetail.return.returnId === state.returnId) { state.returnDetail = returnDetail; renderReturnDetail(); }
     setLive(true, "Live · updated " + new Date().toLocaleTimeString());
@@ -244,6 +267,7 @@ function showView(view) {
   $("viewReturns").hidden = view !== "returns";
   $("viewPromotions").hidden = view !== "promotions";
   $("viewSubscriptions").hidden = view !== "subscriptions";
+  $("viewSupport").hidden = view !== "support";
 }
 
 /** "Total paid" only once it was paid (card and/or gift card); an order that ended before that paid nothing. */
@@ -647,6 +671,7 @@ function renderDetail() {
   $("dFacts").innerHTML = facts.map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd>`).join("");
 
   renderOrderReturns(order);
+  renderOrderSupport(order);
   renderAddress(order);
 
   // Actions
@@ -904,6 +929,190 @@ function inspectReturn(accepted) {
       ? `${id} accepted: refund${condition === "DAMAGED" ? " (item not restocked: damaged)" : " and restock"} start now`
       : `${id} rejected: the customer is told`)
     .then(() => { $("rNote").value = ""; });
+}
+
+// ---------- Support cases (ad-hoc sub-process) ----------
+
+/** The order's support case button: opens the running case, or a new one. */
+function renderOrderSupport(order) {
+  const open = state.cases.find((c) => c.orderId === order.orderId && c.status !== "CLOSED");
+  const button = $("btnSupportCase");
+  button.hidden = false;
+  button.textContent = open ? `Support case ${open.caseId}` : "Open support case";
+  button.dataset.case = open ? open.caseId : "";
+  button.title = open ? "Show the open support case of this order" : "The customer complained: start the support-case process";
+}
+
+function renderCases() {
+  $("casesEmpty").hidden = state.cases.length > 0;
+  $("caseRows").innerHTML = state.cases.map((c) => `
+    <tr data-case="${escapeHtml(c.caseId)}" tabindex="0" class="${c.caseId === state.caseId ? "selected" : ""}">
+      <td><span class="order-id">${escapeHtml(c.caseId)}</span></td>
+      <td><span class="order-id">${escapeHtml(c.orderId)}</span></td>
+      <td>${escapeHtml(TOPICS[c.topic] || c.topic)}</td>
+      <td>${badge(c.status, CASE_STATUS)}</td>
+      <td title="${escapeHtml(c.createdAt)}">${escapeHtml(ago(c.createdAt))}</td>
+    </tr>`).join("");
+}
+
+function selectCase(caseId) {
+  showView("support");
+  if (state.caseId !== caseId) {
+    ["cRefund", "cGiftCard", "cReplacementNote", "cResolution", "cCallNote"].forEach((id) => { $(id).value = ""; });
+  }
+  state.caseId = caseId;
+  state.caseDetail = null;
+  renderCases();
+  $("cPlaceholder").hidden = true;
+  $("cBody").hidden = false;
+  $("cCaseId").textContent = caseId;
+  $("cMeta").textContent = "Loading…";
+  api(`/support-cases/${encodeURIComponent(caseId)}`)
+    .then((d) => { if (state.caseId === caseId) { state.caseDetail = d; renderCaseDetail(); } })
+    .catch((e) => toast(e.message, true));
+}
+
+function renderCaseDetail() {
+  const { case: c, steps, limits, process } = state.caseDetail;
+  const active = process.activeSteps || [];
+  const open = c.status === "OPEN";
+
+  $("cCaseId").textContent = c.caseId;
+  $("cStatus").outerHTML = badge(c.status, CASE_STATUS).replace("<span ", '<span id="cStatus" ');
+  $("cMeta").textContent = `${TOPICS[c.topic] || c.topic} · order ${c.orderId} · opened ${ago(c.createdAt)}` +
+    (c.processInstanceKey ? ` · instance ${c.processInstanceKey}` : "");
+  $("cDescription").textContent = c.description;
+
+  // The call back is a user task: show it once Camunda has created it
+  $("cCall").hidden = !(open && limits.callOpen && active.some((s) => s.elementId === CALL_STEP));
+  $("cPick").hidden = !open;
+  const refundable = Number(limits.refundable);
+  $("cRefundNote").textContent = refundable > 0
+    ? `Up to ${eur.format(refundable)} can still be refunded (what was paid, less a return's refund and earlier refunds).`
+    : "Nothing left to refund: the order isn't paid, or was refunded in full.";
+  $("btnStepRefund").disabled = refundable <= 0;
+  $("cRefund").max = refundable > 0 ? String(refundable) : "";
+  const giftLeft = Number(limits.giftCardLeft);
+  $("cGiftCardNote").textContent = giftLeft > 0
+    ? `Up to ${eur.format(giftLeft)} more in goodwill gift cards for this case.`
+    : "The goodwill limit of this case is used up.";
+  $("btnStepGiftCard").disabled = giftLeft <= 0;
+  $("cGiftCard").max = giftLeft > 0 ? String(giftLeft) : "";
+  $("btnStepReplacement").disabled = !limits.canReplace;
+  $("btnStepReplacement").title = limits.canReplace ? "Activates “Send replacement”" : "The order hasn't shipped";
+  $("btnStepCallback").disabled = limits.callOpen;
+  $("btnStepCallback").title = limits.callOpen ? "A call back is already waiting" : "Activates the “Call the customer” user task";
+
+  const incidents = process.incidents || [];
+  $("cIncidents").hidden = incidents.length === 0;
+  $("cIncidents").innerHTML = incidents.map((i) => `
+    <strong>Incident in ${escapeHtml(i.process)} at ${escapeHtml(i.elementId)}</strong>
+    <p>${escapeHtml(i.errorMessage || i.errorType)}</p>`).join("") +
+    (incidents.length ? `<p>Fix the cause, then retry it in Operate.</p>` : "");
+
+  let running;
+  if (!process.available) {
+    running = `<li class="done"><span class="pulse"></span>${escapeHtml(process.note || "Status not available yet")}</li>`;
+  } else if (active.length) {
+    running = active.map((s) => `<li><span class="pulse"></span>${escapeHtml(s.elementName || s.elementId)}
+      ${s.type === "AD_HOC_SUB_PROCESS" ? `<span class="proc">waiting for the agent</span>` : ""}</li>`).join("");
+  } else {
+    const text = process.state === "COMPLETED" ? "Process finished" : process.state === "TERMINATED" ? "Process stopped" : "Between steps…";
+    running = `<li class="done"><span class="pulse"></span>${escapeHtml(text)}</li>`;
+  }
+  $("cSteps").innerHTML = running;
+
+  $("cActions").innerHTML = steps.length ? steps.map((s) => `
+    <li>
+      <span>${escapeHtml(STEP_KINDS[s.kind] || s.kind)}${s.amount != null ? ` · ${escapeHtml(eur.format(s.amount))}` : ""}
+        ${s.note && s.kind !== "CLOSE" ? `<span class="why">${escapeHtml(s.note)}</span>` : ""}
+        ${s.result ? `<span class="step-result">→ ${escapeHtml(s.result)}</span>` : ""}</span>
+      ${badge(s.status, STEP_STATUS)}
+    </li>`).join("") : `<li class="muted">No steps yet</li>`;
+
+  const facts = [
+    ["Customer", c.customerEmail],
+    ["Resolution", c.resolution],
+    ["Closed", c.closedAt ? ago(c.closedAt) : null],
+    ["Last message", c.lastNotification],
+    ["Updated", ago(c.updatedAt)],
+  ].filter(([, v]) => v);
+  $("cFacts").innerHTML = facts.map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd>`).join("");
+
+  const operate = state.config && c.processInstanceKey;
+  $("cOperate").hidden = !operate;
+  if (operate) $("cOperate").href = `${state.config.operateUrl}/processes/${c.processInstanceKey}`;
+}
+
+function openCaseDialog() {
+  const order = state.detail && state.detail.order;
+  if (!order) return;
+  const existing = $("btnSupportCase").dataset.case;
+  if (existing) { selectCase(existing); return; }
+  const form = $("caseForm");
+  form.topic.value = "DAMAGED_ITEM";
+  form.description.value = "";
+  $("caseDialogInfo").textContent = `Order ${order.orderId} · ${eur.format(toPay(order))} · ${order.customerEmail} · ${order.status}`;
+  $("caseErrors").hidden = true;
+  $("caseDialog").showModal();
+  form.description.focus();
+}
+
+async function submitCase(event) {
+  event.preventDefault();
+  const orderId = state.selectedId;
+  const form = $("caseForm");
+  const button = $("submitCase");
+  button.disabled = true;
+  try {
+    const c = await api(`/orders/${encodeURIComponent(orderId)}/support-cases`, {
+      method: "POST", body: { topic: form.topic.value, description: form.description.value.trim() },
+    });
+    $("caseDialog").close();
+    toast(`Case ${c.caseId} opened${c.topic === "LATE_DELIVERY" ? ": a call back starts by itself" : ""}`);
+    await refresh();
+    selectCase(c.caseId);
+  } catch (e) {
+    showErrors("caseErrors", e.data && e.data.errors
+      ? Object.entries(e.data.errors).map(([f, m]) => `${f}: ${m}`) : [e.message]);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+/** Starts a step: the app records it and activates the matching activity of the ad-hoc sub-process. */
+function startStep(button, kind) {
+  const id = state.caseId;
+  const body = { kind };
+  if (kind === "REFUND") body.amount = Number($("cRefund").value);
+  if (kind === "GIFT_CARD") body.amount = Number($("cGiftCard").value);
+  if (kind === "REPLACEMENT") body.note = $("cReplacementNote").value.trim();
+  if (kind === "CLOSE") body.note = $("cResolution").value.trim();
+  if ((kind === "REFUND" || kind === "GIFT_CARD") && !(body.amount > 0)) { toast("Enter an amount above 0", true); return; }
+  if (kind === "CLOSE" && !body.note) { toast("Say how the case was resolved before closing it", true); $("cResolution").focus(); return; }
+  const done = {
+    REFUND: `Refund of ${eur.format(body.amount || 0)} started`,
+    GIFT_CARD: `Gift card of ${eur.format(body.amount || 0)} on its way`,
+    REPLACEMENT: "Replacement started",
+    CALLBACK: "Call back scheduled: a user task for group “support”",
+    CLOSE: `${id} closing: anything still waiting is cancelled`,
+  }[kind];
+  runAction(button, "Starting…", () => api(`/support-cases/${encodeURIComponent(id)}/steps`, { method: "POST", body }), done)
+    .then(() => {
+      if (kind === "REFUND") $("cRefund").value = "";
+      if (kind === "GIFT_CARD") $("cGiftCard").value = "";
+      if (kind === "REPLACEMENT") $("cReplacementNote").value = "";
+    });
+}
+
+function logCall() {
+  const id = state.caseId;
+  const note = $("cCallNote").value.trim();
+  if (!note) { toast("Write down what was agreed", true); $("cCallNote").focus(); return; }
+  runAction($("btnLogCall"), "Saving…",
+    () => api(`/support-cases/${encodeURIComponent(id)}/call`, { method: "POST", body: { note } }),
+    "Call logged: the user task is complete")
+    .then(() => { $("cCallNote").value = ""; });
 }
 
 // ---------- Promotions ----------
@@ -1376,6 +1585,28 @@ function init() {
     if (link) selectReturn(link.dataset.return);
   });
   $("btnRequestReturn").addEventListener("click", openReturnDialog);
+  $("btnSupportCase").addEventListener("click", openCaseDialog);
+  $("closeCase").addEventListener("click", () => $("caseDialog").close());
+  $("cancelCase").addEventListener("click", () => $("caseDialog").close());
+  $("caseForm").addEventListener("submit", submitCase);
+  $("caseRows").addEventListener("click", (e) => {
+    const row = e.target.closest("tr[data-case]");
+    if (row) selectCase(row.dataset.case);
+  });
+  $("caseRows").addEventListener("keydown", (e) => {
+    const row = e.target.closest("tr[data-case]");
+    if (row && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); selectCase(row.dataset.case); }
+  });
+  $("cPick").addEventListener("click", (e) => {
+    const button = e.target.closest("button[data-step]");
+    if (button) startStep(button, button.dataset.step);
+  });
+  $("btnLogCall").addEventListener("click", logCall);
+  $("btnCaseOrder").addEventListener("click", () => {
+    if (!state.caseDetail) return;
+    showView("orders");
+    select(state.caseDetail.case.orderId);
+  });
   $("closeReturn").addEventListener("click", () => $("returnDialog").close());
   $("cancelReturn").addEventListener("click", () => $("returnDialog").close());
   $("returnForm").addEventListener("submit", submitReturn);

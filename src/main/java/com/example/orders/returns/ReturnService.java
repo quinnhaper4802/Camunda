@@ -32,14 +32,17 @@ public class ReturnService {
   private final InventoryService inventory;
   private final AppProperties properties;
   private final GiftCardService giftCards;
+  private final com.example.orders.support.SupportActionRepository supportSteps;
 
   public ReturnService(ReturnRepository repository, OrderService orders, InventoryService inventory,
-      AppProperties properties, GiftCardService giftCards) {
+      AppProperties properties, GiftCardService giftCards,
+      com.example.orders.support.SupportActionRepository supportSteps) {
     this.repository = repository;
     this.orders = orders;
     this.inventory = inventory;
     this.properties = properties;
     this.giftCards = giftCards;
+    this.supportSteps = supportSteps;
   }
 
   /** What the refund step booked: the whole amount, and the part that went back on the gift card. */
@@ -186,7 +189,9 @@ public class ReturnService {
     ReturnEntity r = repository.findForUpdate(returnId)
         .orElseThrow(() -> new ReturnNotFoundException(returnId));
     if (r.getRefundId() == null) {
-      BigDecimal paid = orders.get(r.getOrderId()).getAmountToPay(); // what the customer paid
+      // What the customer paid, less what a support case already refunded on this order
+      BigDecimal paid = orders.get(r.getOrderId()).getAmountToPay()
+          .subtract(supportSteps.refundedForOrder(r.getOrderId())).max(BigDecimal.ZERO);
       BigDecimal toGiftCard = giftCards.creditReturn(r.getOrderId(), paid);
       // In a real app: call the payment provider's refund API with returnId as idempotency key
       r.setRefundId("RF-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase());
