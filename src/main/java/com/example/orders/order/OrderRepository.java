@@ -28,6 +28,15 @@ public interface OrderRepository extends JpaRepository<OrderEntity, String> {
   List<String> findOrderIdsWaitingFor(@Param("sku") String sku,
       @Param("finished") java.util.Collection<OrderStatus> finished);
 
+  /** Orders from this address (any case) created after the given time, except this one. */
+  long countByCustomerEmailIgnoreCaseAndCreatedAtAfterAndOrderIdNot(String customerEmail,
+      java.time.Instant createdAt, String orderId);
+
+  /** How many other addresses already paid with this gift card. */
+  @Query("select count(distinct lower(o.customerEmail)) from OrderEntity o "
+      + "where o.giftCardCode = :code and lower(o.customerEmail) <> lower(:email)")
+  long countOtherGiftCardCustomers(@Param("code") String code, @Param("email") String email);
+
   /** Reads an order and locks its row until the transaction ends (SELECT ... FOR UPDATE). */
   @Lock(LockModeType.PESSIMISTIC_WRITE)
   @Query("select o from OrderEntity o where o.orderId = :orderId")

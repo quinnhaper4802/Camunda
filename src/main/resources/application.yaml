@@ -65,6 +65,12 @@ app:
     remind-every: ${APP_APPROVAL_REMIND_EVERY:2m}
     # ...and hands the task over to the group "managers" if nobody decided after this long
     escalate-after: ${APP_APPROVAL_ESCALATE_AFTER:5m}
+  fraud:
+    # Orders from these e-mail domains are blocked (comma-separated)
+    blocked-domains: ${APP_FRAUD_BLOCKED_DOMAINS:blocked.test}
+    # A red flag when the address placed this many other orders within the window (checked from 500 EUR)
+    velocity-limit: ${APP_FRAUD_VELOCITY_LIMIT:5}
+    velocity-window: ${APP_FRAUD_VELOCITY_WINDOW:10m}
   ui:
     # Links shown in the web dashboard (http://localhost:8081/)
     operate-url: ${APP_OPERATE_URL:http://localhost:8080/operate}

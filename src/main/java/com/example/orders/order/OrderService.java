@@ -183,6 +183,28 @@ public class OrderService {
     update(orderId, order -> order.setBackorder(null));
   }
 
+  /**
+   * A fraud check finished. Checks of one order run in parallel, so the row is locked while the
+   * result is added (otherwise two checks finishing together could overwrite each other).
+   */
+  @Transactional
+  public void recordFraudCheck(String orderId, FraudCheck result) {
+    repository.findForUpdate(orderId).ifPresentOrElse(order -> order.putFraudCheck(result),
+        () -> LOG.warn("Order {} is not in the database; fraud check not recorded", orderId));
+  }
+
+  /** How many other orders this e-mail address placed since the given time. */
+  @Transactional(readOnly = true)
+  public long countRecentOrders(String email, Instant since, String exceptOrderId) {
+    return repository.countByCustomerEmailIgnoreCaseAndCreatedAtAfterAndOrderIdNot(email, since, exceptOrderId);
+  }
+
+  /** How many other e-mail addresses already paid with this gift card. */
+  @Transactional(readOnly = true)
+  public long countOtherGiftCardCustomers(String giftCardCode, String email) {
+    return repository.countOtherGiftCardCustomers(giftCardCode, email);
+  }
+
   /** "Approve order" was opened for this group and is due at dueAt. */
   @Transactional
   public void recordApprovalOpened(String orderId, Instant dueAt, String group) {

@@ -27,7 +27,7 @@ public enum OrderStatus {
   public static OrderStatus fromNotificationTemplate(String template) {
     return switch (template) {
       case "OUT_OF_STOCK" -> CANCELLED_NO_STOCK;
-      case "ORDER_REJECTED" -> REJECTED;
+      case "ORDER_REJECTED", "ORDER_BLOCKED" -> REJECTED;
       case "PAYMENT_FAILED" -> PAYMENT_FAILED;
       case "DELIVERY_DELAYED" -> DELAYED;
       case "ORDER_COMPLETED" -> COMPLETED;

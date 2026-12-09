@@ -98,7 +98,12 @@ const PRESETS = {
   outage: { amount: 60, outage: true, items: [["SKU-1", 1]] },
   promo: { amount: 120, promoCode: "SAVE20", items: [["SKU-1", 1]] },
   bundle: { amount: 180, items: [["SKU-2", 5]] },
+  // Fraud checks: a disposable address is one red flag (approval), a blocklisted domain blocks the order
+  suspicious: { amount: 120, email: "sam@mailinator.com", items: [["SKU-1", 1]] },
+  blocked: { amount: 800, email: "sam@blocked.test", items: [["SKU-1", 1]] },
 };
+const PRESET_EMAILS = new Set(Object.values(PRESETS).map((p) => p.email).filter(Boolean));
+const FRAUD_CHECK_LABEL = { EMAIL: "E-mail", VELOCITY: "Velocity", GIFT_CARD: "Gift card" };
 
 const state = {
   orders: [], stats: null, products: [], returns: [], codes: [], recalls: [], subscriptions: [], giftCards: [], recallSku: null, editingCode: null, view: "orders", filter: "all", search: "",
@@ -438,7 +443,8 @@ function renderTable() {
         ? `<span class="sub saving">−${eur.format(o.discount)}</span>`
         : o.amountUsd != null ? `<span class="sub">${usd.format(o.amountUsd)}</span>` : ""}</td>
       <td>${badge(o.status)}${o.recalledSku ? `<span class="sub">Recall of ${escapeHtml(o.recalledSku)}</span>`
-        : waitingForStock(o) ? `<span class="sub warn-text">Waiting for restock</span>` : ""}</td>
+        : waitingForStock(o) ? `<span class="sub warn-text">Waiting for restock</span>`
+        : o.lastNotification === "ORDER_BLOCKED" ? `<span class="sub warn-text">Blocked by fraud checks</span>` : ""}</td>
       <td>${escapeHtml(o.source)}</td>
       <td title="${escapeHtml(o.createdAt)}">${escapeHtml(ago(o.createdAt))}</td>
     </tr>`).join("");
@@ -459,6 +465,14 @@ function select(orderId) {
 }
 
 // ---------- Order detail ----------
+
+/** The fraud checks that ran (the inclusive gateway picks them per order), with their verdict. */
+function fraudChecksText(order) {
+  const checks = order.fraudChecks || [];
+  if (!checks.length) return null;
+  return checks.map((c) => `${FRAUD_CHECK_LABEL[c.check] || c.check}: ${c.reason}${c.blocked ? " (blocked)" : c.flagged ? " (red flag)" : ""}`)
+    .join("; ") + (order.lastNotification === "ORDER_BLOCKED" ? ". Order blocked." : "");
+}
 
 /** Approval deadlines: who may decide, by when, and what the timers did so far. */
 function remindersText(order) {
@@ -502,6 +516,9 @@ function renderDetail() {
   $("dApprovalDue").hidden = !deadline;
   $("dApprovalDue").textContent = deadline;
   $("dApprovalDue").classList.toggle("overdue", Boolean(order.approvalEscalatedAt));
+  const redFlags = (order.fraudChecks || []).filter((c) => c.flagged).map((c) => c.reason);
+  $("dFraudNote").hidden = !waitingApproval || redFlags.length === 0;
+  $("dFraudNote").textContent = `Fraud checks raised a red flag: ${redFlags.join("; ")}`;
 
   // Incidents
   const incidents = process.incidents || [];
@@ -549,6 +566,7 @@ function renderDetail() {
     ["Back-order", waitingForStock(order)
       ? `Waiting for ${order.backorderSkus.join(", ")} until ${dateTime.format(new Date(order.backorderUntil))}; cancelled if not restocked by then`
       : order.backorderUntil ? (order.status === "CANCELLED_NO_STOCK" ? "Waited for a restock that did not come in time" : "Waited for a restock") : null],
+    ["Fraud checks", fraudChecksText(order)],
     ["Approval deadline", order.approvalDueAt && !waitingApproval ? approvalHistory(order) : null],
     ["Recalled product", order.recalledSku ? `${order.recalledSku}: order stopped by the recall` : null],
     ["Tracking", order.trackingNumber],
@@ -1078,7 +1096,8 @@ function updateRemoveButtons() {
 function applyPreset(name) {
   const p = PRESETS[name];
   const form = $("orderForm");
-  form.customerEmail.value = form.customerEmail.value || "anna@example.com";
+  const email = form.customerEmail.value;
+  form.customerEmail.value = p.email || (!email || PRESET_EMAILS.has(email) ? "anna@example.com" : email);
   form.customerTier.value = p.tier || "STANDARD";
   form.amount.value = p.amount;
   form.paymentMethod.value = p.paymentMethod || "VISA";

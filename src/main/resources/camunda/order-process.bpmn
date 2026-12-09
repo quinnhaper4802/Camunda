@@ -206,12 +206,133 @@
       <bpmn:incoming>Flow_NotifyOutOfStock_End</bpmn:incoming>
     </bpmn:endEvent>
 
+    <!-- ===== Fraud checks: an inclusive gateway runs only the checks that apply ===== -->
+    <bpmn:subProcess id="SubProcess_FraudChecks" name="Fraud checks">
+      <bpmn:documentation>The inclusive gateway starts every check whose condition is true (one, several or none) and its join waits for exactly those. A blocklisted address ends in a terminate end event: the other checks still running are cancelled and the sub-process completes. The output mapping sums up the results in "fraudCheck": two red flags or a blocklisted address block the order; one flag sends it to manual approval (see the DMN).</bpmn:documentation>
+      <bpmn:extensionElements>
+        <zeebe:ioMapping>
+          <zeebe:input source="=null" target="emailCheck" />
+          <zeebe:input source="=null" target="velocityCheck" />
+          <zeebe:input source="=null" target="giftCardCheck" />
+          <zeebe:output source="={results: [emailCheck, velocityCheck, giftCardCheck][item != null], signals: results[item.flagged = true].reason, blocked: (some r in results satisfies r.blocked = true) or count(signals) &gt;= 2}" target="fraudCheck" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_InStock_Yes</bpmn:incoming>
+      <bpmn:outgoing>Flow_Fraud_Blocked</bpmn:outgoing>
+
+      <bpmn:startEvent id="Start_FraudChecks">
+        <bpmn:outgoing>Flow_FraudStart_Split</bpmn:outgoing>
+      </bpmn:startEvent>
+
+      <bpmn:inclusiveGateway id="Gateway_FraudSplit" name="Which checks apply?" default="Flow_Fraud_None">
+        <bpmn:incoming>Flow_FraudStart_Split</bpmn:incoming>
+        <bpmn:outgoing>Flow_Fraud_Email</bpmn:outgoing>
+        <bpmn:outgoing>Flow_Fraud_Velocity</bpmn:outgoing>
+        <bpmn:outgoing>Flow_Fraud_GiftCard</bpmn:outgoing>
+        <bpmn:outgoing>Flow_Fraud_None</bpmn:outgoing>
+      </bpmn:inclusiveGateway>
+
+      <bpmn:serviceTask id="Task_CheckEmail" name="Check e-mail address">
+        <bpmn:extensionElements>
+          <zeebe:taskDefinition type="fraud-check-email" retries="3" />
+        </bpmn:extensionElements>
+        <bpmn:incoming>Flow_Fraud_Email</bpmn:incoming>
+        <bpmn:outgoing>Flow_CheckEmail_Blocked</bpmn:outgoing>
+      </bpmn:serviceTask>
+
+      <bpmn:exclusiveGateway id="Gateway_EmailBlocked" name="Blocklisted?" default="Flow_EmailBlocked_No">
+        <bpmn:incoming>Flow_CheckEmail_Blocked</bpmn:incoming>
+        <bpmn:outgoing>Flow_EmailBlocked_Yes</bpmn:outgoing>
+        <bpmn:outgoing>Flow_EmailBlocked_No</bpmn:outgoing>
+      </bpmn:exclusiveGateway>
+
+      <bpmn:endEvent id="End_Blocklisted" name="Stop all checks">
+        <bpmn:incoming>Flow_EmailBlocked_Yes</bpmn:incoming>
+        <bpmn:terminateEventDefinition id="TerminateEventDefinition_Blocklisted" />
+      </bpmn:endEvent>
+
+      <bpmn:serviceTask id="Task_CheckVelocity" name="Check order velocity">
+        <bpmn:extensionElements>
+          <zeebe:taskDefinition type="fraud-check-velocity" retries="3" />
+        </bpmn:extensionElements>
+        <bpmn:incoming>Flow_Fraud_Velocity</bpmn:incoming>
+        <bpmn:outgoing>Flow_CheckVelocity_Join</bpmn:outgoing>
+      </bpmn:serviceTask>
+
+      <bpmn:serviceTask id="Task_CheckGiftCard" name="Check gift card use">
+        <bpmn:extensionElements>
+          <zeebe:taskDefinition type="fraud-check-giftcard" retries="3" />
+        </bpmn:extensionElements>
+        <bpmn:incoming>Flow_Fraud_GiftCard</bpmn:incoming>
+        <bpmn:outgoing>Flow_CheckGiftCard_Join</bpmn:outgoing>
+      </bpmn:serviceTask>
+
+      <bpmn:inclusiveGateway id="Gateway_FraudJoin" name="All started checks done">
+        <bpmn:incoming>Flow_EmailBlocked_No</bpmn:incoming>
+        <bpmn:incoming>Flow_CheckVelocity_Join</bpmn:incoming>
+        <bpmn:incoming>Flow_CheckGiftCard_Join</bpmn:incoming>
+        <bpmn:incoming>Flow_Fraud_None</bpmn:incoming>
+        <bpmn:outgoing>Flow_FraudJoin_End</bpmn:outgoing>
+      </bpmn:inclusiveGateway>
+
+      <bpmn:endEvent id="End_FraudChecksDone">
+        <bpmn:incoming>Flow_FraudJoin_End</bpmn:incoming>
+      </bpmn:endEvent>
+
+      <bpmn:sequenceFlow id="Flow_FraudStart_Split" sourceRef="Start_FraudChecks" targetRef="Gateway_FraudSplit" />
+      <bpmn:sequenceFlow id="Flow_Fraud_Email" name="standard customer" sourceRef="Gateway_FraudSplit" targetRef="Task_CheckEmail">
+        <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=customerTier != "VIP"</bpmn:conditionExpression>
+      </bpmn:sequenceFlow>
+      <bpmn:sequenceFlow id="Flow_Fraud_Velocity" name="500 EUR or more" sourceRef="Gateway_FraudSplit" targetRef="Task_CheckVelocity">
+        <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=amount &gt;= 500</bpmn:conditionExpression>
+      </bpmn:sequenceFlow>
+      <bpmn:sequenceFlow id="Flow_Fraud_GiftCard" name="gift card" sourceRef="Gateway_FraudSplit" targetRef="Task_CheckGiftCard">
+        <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=giftCardCode != null</bpmn:conditionExpression>
+      </bpmn:sequenceFlow>
+      <bpmn:sequenceFlow id="Flow_Fraud_None" name="no check applies" sourceRef="Gateway_FraudSplit" targetRef="Gateway_FraudJoin" />
+      <bpmn:sequenceFlow id="Flow_CheckEmail_Blocked" sourceRef="Task_CheckEmail" targetRef="Gateway_EmailBlocked" />
+      <bpmn:sequenceFlow id="Flow_EmailBlocked_Yes" name="yes" sourceRef="Gateway_EmailBlocked" targetRef="End_Blocklisted">
+        <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=emailCheck.blocked = true</bpmn:conditionExpression>
+      </bpmn:sequenceFlow>
+      <bpmn:sequenceFlow id="Flow_EmailBlocked_No" name="no" sourceRef="Gateway_EmailBlocked" targetRef="Gateway_FraudJoin" />
+      <bpmn:sequenceFlow id="Flow_CheckVelocity_Join" sourceRef="Task_CheckVelocity" targetRef="Gateway_FraudJoin" />
+      <bpmn:sequenceFlow id="Flow_CheckGiftCard_Join" sourceRef="Task_CheckGiftCard" targetRef="Gateway_FraudJoin" />
+      <bpmn:sequenceFlow id="Flow_FraudJoin_End" sourceRef="Gateway_FraudJoin" targetRef="End_FraudChecksDone" />
+    </bpmn:subProcess>
+
+    <bpmn:exclusiveGateway id="Gateway_FraudBlocked" name="Blocked?" default="Flow_FraudBlocked_No">
+      <bpmn:incoming>Flow_Fraud_Blocked</bpmn:incoming>
+      <bpmn:outgoing>Flow_FraudBlocked_Yes</bpmn:outgoing>
+      <bpmn:outgoing>Flow_FraudBlocked_No</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+
+    <bpmn:intermediateThrowEvent id="Event_UndoBlocked" name="Undo (stock, promo code)">
+      <bpmn:incoming>Flow_FraudBlocked_Yes</bpmn:incoming>
+      <bpmn:outgoing>Flow_UndoBlocked_Notify</bpmn:outgoing>
+      <bpmn:compensateEventDefinition id="CompensateEventDefinition_Event_UndoBlocked" />
+    </bpmn:intermediateThrowEvent>
+
+    <bpmn:serviceTask id="Task_NotifyBlocked" name="Notify customer: order blocked">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="notify-customer" retries="3" />
+        <zeebe:taskHeaders>
+          <zeebe:header key="template" value="ORDER_BLOCKED" />
+        </zeebe:taskHeaders>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_UndoBlocked_Notify</bpmn:incoming>
+      <bpmn:outgoing>Flow_NotifyBlocked_End</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:endEvent id="End_Blocked" name="Order blocked (fraud)">
+      <bpmn:incoming>Flow_NotifyBlocked_End</bpmn:incoming>
+    </bpmn:endEvent>
+
     <!-- ===== DMN decision ===== -->
     <bpmn:businessRuleTask id="Task_DecideApproval" name="Decide if approval is needed">
       <bpmn:extensionElements>
         <zeebe:calledDecision decisionId="order-approval" resultVariable="needsApproval" />
       </bpmn:extensionElements>
-      <bpmn:incoming>Flow_InStock_Yes</bpmn:incoming>
+      <bpmn:incoming>Flow_FraudBlocked_No</bpmn:incoming>
       <bpmn:outgoing>Flow_Decide_NeedsApproval</bpmn:outgoing>
     </bpmn:businessRuleTask>
 
@@ -622,7 +743,7 @@
     <bpmn:sequenceFlow id="Flow_JoinReserve_Reserve" sourceRef="Gateway_JoinReserve" targetRef="Task_ReserveStock" />
     <bpmn:sequenceFlow id="Flow_Reserve_Check" sourceRef="Task_ReserveStock" targetRef="Task_CheckReservations" />
     <bpmn:sequenceFlow id="Flow_Check_InStock" sourceRef="Task_CheckReservations" targetRef="Gateway_InStock" />
-    <bpmn:sequenceFlow id="Flow_InStock_Yes" name="yes" sourceRef="Gateway_InStock" targetRef="Task_DecideApproval">
+    <bpmn:sequenceFlow id="Flow_InStock_Yes" name="yes" sourceRef="Gateway_InStock" targetRef="SubProcess_FraudChecks">
       <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=stockCheck.inStock = true</bpmn:conditionExpression>
     </bpmn:sequenceFlow>
     <bpmn:sequenceFlow id="Flow_InStock_No" name="no" sourceRef="Gateway_InStock" targetRef="Gateway_CanBackorder" />
@@ -640,6 +761,13 @@
     <bpmn:sequenceFlow id="Flow_JoinGiveUp_Release" sourceRef="Gateway_JoinGiveUp" targetRef="Event_ReleaseNoStock" />
     <bpmn:sequenceFlow id="Flow_ReleaseNoStock_Notify" sourceRef="Event_ReleaseNoStock" targetRef="Task_NotifyOutOfStock" />
     <bpmn:sequenceFlow id="Flow_NotifyOutOfStock_End" sourceRef="Task_NotifyOutOfStock" targetRef="End_OutOfStock" />
+    <bpmn:sequenceFlow id="Flow_Fraud_Blocked" sourceRef="SubProcess_FraudChecks" targetRef="Gateway_FraudBlocked" />
+    <bpmn:sequenceFlow id="Flow_FraudBlocked_Yes" name="yes" sourceRef="Gateway_FraudBlocked" targetRef="Event_UndoBlocked">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=fraudCheck.blocked = true</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_FraudBlocked_No" name="no" sourceRef="Gateway_FraudBlocked" targetRef="Task_DecideApproval" />
+    <bpmn:sequenceFlow id="Flow_UndoBlocked_Notify" sourceRef="Event_UndoBlocked" targetRef="Task_NotifyBlocked" />
+    <bpmn:sequenceFlow id="Flow_NotifyBlocked_End" sourceRef="Task_NotifyBlocked" targetRef="End_Blocked" />
     <bpmn:sequenceFlow id="Flow_Decide_NeedsApproval" sourceRef="Task_DecideApproval" targetRef="Gateway_NeedsApproval" />
     <bpmn:sequenceFlow id="Flow_NeedsApproval_Yes" name="yes" sourceRef="Gateway_NeedsApproval" targetRef="Task_AiRiskReview">
       <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=needsApproval = true</bpmn:conditionExpression>
@@ -725,105 +853,154 @@
       <bpmndi:BPMNShape id="Gateway_InStock_di" bpmnElement="Gateway_InStock" isMarkerVisible="true">
         <dc:Bounds x="1085" y="235" width="50" height="50" />
       </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="SubProcess_FraudChecks_di" bpmnElement="SubProcess_FraudChecks" isExpanded="true">
+        <dc:Bounds x="1170" y="150" width="620" height="420" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Start_FraudChecks_di" bpmnElement="Start_FraudChecks">
+        <dc:Bounds x="1192" y="242" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Gateway_FraudSplit_di" bpmnElement="Gateway_FraudSplit">
+        <dc:Bounds x="1260" y="235" width="50" height="50" />
+        <bpmndi:BPMNLabel><dc:Bounds x="1245" y="205" width="80" height="27" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_CheckEmail_di" bpmnElement="Task_CheckEmail">
+        <dc:Bounds x="1360" y="220" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Gateway_EmailBlocked_di" bpmnElement="Gateway_EmailBlocked">
+        <dc:Bounds x="1500" y="235" width="50" height="50" />
+        <bpmndi:BPMNLabel><dc:Bounds x="1556" y="270" width="60" height="14" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="End_Blocklisted_di" bpmnElement="End_Blocklisted">
+        <dc:Bounds x="1507" y="167" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="1550" y="178" width="76" height="14" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_CheckVelocity_di" bpmnElement="Task_CheckVelocity">
+        <dc:Bounds x="1360" y="340" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_CheckGiftCard_di" bpmnElement="Task_CheckGiftCard">
+        <dc:Bounds x="1360" y="440" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Gateway_FraudJoin_di" bpmnElement="Gateway_FraudJoin">
+        <dc:Bounds x="1660" y="235" width="50" height="50" />
+        <bpmndi:BPMNLabel><dc:Bounds x="1640" y="205" width="90" height="27" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="End_FraudChecksDone_di" bpmnElement="End_FraudChecksDone">
+        <dc:Bounds x="1742" y="242" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Gateway_FraudBlocked_di" bpmnElement="Gateway_FraudBlocked">
+        <dc:Bounds x="1830" y="235" width="50" height="50" />
+        <bpmndi:BPMNLabel><dc:Bounds x="1833" y="205" width="44" height="14" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Event_UndoBlocked_di" bpmnElement="Event_UndoBlocked">
+        <dc:Bounds x="1837" y="332" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="1882" y="336" width="80" height="27" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_NotifyBlocked_di" bpmnElement="Task_NotifyBlocked">
+        <dc:Bounds x="1805" y="410" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="End_Blocked_di" bpmnElement="End_Blocked">
+        <dc:Bounds x="1837" y="527" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="1882" y="538" width="70" height="27" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Task_DecideApproval_di" bpmnElement="Task_DecideApproval">
-        <dc:Bounds x="1190" y="220" width="100" height="80" />
+        <dc:Bounds x="1930" y="220" width="100" height="80" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Gateway_NeedsApproval_di" bpmnElement="Gateway_NeedsApproval" isMarkerVisible="true">
-        <dc:Bounds x="1345" y="235" width="50" height="50" />
+        <dc:Bounds x="2085" y="235" width="50" height="50" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Task_AiRiskReview_di" bpmnElement="Task_AiRiskReview">
-        <dc:Bounds x="1320" y="390" width="100" height="80" />
+        <dc:Bounds x="2060" y="390" width="100" height="80" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Task_MarkAiUnavailable_di" bpmnElement="Task_MarkAiUnavailable">
-        <dc:Bounds x="1320" y="530" width="100" height="80" />
+        <dc:Bounds x="2060" y="530" width="100" height="80" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Gateway_JoinAi_di" bpmnElement="Gateway_JoinAi" isMarkerVisible="true">
-        <dc:Bounds x="1475" y="405" width="50" height="50" />
+        <dc:Bounds x="2215" y="405" width="50" height="50" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Timer_RemindApprovers_di" bpmnElement="Timer_RemindApprovers">
-        <dc:Bounds x="1637" y="452" width="36" height="36" />
-        <bpmndi:BPMNLabel><dc:Bounds x="1680" y="473" width="70" height="14" /></bpmndi:BPMNLabel>
+        <dc:Bounds x="2377" y="452" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="2420" y="473" width="70" height="14" /></bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Task_RemindApprovers_di" bpmnElement="Task_RemindApprovers">
-        <dc:Bounds x="1720" y="490" width="100" height="70" />
+        <dc:Bounds x="2460" y="490" width="100" height="70" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="End_ApproversReminded_di" bpmnElement="End_ApproversReminded">
-        <dc:Bounds x="1852" y="507" width="36" height="36" />
-        <bpmndi:BPMNLabel><dc:Bounds x="1846" y="550" width="49" height="14" /></bpmndi:BPMNLabel>
+        <dc:Bounds x="2592" y="507" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="2586" y="550" width="49" height="14" /></bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Timer_ApprovalOverdue_di" bpmnElement="Timer_ApprovalOverdue">
-        <dc:Bounds x="1582" y="452" width="36" height="36" />
-        <bpmndi:BPMNLabel><dc:Bounds x="1520" y="495" width="60" height="27" /></bpmndi:BPMNLabel>
+        <dc:Bounds x="2322" y="452" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="2260" y="495" width="60" height="27" /></bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Task_EscalateApproval_di" bpmnElement="Task_EscalateApproval">
-        <dc:Bounds x="1720" y="585" width="100" height="70" />
+        <dc:Bounds x="2460" y="585" width="100" height="70" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="End_HandedOver_di" bpmnElement="End_HandedOver">
-        <dc:Bounds x="1852" y="602" width="36" height="36" />
-        <bpmndi:BPMNLabel><dc:Bounds x="1840" y="645" width="62" height="14" /></bpmndi:BPMNLabel>
+        <dc:Bounds x="2592" y="602" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="2580" y="645" width="62" height="14" /></bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="UserTask_ApproveOrder_di" bpmnElement="UserTask_ApproveOrder">
-        <dc:Bounds x="1570" y="390" width="100" height="80" />
+        <dc:Bounds x="2310" y="390" width="100" height="80" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Gateway_Approved_di" bpmnElement="Gateway_Approved" isMarkerVisible="true">
-        <dc:Bounds x="1925" y="405" width="50" height="50" />
+        <dc:Bounds x="2665" y="405" width="50" height="50" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Task_NotifyRejected_di" bpmnElement="Task_NotifyRejected">
-        <dc:Bounds x="1900" y="530" width="100" height="80" />
+        <dc:Bounds x="2640" y="530" width="100" height="80" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="End_Rejected_di" bpmnElement="End_Rejected">
-        <dc:Bounds x="2052" y="552" width="36" height="36" />
+        <dc:Bounds x="2792" y="552" width="36" height="36" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Gateway_JoinApproval_di" bpmnElement="Gateway_JoinApproval" isMarkerVisible="true">
-        <dc:Bounds x="2025" y="235" width="50" height="50" />
+        <dc:Bounds x="2765" y="235" width="50" height="50" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Task_RedeemGiftCard_di" bpmnElement="Task_RedeemGiftCard">
-        <dc:Bounds x="2120" y="220" width="100" height="80" />
+        <dc:Bounds x="2860" y="220" width="100" height="80" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Boundary_RestoreGiftCardOnCompensation_di" bpmnElement="Boundary_RestoreGiftCardOnCompensation">
-        <dc:Bounds x="2152" y="282" width="36" height="36" />
+        <dc:Bounds x="2892" y="282" width="36" height="36" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Task_RestoreGiftCard_di" bpmnElement="Task_RestoreGiftCard">
-        <dc:Bounds x="2120" y="390" width="100" height="80" />
+        <dc:Bounds x="2860" y="390" width="100" height="80" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Gateway_CardNeeded_di" bpmnElement="Gateway_CardNeeded" isMarkerVisible="true">
-        <dc:Bounds x="2265" y="235" width="50" height="50" />
+        <dc:Bounds x="3005" y="235" width="50" height="50" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Gateway_JoinPaid_di" bpmnElement="Gateway_JoinPaid" isMarkerVisible="true">
-        <dc:Bounds x="2505" y="235" width="50" height="50" />
+        <dc:Bounds x="3245" y="235" width="50" height="50" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Task_ChargeCard_di" bpmnElement="Task_ChargeCard">
-        <dc:Bounds x="2360" y="220" width="100" height="80" />
+        <dc:Bounds x="3100" y="220" width="100" height="80" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Task_NotifyPaymentFailed_di" bpmnElement="Task_NotifyPaymentFailed">
-        <dc:Bounds x="2360" y="20" width="100" height="80" />
+        <dc:Bounds x="3100" y="20" width="100" height="80" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="End_PaymentFailed_di" bpmnElement="End_PaymentFailed">
-        <dc:Bounds x="2512" y="42" width="36" height="36" />
+        <dc:Bounds x="3252" y="42" width="36" height="36" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Task_RefundPayment_di" bpmnElement="Task_RefundPayment">
-        <dc:Bounds x="2360" y="390" width="100" height="80" />
+        <dc:Bounds x="3100" y="390" width="100" height="80" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Task_GetUsdAmount_di" bpmnElement="Task_GetUsdAmount">
-        <dc:Bounds x="2680" y="220" width="100" height="80" />
+        <dc:Bounds x="3420" y="220" width="100" height="80" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Gateway_JoinRate_di" bpmnElement="Gateway_JoinRate" isMarkerVisible="true">
-        <dc:Bounds x="2825" y="235" width="50" height="50" />
+        <dc:Bounds x="3565" y="235" width="50" height="50" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="CallActivity_ShipAndDeliver_di" bpmnElement="CallActivity_ShipAndDeliver">
-        <dc:Bounds x="2920" y="220" width="100" height="80" />
+        <dc:Bounds x="3660" y="220" width="100" height="80" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Task_NotifyDelayed_di" bpmnElement="Task_NotifyDelayed">
-        <dc:Bounds x="2920" y="390" width="100" height="80" />
+        <dc:Bounds x="3660" y="390" width="100" height="80" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="End_DelayCommunicated_di" bpmnElement="End_DelayCommunicated">
-        <dc:Bounds x="3072" y="412" width="36" height="36" />
+        <dc:Bounds x="3812" y="412" width="36" height="36" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Task_NotifyCompleted_di" bpmnElement="Task_NotifyCompleted">
-        <dc:Bounds x="3080" y="220" width="100" height="80" />
+        <dc:Bounds x="3820" y="220" width="100" height="80" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="End_Completed_di" bpmnElement="End_Completed">
-        <dc:Bounds x="3242" y="242" width="36" height="36" />
+        <dc:Bounds x="3982" y="242" width="36" height="36" />
       </bpmndi:BPMNShape>
 
       <bpmndi:BPMNShape id="EventSubProcess_ProductRecalled_di" bpmnElement="EventSubProcess_ProductRecalled" isExpanded="true">
@@ -905,19 +1082,19 @@
       </bpmndi:BPMNShape>
 
       <bpmndi:BPMNShape id="Boundary_AiUnavailable_di" bpmnElement="Boundary_AiUnavailable">
-        <dc:Bounds x="1352" y="452" width="36" height="36" />
+        <dc:Bounds x="2092" y="452" width="36" height="36" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Boundary_CardDeclined_di" bpmnElement="Boundary_CardDeclined">
-        <dc:Bounds x="2392" y="202" width="36" height="36" />
+        <dc:Bounds x="3132" y="202" width="36" height="36" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Boundary_RefundOnCompensation_di" bpmnElement="Boundary_RefundOnCompensation">
-        <dc:Bounds x="2392" y="282" width="36" height="36" />
+        <dc:Bounds x="3132" y="282" width="36" height="36" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Boundary_RateUnavailable_di" bpmnElement="Boundary_RateUnavailable">
-        <dc:Bounds x="2712" y="282" width="36" height="36" />
+        <dc:Bounds x="3452" y="282" width="36" height="36" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Boundary_DeliveryLate_di" bpmnElement="Boundary_DeliveryLate">
-        <dc:Bounds x="2952" y="282" width="36" height="36" />
+        <dc:Bounds x="3692" y="282" width="36" height="36" />
       </bpmndi:BPMNShape>
 
       <bpmndi:BPMNShape id="Boundary_ReleaseOnCompensation_di" bpmnElement="Boundary_ReleaseOnCompensation">
@@ -927,22 +1104,22 @@
         <dc:Bounds x="780" y="390" width="100" height="80" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Event_ReleaseRejected_di" bpmnElement="Event_ReleaseRejected">
-        <dc:Bounds x="1932" y="474" width="36" height="36" />
+        <dc:Bounds x="2672" y="474" width="36" height="36" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Event_ReleasePaymentFailed_di" bpmnElement="Event_ReleasePaymentFailed">
-        <dc:Bounds x="2392" y="133" width="36" height="36" />
+        <dc:Bounds x="3132" y="133" width="36" height="36" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNEdge id="Flow_ReleaseRejected_Notify_di" bpmnElement="Flow_ReleaseRejected_Notify">
-        <di:waypoint x="1950" y="510" /><di:waypoint x="1950" y="530" />
+        <di:waypoint x="2690" y="510" /><di:waypoint x="2690" y="530" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_ReleasePaymentFailed_Notify_di" bpmnElement="Flow_ReleasePaymentFailed_Notify">
-        <di:waypoint x="2410" y="133" /><di:waypoint x="2410" y="100" />
+        <di:waypoint x="3150" y="133" /><di:waypoint x="3150" y="100" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Association_Release_di" bpmnElement="Association_Release">
         <di:waypoint x="830" y="318" /><di:waypoint x="830" y="390" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Association_Refund_di" bpmnElement="Association_Refund">
-        <di:waypoint x="2410" y="318" /><di:waypoint x="2410" y="390" />
+        <di:waypoint x="3150" y="318" /><di:waypoint x="3150" y="390" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_Start_Register_di" bpmnElement="Flow_Start_Register">
         <di:waypoint x="188" y="260" /><di:waypoint x="230" y="260" />
@@ -976,101 +1153,157 @@
       <bpmndi:BPMNEdge id="Flow_Check_InStock_di" bpmnElement="Flow_Check_InStock">
         <di:waypoint x="1030" y="260" /><di:waypoint x="1085" y="260" />
       </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_FraudStart_Split_di" bpmnElement="Flow_FraudStart_Split">
+        <di:waypoint x="1228" y="260" /><di:waypoint x="1260" y="260" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Fraud_Email_di" bpmnElement="Flow_Fraud_Email">
+        <di:waypoint x="1310" y="260" /><di:waypoint x="1360" y="260" />
+        <bpmndi:BPMNLabel><dc:Bounds x="1306" y="230" width="50" height="27" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Fraud_Velocity_di" bpmnElement="Flow_Fraud_Velocity">
+        <di:waypoint x="1285" y="285" /><di:waypoint x="1285" y="380" /><di:waypoint x="1360" y="380" />
+        <bpmndi:BPMNLabel><dc:Bounds x="1290" y="360" width="66" height="14" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Fraud_GiftCard_di" bpmnElement="Flow_Fraud_GiftCard">
+        <di:waypoint x="1285" y="285" /><di:waypoint x="1285" y="480" /><di:waypoint x="1360" y="480" />
+        <bpmndi:BPMNLabel><dc:Bounds x="1300" y="460" width="40" height="14" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Fraud_None_di" bpmnElement="Flow_Fraud_None">
+        <di:waypoint x="1285" y="285" /><di:waypoint x="1285" y="545" /><di:waypoint x="1685" y="545" /><di:waypoint x="1685" y="285" />
+        <bpmndi:BPMNLabel><dc:Bounds x="1440" y="527" width="84" height="14" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_CheckEmail_Blocked_di" bpmnElement="Flow_CheckEmail_Blocked">
+        <di:waypoint x="1460" y="260" /><di:waypoint x="1500" y="260" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_EmailBlocked_Yes_di" bpmnElement="Flow_EmailBlocked_Yes">
+        <di:waypoint x="1525" y="235" /><di:waypoint x="1525" y="203" />
+        <bpmndi:BPMNLabel><dc:Bounds x="1530" y="212" width="18" height="14" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_EmailBlocked_No_di" bpmnElement="Flow_EmailBlocked_No">
+        <di:waypoint x="1550" y="260" /><di:waypoint x="1660" y="260" />
+        <bpmndi:BPMNLabel><dc:Bounds x="1598" y="242" width="14" height="14" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_CheckVelocity_Join_di" bpmnElement="Flow_CheckVelocity_Join">
+        <di:waypoint x="1460" y="380" /><di:waypoint x="1685" y="380" /><di:waypoint x="1685" y="285" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_CheckGiftCard_Join_di" bpmnElement="Flow_CheckGiftCard_Join">
+        <di:waypoint x="1460" y="480" /><di:waypoint x="1685" y="480" /><di:waypoint x="1685" y="285" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_FraudJoin_End_di" bpmnElement="Flow_FraudJoin_End">
+        <di:waypoint x="1710" y="260" /><di:waypoint x="1742" y="260" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Fraud_Blocked_di" bpmnElement="Flow_Fraud_Blocked">
+        <di:waypoint x="1790" y="260" /><di:waypoint x="1830" y="260" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_FraudBlocked_Yes_di" bpmnElement="Flow_FraudBlocked_Yes">
+        <di:waypoint x="1855" y="285" /><di:waypoint x="1855" y="332" />
+        <bpmndi:BPMNLabel><dc:Bounds x="1860" y="300" width="18" height="14" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_FraudBlocked_No_di" bpmnElement="Flow_FraudBlocked_No">
+        <di:waypoint x="1880" y="260" /><di:waypoint x="1930" y="260" />
+        <bpmndi:BPMNLabel><dc:Bounds x="1898" y="242" width="14" height="14" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_UndoBlocked_Notify_di" bpmnElement="Flow_UndoBlocked_Notify">
+        <di:waypoint x="1855" y="368" /><di:waypoint x="1855" y="410" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_NotifyBlocked_End_di" bpmnElement="Flow_NotifyBlocked_End">
+        <di:waypoint x="1855" y="490" /><di:waypoint x="1855" y="527" />
+      </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_InStock_Yes_di" bpmnElement="Flow_InStock_Yes">
-        <di:waypoint x="1135" y="260" /><di:waypoint x="1190" y="260" />
+        <di:waypoint x="1135" y="260" /><di:waypoint x="1170" y="260" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_Decide_NeedsApproval_di" bpmnElement="Flow_Decide_NeedsApproval">
-        <di:waypoint x="1290" y="260" /><di:waypoint x="1345" y="260" />
+        <di:waypoint x="2030" y="260" /><di:waypoint x="2085" y="260" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_NeedsApproval_Yes_di" bpmnElement="Flow_NeedsApproval_Yes">
-        <di:waypoint x="1370" y="285" /><di:waypoint x="1370" y="390" />
+        <di:waypoint x="2110" y="285" /><di:waypoint x="2110" y="390" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_NeedsApproval_No_di" bpmnElement="Flow_NeedsApproval_No">
-        <di:waypoint x="1395" y="260" /><di:waypoint x="2025" y="260" />
+        <di:waypoint x="2135" y="260" /><di:waypoint x="2765" y="260" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_Ai_JoinAi_di" bpmnElement="Flow_Ai_JoinAi">
-        <di:waypoint x="1420" y="430" /><di:waypoint x="1475" y="430" />
+        <di:waypoint x="2160" y="430" /><di:waypoint x="2215" y="430" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_AiUnavailable_di" bpmnElement="Flow_AiUnavailable">
-        <di:waypoint x="1370" y="488" /><di:waypoint x="1370" y="530" />
+        <di:waypoint x="2110" y="488" /><di:waypoint x="2110" y="530" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_MarkAi_JoinAi_di" bpmnElement="Flow_MarkAi_JoinAi">
-        <di:waypoint x="1420" y="570" /><di:waypoint x="1500" y="570" /><di:waypoint x="1500" y="455" />
+        <di:waypoint x="2160" y="570" /><di:waypoint x="2240" y="570" /><di:waypoint x="2240" y="455" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_JoinAi_Approve_di" bpmnElement="Flow_JoinAi_Approve">
-        <di:waypoint x="1525" y="430" /><di:waypoint x="1570" y="430" />
+        <di:waypoint x="2265" y="430" /><di:waypoint x="2310" y="430" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_RemindApprovers_di" bpmnElement="Flow_RemindApprovers">
-        <di:waypoint x="1655" y="488" /><di:waypoint x="1655" y="525" /><di:waypoint x="1720" y="525" />
+        <di:waypoint x="2395" y="488" /><di:waypoint x="2395" y="525" /><di:waypoint x="2460" y="525" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_Reminded_End_di" bpmnElement="Flow_Reminded_End">
-        <di:waypoint x="1820" y="525" /><di:waypoint x="1852" y="525" />
+        <di:waypoint x="2560" y="525" /><di:waypoint x="2592" y="525" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_ApprovalOverdue_di" bpmnElement="Flow_ApprovalOverdue">
-        <di:waypoint x="1600" y="488" /><di:waypoint x="1600" y="620" /><di:waypoint x="1720" y="620" />
+        <di:waypoint x="2340" y="488" /><di:waypoint x="2340" y="620" /><di:waypoint x="2460" y="620" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_Escalated_End_di" bpmnElement="Flow_Escalated_End">
-        <di:waypoint x="1820" y="620" /><di:waypoint x="1852" y="620" />
+        <di:waypoint x="2560" y="620" /><di:waypoint x="2592" y="620" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_Approve_Approved_di" bpmnElement="Flow_Approve_Approved">
-        <di:waypoint x="1670" y="430" /><di:waypoint x="1925" y="430" />
+        <di:waypoint x="2410" y="430" /><di:waypoint x="2665" y="430" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_Approved_Yes_di" bpmnElement="Flow_Approved_Yes">
-        <di:waypoint x="1975" y="430" /><di:waypoint x="2050" y="430" /><di:waypoint x="2050" y="285" />
+        <di:waypoint x="2715" y="430" /><di:waypoint x="2790" y="430" /><di:waypoint x="2790" y="285" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_Approved_No_di" bpmnElement="Flow_Approved_No">
-        <di:waypoint x="1950" y="455" /><di:waypoint x="1950" y="474" />
+        <di:waypoint x="2690" y="455" /><di:waypoint x="2690" y="474" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_NotifyRejected_End_di" bpmnElement="Flow_NotifyRejected_End">
-        <di:waypoint x="2000" y="570" /><di:waypoint x="2052" y="570" />
+        <di:waypoint x="2740" y="570" /><di:waypoint x="2792" y="570" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_JoinApproval_Charge_di" bpmnElement="Flow_JoinApproval_Charge">
-        <di:waypoint x="2075" y="260" /><di:waypoint x="2120" y="260" />
+        <di:waypoint x="2815" y="260" /><di:waypoint x="2860" y="260" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_CardDeclined_di" bpmnElement="Flow_CardDeclined">
-        <di:waypoint x="2410" y="202" /><di:waypoint x="2410" y="169" />
+        <di:waypoint x="3150" y="202" /><di:waypoint x="3150" y="169" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_NotifyPaymentFailed_End_di" bpmnElement="Flow_NotifyPaymentFailed_End">
-        <di:waypoint x="2460" y="60" /><di:waypoint x="2512" y="60" />
+        <di:waypoint x="3200" y="60" /><di:waypoint x="3252" y="60" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_Charge_Rate_di" bpmnElement="Flow_Charge_Rate">
-        <di:waypoint x="2460" y="260" /><di:waypoint x="2505" y="260" />
+        <di:waypoint x="3200" y="260" /><di:waypoint x="3245" y="260" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_JoinPaid_Rate_di" bpmnElement="Flow_JoinPaid_Rate">
-        <di:waypoint x="2555" y="260" /><di:waypoint x="2680" y="260" />
+        <di:waypoint x="3295" y="260" /><di:waypoint x="3420" y="260" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_GiftCard_CardNeeded_di" bpmnElement="Flow_GiftCard_CardNeeded">
-        <di:waypoint x="2220" y="260" /><di:waypoint x="2265" y="260" />
+        <di:waypoint x="2960" y="260" /><di:waypoint x="3005" y="260" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_CardNeeded_Yes_di" bpmnElement="Flow_CardNeeded_Yes">
-        <di:waypoint x="2315" y="260" /><di:waypoint x="2360" y="260" />
+        <di:waypoint x="3055" y="260" /><di:waypoint x="3100" y="260" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_CardNeeded_No_di" bpmnElement="Flow_CardNeeded_No">
-        <di:waypoint x="2290" y="285" /><di:waypoint x="2290" y="350" /><di:waypoint x="2530" y="350" /><di:waypoint x="2530" y="285" />
+        <di:waypoint x="3030" y="285" /><di:waypoint x="3030" y="350" /><di:waypoint x="3270" y="350" /><di:waypoint x="3270" y="285" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Association_RestoreGiftCard_di" bpmnElement="Association_RestoreGiftCard">
-        <di:waypoint x="2170" y="318" /><di:waypoint x="2170" y="390" />
+        <di:waypoint x="2910" y="318" /><di:waypoint x="2910" y="390" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_Rate_JoinRate_di" bpmnElement="Flow_Rate_JoinRate">
-        <di:waypoint x="2780" y="260" /><di:waypoint x="2825" y="260" />
+        <di:waypoint x="3520" y="260" /><di:waypoint x="3565" y="260" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_RateUnavailable_di" bpmnElement="Flow_RateUnavailable">
-        <di:waypoint x="2730" y="318" /><di:waypoint x="2730" y="360" /><di:waypoint x="2850" y="360" /><di:waypoint x="2850" y="285" />
+        <di:waypoint x="3470" y="318" /><di:waypoint x="3470" y="360" /><di:waypoint x="3590" y="360" /><di:waypoint x="3590" y="285" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_JoinRate_Ship_di" bpmnElement="Flow_JoinRate_Ship">
-        <di:waypoint x="2875" y="260" /><di:waypoint x="2920" y="260" />
+        <di:waypoint x="3615" y="260" /><di:waypoint x="3660" y="260" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_DeliveryLate_di" bpmnElement="Flow_DeliveryLate">
-        <di:waypoint x="2970" y="318" /><di:waypoint x="2970" y="390" />
+        <di:waypoint x="3710" y="318" /><di:waypoint x="3710" y="390" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_NotifyDelayed_End_di" bpmnElement="Flow_NotifyDelayed_End">
-        <di:waypoint x="3020" y="430" /><di:waypoint x="3072" y="430" />
+        <di:waypoint x="3760" y="430" /><di:waypoint x="3812" y="430" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_Ship_NotifyCompleted_di" bpmnElement="Flow_Ship_NotifyCompleted">
-        <di:waypoint x="3020" y="260" /><di:waypoint x="3080" y="260" />
+        <di:waypoint x="3760" y="260" /><di:waypoint x="3820" y="260" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_NotifyCompleted_End_di" bpmnElement="Flow_NotifyCompleted_End">
-        <di:waypoint x="3180" y="260" /><di:waypoint x="3242" y="260" />
+        <di:waypoint x="3920" y="260" /><di:waypoint x="3982" y="260" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_Cancel_Undo_di" bpmnElement="Flow_Cancel_Undo">
         <di:waypoint x="1546" y="780" /><di:waypoint x="1602" y="780" />
@@ -1111,18 +1344,18 @@
         <bpmndi:BPMNLabel><dc:Bounds x="795" y="5" width="90" height="14" /></bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Gateway_JoinGiveUp_di" bpmnElement="Gateway_JoinGiveUp" isMarkerVisible="true">
-        <dc:Bounds x="1160" y="105" width="50" height="50" />
+        <dc:Bounds x="1900" y="105" width="50" height="50" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Event_ReleaseNoStock_di" bpmnElement="Event_ReleaseNoStock">
-        <dc:Bounds x="1252" y="112" width="36" height="36" />
-        <bpmndi:BPMNLabel><dc:Bounds x="1230" y="155" width="80" height="27" /></bpmndi:BPMNLabel>
+        <dc:Bounds x="1992" y="112" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="1970" y="155" width="80" height="27" /></bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Task_NotifyOutOfStock_di" bpmnElement="Task_NotifyOutOfStock">
-        <dc:Bounds x="1320" y="90" width="100" height="80" />
+        <dc:Bounds x="2060" y="90" width="100" height="80" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="End_OutOfStock_di" bpmnElement="End_OutOfStock">
-        <dc:Bounds x="1472" y="112" width="36" height="36" />
-        <bpmndi:BPMNLabel><dc:Bounds x="1448" y="155" width="84" height="27" /></bpmndi:BPMNLabel>
+        <dc:Bounds x="2212" y="112" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="2188" y="155" width="84" height="27" /></bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNEdge id="Flow_Price_Reserve_di" bpmnElement="Flow_Price_Reserve">
         <di:waypoint x="630" y="260" /><di:waypoint x="675" y="260" />
@@ -1139,7 +1372,7 @@
         <bpmndi:BPMNLabel><dc:Bounds x="1060" y="112" width="19" height="14" /></bpmndi:BPMNLabel>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_CanBackorder_No_di" bpmnElement="Flow_CanBackorder_No">
-        <di:waypoint x="1135" y="130" /><di:waypoint x="1160" y="130" />
+        <di:waypoint x="1135" y="130" /><di:waypoint x="1900" y="130" />
         <bpmndi:BPMNLabel><dc:Bounds x="1138" y="112" width="15" height="14" /></bpmndi:BPMNLabel>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_PlaceBackorder_Notify_di" bpmnElement="Flow_PlaceBackorder_Notify">
@@ -1161,16 +1394,16 @@
         <di:waypoint x="770" y="105" /><di:waypoint x="770" y="58" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_Deadline_GiveUp_di" bpmnElement="Flow_Deadline_GiveUp">
-        <di:waypoint x="788" y="40" /><di:waypoint x="1185" y="40" /><di:waypoint x="1185" y="105" />
+        <di:waypoint x="788" y="40" /><di:waypoint x="1925" y="40" /><di:waypoint x="1925" y="105" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_JoinGiveUp_Release_di" bpmnElement="Flow_JoinGiveUp_Release">
-        <di:waypoint x="1210" y="130" /><di:waypoint x="1252" y="130" />
+        <di:waypoint x="1950" y="130" /><di:waypoint x="1992" y="130" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_ReleaseNoStock_Notify_di" bpmnElement="Flow_ReleaseNoStock_Notify">
-        <di:waypoint x="1288" y="130" /><di:waypoint x="1320" y="130" />
+        <di:waypoint x="2028" y="130" /><di:waypoint x="2060" y="130" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_NotifyOutOfStock_End_di" bpmnElement="Flow_NotifyOutOfStock_End">
-        <di:waypoint x="1420" y="130" /><di:waypoint x="1472" y="130" />
+        <di:waypoint x="2160" y="130" /><di:waypoint x="2212" y="130" />
       </bpmndi:BPMNEdge>
     </bpmndi:BPMNPlane>
   </bpmndi:BPMNDiagram>

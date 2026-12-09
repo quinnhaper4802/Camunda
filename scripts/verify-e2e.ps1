@@ -75,6 +75,9 @@ function Post-Action($orderId, $action) {
 
 $item = @(@{ sku = "SKU-1"; quantity = 1 })
 $email = "anna@example.com"
+# The script places many orders from $email within minutes, which the fraud velocity check (from 500 EUR)
+# would flag; the VIP order that must skip approval therefore gets an address of its own.
+$vipEmail = "vip-$(Get-Random -Maximum 99999999)@example.com"
 
 Write-Host "`nAPI basics"
 Check "401 without credentials" ((Get-StatusCode GET "$BaseUrl/orders" $null @{}) -eq 401)
@@ -90,7 +93,7 @@ $happy    = New-Order @{ customerEmail = $email; amount = 250; items = @(@{ sku 
 $oos      = New-Order @{ customerEmail = $email; amount = 100; items = @(@{ sku = "SKU-1"; quantity = 1 }, @{ sku = "OOS-9"; quantity = 1 }) }
 $approval = New-Order @{ customerEmail = $email; amount = 5000; items = $item }
 $approve  = New-Order @{ customerEmail = $email; amount = 4000; items = $item }
-$vip      = New-Order @{ customerEmail = $email; amount = 5000; customerTier = "VIP"; items = $item }
+$vip      = New-Order @{ customerEmail = $vipEmail; amount = 5000; customerTier = "VIP"; items = $item }
 $declined = New-Order @{ customerEmail = $email; amount = 80; paymentMethod = "DECLINED-CARD"; items = $item }
 $refund   = New-Order @{ customerEmail = $email; amount = 90; items = $item }
 $outage   = New-Order @{ customerEmail = $email; amount = 60; simulateShippingOutage = $true; items = $item }
@@ -593,7 +596,30 @@ if ($ApprovalEscalationSeconds -le 0) {
   Check "no hand-over when decided in time" (-not $o.order.approvalEscalatedAt)
 }
 
-Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder"
+Write-Host "`n20. Fraud checks (inclusive gateway: only the checks that apply run; terminate end event; DMN)"
+function Fraud-Check($o, $name) { @($o.order.fraudChecks | Where-Object { $_.check -eq $name }) | Select-Object -First 1 }
+$fr = Get-Random -Maximum 99999999
+$frNone  = New-Order @{ customerEmail = "vip-fr$fr@example.com"; customerTier = "VIP"; amount = 100; items = $item }
+$frFlag  = New-Order @{ customerEmail = "sam$fr@mailinator.com"; amount = 100; items = $item }
+$frBlock = New-Order @{ customerEmail = "sam$fr@blocked.test"; amount = 800; items = $item }
+$frFast  = @(1..5 | ForEach-Object { New-Order @{ customerEmail = "fast$fr@yopmail.com"; amount = 20; items = $item } })
+$frTwo   = New-Order @{ customerEmail = "fast$fr@yopmail.com"; amount = 600; items = $item }
+
+$o = Wait-Order $frNone { param($o) Has-Step $o "ReceiveTask_AwaitDelivery" }
+Check "small VIP order: no check applies (default flow), it ships" ((Has-Step $o "ReceiveTask_AwaitDelivery") -and @($o.order.fraudChecks).Count -eq 0)
+$o = Wait-Order $frFlag { param($o) Has-Step $o "UserTask_ApproveOrder" }
+$c = Fraud-Check $o "EMAIL"
+Check "disposable address: only the e-mail check ran, one red flag -> approval even for 100 EUR" ((Has-Step $o "UserTask_ApproveOrder") -and @($o.order.fraudChecks).Count -eq 1 -and $c.flagged -and -not $c.blocked)
+$o = Wait-Order $frBlock { param($o) $o.order.status -eq "REJECTED" }
+$c = Fraud-Check $o "EMAIL"
+Check "blocklisted domain: blocked (terminate end event), customer told" ($o.order.status -eq "REJECTED" -and $o.order.lastNotification -eq "ORDER_BLOCKED" -and $c.blocked)
+Check "blocked order: stock reservation released (compensation)" (@($o.reservations).Count -gt 0 -and @($o.reservations | Where-Object { $_.status -ne "RELEASED" }).Count -eq 0)
+$o = Wait-Order $frTwo { param($o) $o.order.status -eq "REJECTED" }
+Check "5 other orders from a disposable address: velocity + e-mail = two red flags -> blocked" ($o.order.status -eq "REJECTED" -and (Fraud-Check $o "VELOCITY").flagged -and (Fraud-Check $o "EMAIL").flagged)
+# Clean up: the flagged small orders wait for approval; cancel them
+@($frFlag) + $frFast | ForEach-Object { try { Post-Action $_ "cancel" } catch { } }
+
+Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."
 if ($script:failures -gt 0) { Write-Host "`n$($script:failures) check(s) FAILED" -ForegroundColor Red; exit 1 }
 Write-Host "`nAll checks passed" -ForegroundColor Green

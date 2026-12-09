@@ -12,7 +12,7 @@ import org.springframework.validation.annotation.Validated;
 @Validated
 @ConfigurationProperties(prefix = "app")
 public record AppProperties(Security security, Ai ai, Ui ui, Inventory inventory, Returns returns,
-    Backorders backorders, Quotes quotes, Approval approval) {
+    Backorders backorders, Quotes quotes, Approval approval, Fraud fraud) {
 
   /** Credentials for this app's own REST API. */
   public record Security(@NotBlank String username, @NotBlank String password) {}
@@ -46,6 +46,13 @@ public record AppProperties(Security security, Ai ai, Ui ui, Inventory inventory
    * handed over to the managers if nobody decided after escalateAfter (also the task's due date).
    */
   public record Approval(@NotNull Duration remindEvery, @NotNull Duration escalateAfter) {}
+
+  /**
+   * Fraud checks: e-mail domains that are refused outright, and how many other orders from the
+   * same address within the window count as suspicious velocity.
+   */
+  public record Fraud(java.util.List<String> blockedDomains, @Min(1) int velocityLimit,
+      @NotNull Duration velocityWindow) {}
 
   /** Links shown in the web dashboard (they differ between Camunda 8 Run and Docker Compose). */
   public record Ui(@NotBlank String operateUrl, @NotBlank String tasklistUrl, @NotBlank String webhookUrl) {}

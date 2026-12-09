@@ -51,7 +51,10 @@ import org.testcontainers.DockerClientFactory;
  * because no connectors runtime runs in the test; the tests play the approver (user task), the
  * warehouse and the customer (messages) and the clock (timer).
  */
-@SpringBootTest(properties = "spring.datasource.url=jdbc:h2:mem:process-test;DB_CLOSE_DELAY=-1")
+@SpringBootTest(properties = {
+    "spring.datasource.url=jdbc:h2:mem:process-test;DB_CLOSE_DELAY=-1",
+    // All test orders share one address within minutes: keep the velocity check out of the other tests
+    "app.fraud.velocity-limit=1000"})
 @CamundaSpringProcessTest
 @EnabledIf("dockerAvailable")
 class OrderProcessTest {
@@ -183,6 +186,57 @@ class OrderProcessTest {
         .hasActiveElements("CallActivity_ShipAndDeliver")
         .hasNotActivatedElements("UserTask_ApproveOrder", "Task_AiRiskReview")
         .hasVariable("needsApproval", false);
+  }
+
+  // ---------- Fraud checks (inclusive gateway, terminate end event) ----------
+
+  @Test
+  void smallVipOrderNeedsNoFraudCheck() {
+    ProcessInstanceEvent instance = startOrder("ORD-FR1", 100.0, "VIP", "VISA", "SKU-1");
+
+    assertThat(instance)
+        .hasCompletedElements("Gateway_FraudSplit", "Gateway_FraudJoin", "SubProcess_FraudChecks")
+        .hasNotActivatedElements("Task_CheckEmail", "Task_CheckVelocity", "Task_CheckGiftCard")
+        .hasActiveElements("CallActivity_ShipAndDeliver");
+  }
+
+  @Test
+  void oneRedFlagSendsEvenASmallOrderToApproval() {
+    ProcessInstanceEvent instance = startOrderAs("ORD-FR2", "sam@mailinator.com", 100.0, "STANDARD");
+
+    assertThat(instance)
+        .hasCompletedElements("Task_CheckEmail", "SubProcess_FraudChecks")
+        .hasNotActivatedElements("Task_CheckVelocity", "Task_CheckGiftCard", "End_Blocklisted") // under 500 EUR
+        .hasVariable("needsApproval", true)
+        .hasActiveElements("UserTask_ApproveOrder");
+    Assertions.assertThat(orders.get("ORD-FR2").getFraudChecks()).singleElement()
+        .satisfies(c -> Assertions.assertThat(c.flagged()).isTrue());
+  }
+
+  @Test
+  void blocklistedAddressStopsTheChecksAndBlocksTheOrder() {
+    ProcessInstanceEvent instance = startOrderAs("ORD-FR3", "sam@blocked.test", 800.0, "STANDARD");
+
+    assertThat(instance)
+        .isCompleted()
+        .hasCompletedElements("End_Blocklisted", "Event_UndoBlocked", "Task_NotifyBlocked", "End_Blocked")
+        .hasNotActivatedElements("Task_DecideApproval", "Task_ChargeCard");
+    Assertions.assertThat(orders.get("ORD-FR3").getStatus()).isEqualTo(OrderStatus.REJECTED);
+    Assertions.assertThat(orders.get("ORD-FR3").getLastNotification()).isEqualTo("ORDER_BLOCKED");
+    Assertions.assertThat(inventory.reservations("ORD-FR3"))
+        .allSatisfy(r -> Assertions.assertThat(r.status().name()).isEqualTo("RELEASED")); // compensated
+  }
+
+  private ProcessInstanceEvent startOrderAs(String orderId, String email, double amount, String tier) {
+    Map<String, Object> variables = orderVariables(orderId, amount, tier, "VISA", null,
+        List.of(new OrderItem("SKU-1", 1)));
+    variables.put("customerEmail", email);
+    return client.newCreateInstanceCommand()
+        .bpmnProcessId("order-process")
+        .latestVersion()
+        .variables(variables)
+        .send()
+        .join();
   }
 
   // ---------- Approval deadlines (defaults: remind every 2 min, hand over after 5 min) ----------

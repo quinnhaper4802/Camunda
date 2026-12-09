@@ -288,3 +288,6 @@ dialog form { padding: 20px 22px; }
 /* Approval deadline line in the "Waiting for your approval" callout */
 .deadline { margin: 0 0 10px; font-size: 13px; color: var(--muted); }
 .deadline.overdue { color: var(--bad); font-weight: 600; }
+
+/* Red flags from the fraud checks, in the "Waiting for your approval" callout */
+.fraud-note { margin: 0 0 10px; font-size: 13px; color: var(--warn); font-weight: 600; }

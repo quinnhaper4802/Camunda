@@ -24,24 +24,39 @@
           <text>customerTier</text>
         </inputExpression>
       </input>
+      <input id="Input_FraudSignals" label="Fraud check red flags">
+        <inputExpression id="InputExpression_FraudSignals" typeRef="number">
+          <text>if fraudCheck = null then 0 else count(fraudCheck.signals)</text>
+        </inputExpression>
+      </input>
       <output id="Output_NeedsApproval" label="Needs approval" name="needsApproval" typeRef="boolean" />
 
+      <rule id="Rule_FraudSignal">
+        <description>A fraud check raised a red flag: a person decides, even for VIPs</description>
+        <inputEntry id="UnaryTests_Fraud_Amount"><text>-</text></inputEntry>
+        <inputEntry id="UnaryTests_Fraud_Tier"><text>-</text></inputEntry>
+        <inputEntry id="UnaryTests_Fraud_Signals"><text>&gt;= 1</text></inputEntry>
+        <outputEntry id="LiteralExpression_Fraud"><text>true</text></outputEntry>
+      </rule>
       <rule id="Rule_Vip">
         <description>VIP customers are always trusted</description>
         <inputEntry id="UnaryTests_Vip_Amount"><text>-</text></inputEntry>
         <inputEntry id="UnaryTests_Vip_Tier"><text>"VIP"</text></inputEntry>
+        <inputEntry id="UnaryTests_Vip_Signals"><text>-</text></inputEntry>
         <outputEntry id="LiteralExpression_Vip"><text>false</text></outputEntry>
       </rule>
       <rule id="Rule_HighAmount">
         <description>Large orders need a manager</description>
         <inputEntry id="UnaryTests_High_Amount"><text>&gt; 1000</text></inputEntry>
         <inputEntry id="UnaryTests_High_Tier"><text>-</text></inputEntry>
+        <inputEntry id="UnaryTests_High_Signals"><text>-</text></inputEntry>
         <outputEntry id="LiteralExpression_High"><text>true</text></outputEntry>
       </rule>
       <rule id="Rule_Default">
         <description>Everything else goes straight through</description>
         <inputEntry id="UnaryTests_Default_Amount"><text>-</text></inputEntry>
         <inputEntry id="UnaryTests_Default_Tier"><text>-</text></inputEntry>
+        <inputEntry id="UnaryTests_Default_Signals"><text>-</text></inputEntry>
         <outputEntry id="LiteralExpression_Default"><text>false</text></outputEntry>
       </rule>
     </decisionTable>

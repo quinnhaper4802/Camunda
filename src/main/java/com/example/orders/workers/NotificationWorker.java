@@ -49,6 +49,8 @@ public class NotificationWorker {
           .formatted(order.orderId(), missing, backorderUntil);
       case "ORDER_REJECTED" -> "Order %s was not approved. %s".formatted(
           order.orderId(), order.approvalComment() == null ? "" : order.approvalComment());
+      case "ORDER_BLOCKED" -> "We could not accept order %s. Please contact our support team."
+          .formatted(order.orderId());
       case "PAYMENT_FAILED" -> "Payment for order %s was declined.".formatted(order.orderId());
       case "DELIVERY_DELAYED" -> "Order %s (tracking %s) is delayed. We're on it."
           .formatted(order.orderId(), order.trackingNumber());

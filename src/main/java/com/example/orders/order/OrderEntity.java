@@ -92,6 +92,10 @@ public class OrderEntity {
    */
   private Instant approvalDueAt;
 
+  /** Results of the fraud checks that ran, one FraudCheck line each (null if none ran). */
+  @Column(length = 1000)
+  private String fraudChecks;
+
   @Column(length = 40)
   private String approvalGroup;
 
@@ -167,6 +171,12 @@ public class OrderEntity {
 
   public boolean isWaitingForStock() { return backorderSkus != null; }
   public Instant getApprovalDueAt() { return approvalDueAt; }
+
+  /** The fraud checks that ran on this order, in the order they finished. */
+  public java.util.List<FraudCheck> getFraudChecks() {
+    return fraudChecks == null ? java.util.List.of()
+        : fraudChecks.lines().filter(l -> !l.isBlank()).map(FraudCheck::fromLine).toList();
+  }
   public String getApprovalGroup() { return approvalGroup; }
   public int getApprovalReminders() { return approvalReminders == null ? 0 : approvalReminders; }
   public Instant getApprovalEscalatedAt() { return approvalEscalatedAt; }
@@ -194,6 +204,13 @@ public class OrderEntity {
   void setApproval(Instant dueAt, String group) {
     this.approvalDueAt = dueAt;
     this.approvalGroup = group;
+  }
+  /** Adds the result, replacing an earlier one of the same check (a retried job). */
+  void putFraudCheck(FraudCheck result) {
+    java.util.List<FraudCheck> all = new java.util.ArrayList<>(getFraudChecks());
+    all.removeIf(c -> c.check().equals(result.check()));
+    all.add(result);
+    this.fraudChecks = String.join("\n", all.stream().map(FraudCheck::toLine).toList());
   }
   void addApprovalReminder() { this.approvalReminders = getApprovalReminders() + 1; }
   void setApprovalEscalated(String group, Instant at) {

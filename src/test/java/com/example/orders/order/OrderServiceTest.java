@@ -163,6 +163,28 @@ class OrderServiceTest {
     assertThat(service.waitingFor("B")).isEmpty();
   }
 
+  // ---------- Fraud checks ----------
+
+  @Test
+  void fraudChecksAreKeptPerCheckAndARetryReplacesTheResult() {
+    service.register("ORD-FR", null, "api", "ana@example.com", "STANDARD", 50.0);
+    service.recordFraudCheck("ORD-FR", new FraudCheck("EMAIL", true, false, "Disposable e-mail address (x|y)"));
+    service.recordFraudCheck("ORD-FR", new FraudCheck("VELOCITY", false, false, "0 other orders"));
+    service.recordFraudCheck("ORD-FR", new FraudCheck("EMAIL", true, true, "Blocked e-mail domain z")); // retried job
+
+    assertThat(service.get("ORD-FR").getFraudChecks()).containsExactly(
+        new FraudCheck("VELOCITY", false, false, "0 other orders"),
+        new FraudCheck("EMAIL", true, true, "Blocked e-mail domain z"));
+    service.recordFraudCheck("ORD-NOPE", new FraudCheck("EMAIL", false, false, "fine")); // skipped, no error
+  }
+
+  @Test
+  void blockedOrderEndsAsRejected() {
+    service.register("ORD-FB", null, "api", "sam@blocked.test", "STANDARD", 50.0);
+    service.recordNotification("ORD-FB", "ORDER_BLOCKED", null);
+    assertThat(service.get("ORD-FB").getStatus()).isEqualTo(OrderStatus.REJECTED);
+  }
+
   // ---------- Approval deadlines ----------
 
   @Test

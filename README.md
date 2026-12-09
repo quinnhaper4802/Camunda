@@ -12,7 +12,12 @@ A complete, runnable Camunda 8.8 sample: an order fulfillment process with job w
                                │            ├─(message "StockArrived", key = orderId)→ [Resume back-order] → back to [Reserve stock]
                                │            └─(deadline timer, =backorderUntil)→ give up: undo → [Notify: out of stock] → (Cancelled: no stock)
                                │yes
-                     [Decide if approval is needed]  ← DMN
+                     [Fraud checks] (sub-process; inclusive gateway runs only the checks that apply:
+                               │      e-mail if standard customer, velocity from 500 EUR, gift card if one is used;
+                               │      blocklisted address → terminate end event stops the other checks)
+                      <Blocked?> ─yes (blocklisted, or 2 red flags)→ (undo: stock, promo code) → [Notify: order blocked] → (Rejected)
+                               │no
+                     [Decide if approval is needed]  ← DMN (1 red flag → approval, even for VIPs)
                                │
                       <Needs approval?> ─yes→ [AI risk review] (AI agent connector, Claude)
                                │no                 └─(AI unavailable)→ [Mark AI review unavailable]
@@ -90,6 +95,7 @@ subscription-process (one long-running instance per subscription, a loop):
 | Supplier quotes: parallel multi-instance subprocess with a completion condition (`numberOfCompletedInstances >= quotesNeeded`), a boundary timer as deadline, one message per instance (correlation key `rfqId:supplier`) | `SubProcess_Quotes`, `Timer_QuoteDeadline` in `restock-process.bpmn`; `workers/QuoteWorker.java`, `suppliers/SupplierPortal.java` |
 | DMN decides the rule, FEEL applies it: `supplier-choice` says FASTEST or CHEAPEST, a script task sorts the quotes with `sort(list, function)` | `src/main/resources/camunda/supplier-choice.dmn`, `Task_PickQuote` in `restock-process.bpmn` |
 | Approval deadlines: user task candidate group and due date (`zeebe:assignmentDefinition`, `zeebe:taskSchedule` with FEEL), an execution listener, non-interrupting boundary timers (a time cycle `R3/...` and a duration), changing an open user task from a worker (`newUpdateUserTaskCommand`) | `UserTask_ApproveOrder`, `Timer_RemindApprovers`, `Timer_ApprovalOverdue` in `order-process.bpmn`; `workers/ApprovalWorker.java` |
+| Fraud checks: inclusive gateway (split runs every branch whose condition is true, join waits for exactly those, default flow when none applies), terminate end event inside an embedded sub-process, sub-process input/output mappings that sum up the results in FEEL | `SubProcess_FraudChecks`, `Gateway_FraudSplit`, `End_Blocklisted` in `order-process.bpmn`; `workers/FraudWorker.java`, `fraud/FraudService.java`; rule `Rule_FraudSignal` in `order-approval.dmn` |
 | Restock process (message start event with correlation key) | `src/main/resources/camunda/restock-process.bpmn`; `workers/RestockWorker.java`, `inventory/RestockTrigger.java` |
 | Return process (event-based gateway: message vs. timer, user task, gateway on form data) | `src/main/resources/camunda/return-process.bpmn`, `inspect-return.form`; `workers/ReturnWorker.java` |
 | Return rules (only delivered orders, return window, one open return per order) | `returns/ReturnService.java` |
@@ -176,7 +182,7 @@ Open **http://localhost:8081/** and log in when the browser asks (`api` / `api-s
 
 - see the latest 200 orders with status, amount in EUR and USD and source (API or webhook), and summary counts and revenue over all orders
 - filter by in progress, completed, not completed or waiting for restock, and search
-- place a new order from a form, with one-click scenarios (happy path, out of stock, needs approval, VIP, card declined, shipping outage)
+- place a new order from a form, with one-click scenarios (happy path, out of stock, needs approval, VIP, card declined, shipping outage, suspicious e-mail, blocked customer)
 - open an order to see where it is in the process (including the shipping child process), its incidents, and the AI risk review
 - **approve or reject** orders waiting for approval, with a comment (the same as Tasklist, without leaving the page). The approval box shows who may decide, by when, how many reminders went out, and turns red once the task was handed over to the managers
 - confirm delivery, cancel an order, or jump to the instance in Operate
@@ -214,6 +220,24 @@ An order with an item that's out of stock (or not in stock in that quantity) no 
 5. **Customers can still cancel** while waiting: the cancel event subprocess releases the held stock as usual.
 
 In the dashboard, a waiting order shows **Waiting for restock** under its status, the **Waiting for restock** filter lists them, the details show what it waits for and until when, and the Inventory tab shows how many orders wait for each product.
+
+## Fraud checks
+
+Before the approval decision, every order goes through the **Fraud checks** sub-process. Not every check makes sense for every order, so an **inclusive gateway** picks them:
+
+| Check | Runs when | Red flag | Blocks |
+|---|---|---|---|
+| E-mail address | standard customer (`customerTier != "VIP"`) | disposable mailbox (mailinator.com, yopmail.com, ...) | blocklisted domain (`APP_FRAUD_BLOCKED_DOMAINS`, default `blocked.test`) |
+| Order velocity | 500 EUR or more | 5 or more other orders from the address in the last 10 minutes | |
+| Gift card use | a gift card is used | the card already paid for another customer's order | |
+
+1. The **split** starts every branch whose condition is true: none, one, two or all three, in parallel. If none applies, the **default flow** goes straight to the join. (An exclusive gateway would take only the first matching branch; a parallel gateway would take all of them.)
+2. The **join** waits for exactly the branches that were started, no more.
+3. A **blocklisted** address ends in a **terminate end event**. Inside an embedded sub-process, it cancels only that sub-process's other tokens (the checks still running) and the sub-process completes. The order process goes on.
+4. Each check returns its result as its own variable (`emailCheck`, `velocityCheck`, `giftCardCheck`). The sub-process sets them to `null` in its **input mappings** and sums them up in an **output mapping** (FEEL): `fraudCheck = {signals: [...], blocked: ...}`.
+5. **Blocked?** A blocklisted address or two red flags block the order: compensation undoes the stock and promo code, the customer is told, and the order ends as Rejected. One red flag goes to the approval DMN, whose new first rule sends the order to manual approval, **even for a VIP or a 20 EUR order**. The approval box shows the red flags.
+
+Try it in the dashboard with the **Suspicious e-mail** (approval) and **Blocked customer** (blocked) scenarios. Each order's details list the checks that ran and their results (`fraudChecks` in the API).
 
 ## Approval deadlines
 
@@ -420,13 +444,13 @@ Send one order per scenario (add `-ConfirmDelivery` to also finish the happy pat
 
 ## Check everything end to end
 
-With Camunda 8 Run and the app running, this script runs every scenario (API errors, dashboard login, cross-site protection, multi-instance, REST connector, approval through the API, cancellation with and without refund, card declined, incident, webhook, stock reserve/release/use-up, no overselling, automatic restock, returns with refund, restock, damage and rejection, promotions and promo codes, product recall, subscriptions with their timer, skip, pause, resume and cancel, gift cards with partial and full payment, compensation and a return) and checks the results:
+With Camunda 8 Run and the app running, this script runs every scenario (API errors, dashboard login, cross-site protection, multi-instance, REST connector, approval through the API, cancellation with and without refund, card declined, incident, webhook, stock reserve/release/use-up, no overselling, automatic restock, returns with refund, restock, damage and rejection, promotions and promo codes, product recall, subscriptions with their timer, skip, pause, resume and cancel, gift cards with partial and full payment, compensation and a return, back-orders, supplier quotes, approval deadlines and fraud checks) and checks the results:
 
 ```powershell
 .\scripts\verify-e2e.ps1
 ```
 
-It only creates new orders, subscriptions, gift cards and its own test products and promo codes (named `E2E-...`), and takes about 4-5 minutes. To also check that a return expires, start the app with a short deadline (`$env:APP_RETURN_SHIPPING_DEADLINE = "45s"`) and run the script with `-ReturnExpirySeconds 45`. Likewise for a back-order that gives up: `$env:APP_BACKORDER_MAX_WAIT = "45s"` and `-BackorderGiveUpSeconds 45`. And for an approval that is handed over to the managers: `$env:APP_APPROVAL_ESCALATE_AFTER = "30s"` (and `$env:APP_APPROVAL_REMIND_EVERY = "10s"`) with `-ApprovalEscalationSeconds 30`.
+It only creates new orders, subscriptions, gift cards and its own test products and promo codes (named `E2E-...`), and takes about 7 minutes. To also check that a return expires, start the app with a short deadline (`$env:APP_RETURN_SHIPPING_DEADLINE = "45s"`) and run the script with `-ReturnExpirySeconds 45`. Likewise for a back-order that gives up: `$env:APP_BACKORDER_MAX_WAIT = "45s"` and `-BackorderGiveUpSeconds 45`. And for an approval that is handed over to the managers: `$env:APP_APPROVAL_ESCALATE_AFTER = "30s"` (and `$env:APP_APPROVAL_REMIND_EVERY = "10s"`) with `-ApprovalEscalationSeconds 30`.
 
 ## Run the tests
 
@@ -447,6 +471,7 @@ mvn test
 - `RecallApiTest`: the recall API with validation, 404, 409, and undoing the recall when Camunda is down
 - `GiftCardServiceTest`: codes, paying what the card can, compensation and return credits that a retried job doesn't repeat (H2)
 - `GiftCardApiTest`: the gift card API with validation and 404
+- `FraudServiceTest`: the three fraud checks: blocklisted and disposable domains, order velocity per address, gift cards used by other customers (H2)
 - `QuoteServiceTest`: asking each supplier once, answers in time or too late, one purchase order per request, the simulated suppliers (H2)
 - `QuoteApiTest`: the supplier quotes API with validation, 404 and 409
 - `SubscriptionServiceTest`: interval rules, the schedule, counting orders once, skip/pause/resume, stopping after two failures (H2)
@@ -481,6 +506,8 @@ All settings are in `src/main/resources/application.yaml` and can be overridden 
 | `APP_BACKORDER_MAX_WAIT` | `7d` | How long an order waits for out-of-stock items to be restocked before it is cancelled |
 | `APP_APPROVAL_REMIND_EVERY` | `2m` | How often "Approve order" reminds whoever may decide (up to 3 times) |
 | `APP_APPROVAL_ESCALATE_AFTER` | `5m` | When the approval is due; after that it is handed over to the group `managers` |
+| `APP_FRAUD_BLOCKED_DOMAINS` | `blocked.test` | E-mail domains whose orders are blocked (comma-separated) |
+| `APP_FRAUD_VELOCITY_LIMIT`, `APP_FRAUD_VELOCITY_WINDOW` | `5`, `10m` | This many other orders from one address within the window are a red flag (checked from 500 EUR) |
 
 For Camunda SaaS, set `camunda.client.mode: saas` and the client credentials from the Console.
 
