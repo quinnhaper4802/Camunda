@@ -142,6 +142,7 @@ support-case:     (customer complained) → [Tell customer: we're on it]
 | Decision insights: decision instance search and get (matched rules), counts per decision, decision tables read from the DRD XML (`newDecisionInstanceSearchRequest`, `newDecisionInstanceGetRequest`) | `process/DecisionInsights.java`, `api/DecisionController.java` |
 | Shipping rates editor: DMN XML read from Camunda, edited and deployed as a new version, earlier versions deployed again (`newDecisionDefinitionSearchRequest`, `newDecisionRequirementsGetXmlRequest`, `newDeployResourceCommand`) | `shipping/ShippingRates.java`, `api/RatesController.java` |
 | Cycle times: process instances by end date, end events matched to the instance end, step durations per element type (`newProcessInstanceSearchRequest`, `newElementInstanceSearchRequest`) | `process/CycleTimes.java`, `api/CycleTimeController.java` |
+| What changed between versions: two BPMN documents compared element by element, element statistics of the older version (`newProcessDefinitionElementStatisticsRequest`) | `process/BpmnModel.java`, `process/VersionChanges.java`, `api/VersionChangesController.java` |
 | Find instances: the process instance search's variable filter (`ProcessInstanceFilter.variables` with `eq`/`like`), the variable search with a value filter, `processInstanceKey in (...)` | `process/InstanceFinder.java`, `api/FindController.java` |
 | Cluster: status, topology and usage metrics (`newStatusRequest`, `newTopologyRequest`, `newUsageMetricsRequest`), the client's configuration (`CamundaClient.getConfiguration()`) | `process/ClusterInfo.java`, `api/ClusterController.java` |
 | Customer messages: the job key as deduplication id for "Notify customer" workers (`ActivatedJob.getKey()`), an outbox table with a unique job key | `notifications/Outbox.java`, `api/NotificationController.java`, `workers/NotificationWorker.java` |
@@ -233,6 +234,7 @@ Open **http://localhost:8081/** and log in when the browser asks (`api` / `api-s
 - look at an order's **process variables** by scope and change one while its scope runs
 - see which instances **wait for which message** (with the correlation key) in the **Ops** tab and in an order's **Messages** box, and send a message to the instance that waits for it
 - see **how long** each process takes in the **Heatmap** tab: percentiles, by outcome, the slowest, running instances that take too long, and which steps the time goes to
+- see **what changed** between two versions of a process (elements, settings, flows) and which running instances a migration couldn't map
 - **find instances** of every process by a variable's value (an e-mail, a tracking number, a SKU) in the Ops tab, running or finished
 - check the **cluster** in the Ops tab: status, brokers, partitions and their leaders, usage, and the job worker settings
 - see what each customer was told in **Customer messages** (order details and Ops), sent once per job by the outbox even when Camunda hands a job out again
@@ -486,6 +488,15 @@ How migration works here:
 3. A migration only moves the instance itself: a call activity's child (the shipping instance) stays on its own version.
 
 Every repair and migration goes to the **operator log** (`GET /ops/log`, and the Repair box shows an order's own entries): what was done, to which instance, by whom (the logged-in user) and when. The search API lags a moment behind the engine, so the app remembers instances it just migrated and doesn't offer to move them again.
+
+### What changed between versions
+
+Each row of **Process versions** has **What changed** (`GET /ops/processes/{processId}/changes?from=&to=`): the newest version against the one before, or an older version against the newest, the one its instances would move to. Any two versions can be picked.
+
+- **Elements** added, removed and changed, compared by id. A change lists each field before and after: name, type, the sub-process it sits in, and the Camunda settings: job type and retries, each input and output mapping, headers, called process, decision, form, assignment, due date, priority, timer, message and correlation key, signal, error, multi-instance, listeners, connector properties. The settings come from the BPMN XML of each version (`newProcessDefinitionGetXmlRequest`, `process/BpmnModel.java`).
+- **Sequence flows** added, removed and re-routed or with another condition (renaming an element doesn't count as re-routing its flows).
+- **What it means for the running instances** of the older version, from the element statistics of that version (`newProcessDefinitionElementStatisticsRequest`: how many instances are active at each element). The app migrates by element id ("Move to vN"), so instances waiting at an element that is gone, or that changed its type, can't be moved: they are listed with the reason. Instances at an element whose settings changed can move and then run with the new settings (a new timer duration, a new job type).
+- **Same BPMN**: Camunda gives every resource of a deployment a new version when one file of the deployment changed. The app deploys all its BPMN, DMN and form files together, so many versions are byte for byte the same as the one before; the comparison says so.
 
 ### Bulk actions (batch operations)
 
@@ -765,6 +776,7 @@ The first order is placed right away. Requests are messages correlated by `subsc
 | `GET /ops/messages/declared` | The elements of the BPMN files that receive a message | 200 |
 | `POST /ops/messages/correlate` | Correlate a message: `{"messageName": "DeliveryConfirmed", "correlationKey": "ORD-…", "variables": {}}`. Returns the instance that got it. 404 when nobody waits, 400 for start messages and unknown names | 200, 400, 404 |
 | `GET /ops/cycle-times/{processId}?window=WEEK&targetMinutes=` | Cycle times of the instances completed in the window (`DAY`, `WEEK`, `MONTH`): percentiles, distribution, by end event, slowest, running (oldest, older than p90), steps by total time, share within the target (1-43200 minutes) | 200, 400, 404 |
+| `GET /ops/processes/{processId}/changes?from=&to=` | What changed between two versions (default: the newest against the one before): elements added, removed, changed field by field, flows, whether the BPMN is identical, and the running instances of `from` a migration by id couldn't map | 200, 400, 404 |
 | `GET /ops/find?name=&value=&match=EXACT\|CONTAINS&state=&processId=&limit=25` | Process instances of all processes with a variable of this value (any variable without `name`), newest first, with the matching variables and the order, return or case each is about | 200, 400 |
 | `GET /ops/cluster` | The Camunda cluster: status, latency, brokers, partitions (leader, replicas, health), usage metrics (today, 7 and 30 days), client settings, warnings | 200 |
 | `GET /notifications?subjectType=&template=&limit=50` | The outbox: the latest customer messages (filter by `ORDER`, `RETURN`, `SUBSCRIPTION`, `CASE` and template), counts per template, repeated jobs not sent again | 200, 400 |

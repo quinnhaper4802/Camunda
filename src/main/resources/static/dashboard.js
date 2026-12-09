@@ -2201,7 +2201,8 @@ function renderOps() {
       <td>${i === 0 ? `<span class="order-id">${escapeHtml(p.processId)}</span>` : ""}</td>
       <td>v${escapeHtml(v.version)}${latest ? ' <span class="version-latest">newest</span>' : ""}</td>
       <td class="num">${escapeHtml(v.running)}</td>
-      <td><div class="row-actions">${!latest && v.running > 0
+      <td><div class="row-actions"><button type="button" class="link" data-changes="${escapeHtml(p.processId)}" data-version="${escapeHtml(v.version)}" data-latest="${latest ? "1" : ""}"
+             title="${latest ? "What changed since the version before" : `What changed from v${escapeHtml(v.version)} to v${escapeHtml(p.latestVersion)}`}">What changed</button>${!latest && v.running > 0
         ? `<button type="button" data-migrate="${escapeHtml(p.processId)}" data-version="${escapeHtml(v.version)}"
              title="Moves up to ${MIGRATION_BATCH} running instances to v${escapeHtml(p.latestVersion)}">Move to v${escapeHtml(p.latestVersion)}</button>` : ""}</div></td>
     </tr>`;
@@ -2235,6 +2236,72 @@ function migrateVersion(button, processId, version) {
     })
     .catch((e) => toast(e.message, true))
     .finally(() => { button.disabled = false; button.textContent = original; });
+}
+
+// ---------- Ops: what changed between two versions ----------
+
+const typeLabel = (t) => (t || "").replace(/([A-Z])/g, " $1").toLowerCase();
+
+function loadChanges(processId, from, to) {
+  const params = new URLSearchParams();
+  if (from) params.set("from", from);
+  if (to) params.set("to", to);
+  $("opsChanges").hidden = false;
+  $("opsChanges").innerHTML = '<p class="muted small">Comparing…</p>';
+  api(`/ops/processes/${encodeURIComponent(processId)}/changes?${params}`).then(renderChanges)
+    .catch((e) => { $("opsChanges").innerHTML = `<p class="small bad-text">${escapeHtml(e.message)}</p>`; });
+}
+
+function changeField(f) {
+  return `<tr><th>${escapeHtml(f.field)}</th><td class="change-before">${f.before == null ? '<span class="muted">—</span>' : escapeHtml(f.before)}</td><td class="change-after">${f.after == null ? '<span class="muted">—</span>' : escapeHtml(f.after)}</td></tr>`;
+}
+
+function elementLine(e, withActive) {
+  return `<li><span class="badge info">${escapeHtml(typeLabel(e.type))}</span> ${e.name ? escapeHtml(e.name) : `<code>${escapeHtml(e.elementId)}</code>`}${e.name ? ` <span class="muted small"><code>${escapeHtml(e.elementId)}</code></span>` : ""}${e.parent ? ` <span class="muted small">inside ${escapeHtml(e.parent)}</span>` : ""}${withActive && e.active ? ` <span class="badge warn">${count.format(e.active)} waiting here</span>` : ""}</li>`;
+}
+
+function renderChanges(c) {
+  const options = (selected) => c.versions.map((v) => `<option value="${v}"${v === selected ? " selected" : ""}>v${v}</option>`).join("");
+  const im = c.impact;
+  let summary;
+  if (c.identical) {
+    summary = `<div class="callout info small">The two versions have the very same BPMN. Camunda deployed it again because another file of the same deployment changed: it gives every resource of a deployment a new version. Instances move between them without any difference.</div>`;
+  } else if (!c.behaviourChanged) {
+    summary = `<div class="callout info small">No element, setting or flow changed: only the diagram layout or documentation differs.</div>`;
+  } else {
+    summary = "";
+  }
+  const impact = im.running === 0
+    ? `<p class="small muted">No instance is running on v${c.from.version}.</p>`
+    : im.blocked.length
+      ? `<div class="callout warn small"><strong>${count.format(im.running)} instance${im.running === 1 ? "" : "s"} running on v${c.from.version}.</strong> Some wait at elements migration by id can't map; Camunda refuses to move those:<ul>${im.blocked.map((b) => `<li><strong>${count.format(b.active)}</strong> at ${escapeHtml(b.name || b.elementId)} <span class="muted">(${escapeHtml(b.elementId)})</span>: ${escapeHtml(b.reason)}</li>`).join("")}</ul></div>`
+      : `<div class="callout ok small"><strong>${count.format(im.running)} instance${im.running === 1 ? "" : "s"} running on v${c.from.version}.</strong> Every element they wait at is in v${c.to.version} with the same type, so moving them by element id can map them${im.activeAtChanged ? `; ${count.format(im.activeAtChanged)} wait at elements whose settings changed and go on with the new settings` : ""}.</div>`;
+  const section = (title, list, html) => list.length ? `<h4 class="small">${title} <span class="muted">${list.length}</span></h4>${html}` : "";
+  $("opsChanges").innerHTML = `
+    <div class="changes-head">
+      <h3>${escapeHtml(c.processId)}: what changed</h3>
+      <label class="inline-label">from <select id="chFrom">${options(c.from.version)}</select></label>
+      <label class="inline-label">to <select id="chTo">${options(c.to.version)}</select></label>
+      <button type="button" class="link" id="chClose">Close</button>
+    </div>
+    ${summary}
+    ${impact}
+    ${c.behaviourChanged ? `<p class="small muted">${count.format(c.unchanged)} elements unchanged.</p>` : ""}
+    ${section("Added", c.added, `<ul class="changes-list">${c.added.map((e) => elementLine(e, false)).join("")}</ul>`)}
+    ${section("Removed", c.removed, `<ul class="changes-list">${c.removed.map((e) => elementLine(e, true)).join("")}</ul>`)}
+    ${section("Changed", c.changed, c.changed.map((e) => `
+      <div class="change-el">${elementLine(e, true).replace(/^<li>|<\/li>$/g, "")}
+        <table class="small change-fields"><thead><tr><th></th><th>v${c.from.version}</th><th>v${c.to.version}</th></tr></thead><tbody>${e.fields.map(changeField).join("")}</tbody></table>
+      </div>`).join(""))}
+    ${section("Sequence flows", [...c.flowsAdded, ...c.flowsRemoved, ...c.flowsChanged], `<ul class="changes-list small">
+      ${c.flowsAdded.map((f) => `<li><span class="badge ok">new</span> ${escapeHtml(f.from)} → ${escapeHtml(f.to)}${f.fields.length ? ` <span class="muted">when <code>${escapeHtml(f.fields[0].after)}</code></span>` : ""}</li>`).join("")}
+      ${c.flowsRemoved.map((f) => `<li><span class="badge bad">gone</span> ${escapeHtml(f.from)} → ${escapeHtml(f.to)}</li>`).join("")}
+      ${c.flowsChanged.map((f) => `<li><span class="badge warn">changed</span> ${escapeHtml(f.from)} → ${escapeHtml(f.to)}: ${f.fields.map((x) => `${escapeHtml(x.field)} <span class="change-before">${escapeHtml(x.before || "—")}</span> → <span class="change-after">${escapeHtml(x.after || "—")}</span>`).join(", ")}</li>`).join("")}
+    </ul>`)}`;
+  const recompare = () => loadChanges(c.processId, $("chFrom").value, $("chTo").value);
+  $("chFrom").addEventListener("change", recompare);
+  $("chTo").addEventListener("change", recompare);
+  $("chClose").addEventListener("click", () => { $("opsChanges").hidden = true; });
 }
 
 // ---------- Heatmap: where a process's instances are, drawn on its BPMN diagram ----------
@@ -3158,6 +3225,8 @@ function init() {
   $("opsRows").addEventListener("click", (e) => {
     const button = e.target.closest("button[data-migrate]");
     if (button) migrateVersion(button, button.dataset.migrate, button.dataset.version);
+    const changes = e.target.closest("button[data-changes]");
+    if (changes) loadChanges(changes.dataset.changes, changes.dataset.latest ? null : changes.dataset.version, null);
   });
   $("opsLog").addEventListener("click", (e) => {
     const orderBtn = e.target.closest("button[data-order]");

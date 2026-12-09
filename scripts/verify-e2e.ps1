@@ -1385,6 +1385,31 @@ $fn = Invoke-RestMethod -Uri "$BaseUrl/ops/find?name=amount&value=40&processId=o
 Check "a number matches as a number (amount 40), with the total count beyond the limit" ($fn.searchedValue -eq "40" -and $fn.instancesMatched -ge 1 -and @($fn.instances).Count -eq 1)
 Check "find: no value 400, bad name 400, unknown process 400, limit 101 400" ((Get-StatusCode GET "$BaseUrl/ops/find") -eq 400 -and (Get-StatusCode GET "$BaseUrl/ops/find?value=x&name=1x") -eq 400 -and (Get-StatusCode GET "$BaseUrl/ops/find?value=x&processId=nope") -eq 400 -and (Get-StatusCode GET "$BaseUrl/ops/find?value=x&limit=101") -eq 400)
 
+Write-Host "`n42. What changed between process versions"
+$vcDefs = @((Invoke-RestMethod -Method Post -Uri "$CamundaUrl/v2/process-definitions/search" -ContentType "application/json" -Body '{"filter": {"processDefinitionId": "order-process"}, "page": {"limit": 500}}').items | Sort-Object { [int]$_.version })
+if ($vcDefs.Count -lt 2) {
+  Check "only one version of order-process: nothing to compare (400)" ((Get-StatusCode GET "$BaseUrl/ops/processes/order-process/changes") -eq 400)
+} else {
+  $vcLast = $vcDefs[-1]; $vcPrev = $vcDefs[-2]
+  $vc = Invoke-RestMethod -Uri "$BaseUrl/ops/processes/order-process/changes" -Headers $auth
+  Check "by default the newest version against the one before, with every version listed" ($vc.to.version -eq $vcLast.version -and $vc.from.version -eq $vcPrev.version -and @($vc.versions).Count -eq $vcDefs.Count) "from=$($vc.from.version) to=$($vc.to.version)"
+  $xa = Invoke-RestMethod -Uri "$CamundaUrl/v2/process-definitions/$($vcPrev.processDefinitionKey)/xml"
+  $xb = Invoke-RestMethod -Uri "$CamundaUrl/v2/process-definitions/$($vcLast.processDefinitionKey)/xml"
+  $same = ($xa.OuterXml -eq $xb.OuterXml)
+  Check "'identical' when Camunda's two BPMN documents are the same, and then no change is listed" ($vc.identical -eq $same -and (-not $vc.identical -or (-not $vc.behaviourChanged -and @($vc.added).Count -eq 0 -and @($vc.changed).Count -eq 0))) "identical=$($vc.identical) same=$same"
+  $vcFirst = $vcDefs[0]
+  $fw = Invoke-RestMethod -Uri "$BaseUrl/ops/processes/order-process/changes?from=$($vcFirst.version)&to=$($vcLast.version)" -Headers $auth
+  $bw = Invoke-RestMethod -Uri "$BaseUrl/ops/processes/order-process/changes?from=$($vcLast.version)&to=$($vcFirst.version)" -Headers $auth
+  $addF = (@($fw.added | ForEach-Object { $_.elementId }) | Sort-Object) -join ","
+  $remB = (@($bw.removed | ForEach-Object { $_.elementId }) | Sort-Object) -join ","
+  Check "first -> newest and back: what was added one way is removed the other way, same changed elements" ($addF -eq $remB -and @($fw.changed).Count -eq @($bw.changed).Count -and @($fw.flowsAdded).Count -eq @($bw.flowsRemoved).Count) "added=$(@($fw.added).Count) removed back=$(@($bw.removed).Count)"
+  $camRun = (Invoke-RestMethod -Method Post -Uri "$CamundaUrl/v2/process-instances/search" -ContentType "application/json" -Body (@{ filter = @{ processDefinitionKey = "$($vcFirst.processDefinitionKey)"; state = "ACTIVE" }; page = @{ limit = 1 } } | ConvertTo-Json)).page.totalItems
+  Check "the impact counts the instances running on the older version, as Camunda does" ($fw.impact.running -eq $camRun -and $fw.impact.activeAtBlocked -eq (@($fw.impact.blocked | ForEach-Object { $_.active }) | Measure-Object -Sum).Sum) "running=$($fw.impact.running) camunda=$camRun"
+  Check "versions: the same twice 400, a version that doesn't exist 404" ((Get-StatusCode GET "$BaseUrl/ops/processes/order-process/changes?from=$($vcLast.version)&to=$($vcLast.version)") -eq 400 -and (Get-StatusCode GET "$BaseUrl/ops/processes/order-process/changes?from=99999") -eq 404)
+}
+$sc = Invoke-RestMethod -Uri "$BaseUrl/ops/processes/shipping-process/changes?from=1" -Headers $auth -ErrorAction SilentlyContinue
+Check "an unknown process 404; shipping-process compares too" ((Get-StatusCode GET "$BaseUrl/ops/processes/nope/changes") -eq 404 -and ($null -eq $sc -or $sc.processId -eq "shipping-process"))
+
 Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc repairs=$rp1,$rp2,$rp3 heatmap=$hm1 shipping=$sc1 photos=$phRet bulk=$bk1,$bk2,$bk3 tasks=$tk1 rates=$rtOrder messages=$msgOrder variables=$varOrder path=$pathOrder outbox=$nbOrder find=$fdOrder"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."
 if ($script:failures -gt 0) { Write-Host "`n$($script:failures) check(s) FAILED" -ForegroundColor Red; exit 1 }
