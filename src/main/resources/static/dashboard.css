@@ -417,6 +417,13 @@ th.pick, td.pick { width: 32px; }
 #taskRows tr.overdue td:first-child { box-shadow: inset 3px 0 0 var(--bad); }
 
 /* Timeline */
+.var-scope { margin-top: 10px; }
+.var-scope h4 { margin: 0 0 4px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.var-table td { vertical-align: top; }
+.var-table .var-name { width: 30%; }
+.var-table .var-value code { word-break: break-all; white-space: pre-wrap; }
+.var-table .var-action { width: 1%; white-space: nowrap; text-align: right; }
+.var-input { width: 100%; font-family: ui-monospace, monospace; font-size: 12px; }
 .msg-form { margin-top: 12px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; }
 .msg-form h4 { margin: 0 0 4px; }
 .msg-form textarea { width: 100%; font-family: ui-monospace, monospace; font-size: 12.5px; }

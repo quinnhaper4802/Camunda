@@ -563,6 +563,8 @@ function select(orderId) {
   $("dTimelineBody").innerHTML = "";
   $("dMessages").open = false;
   $("dMessagesBody").innerHTML = "";
+  $("dVariables").open = false;
+  $("dVariablesBody").innerHTML = "";
   $("dComment").value = "";
   $("dApprover").value = localStorage.getItem("approverName") || "";
   renderTable();
@@ -1349,6 +1351,60 @@ function sendMessage(event) {
     })
     .catch((e) => { $("msgResult").innerHTML = `<span class="bad-text">${escapeHtml(e.message)}</span>`; })
     .finally(() => { $("msgSend").disabled = false; });
+}
+
+// ---------- Order details: process variables ----------
+
+function loadVariables() {
+  const id = state.selectedId;
+  if (!id || !$("dVariables").open) return;
+  api(`/orders/${encodeURIComponent(id)}/variables`)
+    .then((v) => { if (state.selectedId === id) { state.variables = v; renderVariables(); } })
+    .catch((e) => { $("dVariablesBody").innerHTML = `<p class="small bad-text">${escapeHtml(e.message)}</p>`; });
+}
+
+function renderVariables() {
+  const v = state.variables;
+  if (!v.available) {
+    $("dVariablesBody").innerHTML = `<p class="small muted">${escapeHtml(v.message)}</p>`;
+    return;
+  }
+  $("dVariablesBody").innerHTML = v.scopes.map((s) => `
+    <div class="var-scope">
+      <h4 class="small">${escapeHtml(s.name)} <span class="muted">${s.type && s.type !== "PROCESS" ? escapeHtml(s.type.toLowerCase().replaceAll("_", " ")) + " · " : ""}${escapeHtml(s.processId)}</span>
+        <span class="badge ${s.active ? "ok" : "info"}">${s.active ? "running" : "ended"}</span></h4>
+      ${s.variables.length ? `<table class="inner var-table"><tbody>${s.variables.map((x) => `
+        <tr data-scope="${escapeHtml(s.scopeKey)}" data-name="${escapeHtml(x.name)}" data-key="${escapeHtml(x.variableKey)}">
+          <td class="var-name"><code>${escapeHtml(x.name)}</code></td>
+          <td class="var-value"><code>${escapeHtml(x.value)}</code>${x.truncated ? ' <button type="button" class="link" data-var-full>cut short: show all</button>' : ""}</td>
+          <td class="var-action">${x.editable ? '<button type="button" data-var-edit>Change</button>' : `<span class="muted small" title="${escapeHtml(x.readOnlyReason || "")}">read-only</span>`}</td>
+        </tr>`).join("")}</tbody></table>` : '<p class="muted small">No variables.</p>'}
+    </div>`).join("") || '<p class="muted small">No variables.</p>';
+}
+
+function variableClick(event) {
+  const row = event.target.closest("tr[data-name]");
+  if (!row) return;
+  const id = state.selectedId;
+  const cell = row.querySelector(".var-value");
+  if (event.target.matches("[data-var-full]")) {
+    api(`/orders/${encodeURIComponent(id)}/variables/${row.dataset.key}`)
+      .then((r) => { cell.innerHTML = `<code>${escapeHtml(r.value)}</code>`; })
+      .catch((e) => toast(e.message, true));
+  } else if (event.target.matches("[data-var-edit]")) {
+    const current = cell.querySelector("code").textContent;
+    cell.innerHTML = `<textarea rows="2" class="var-input" aria-label="New value of ${escapeHtml(row.dataset.name)} (JSON)">${escapeHtml(current)}</textarea>`;
+    row.querySelector(".var-action").innerHTML = '<button type="button" class="primary" data-var-save>Save</button> <button type="button" data-var-cancel>Cancel</button>';
+    cell.querySelector("textarea").focus();
+  } else if (event.target.matches("[data-var-cancel]")) {
+    renderVariables();
+  } else if (event.target.matches("[data-var-save]")) {
+    const value = cell.querySelector("textarea").value;
+    event.target.disabled = true;
+    api(`/orders/${encodeURIComponent(id)}/variables`, { method: "PUT", body: { scopeKey: row.dataset.scope, name: row.dataset.name, value } })
+      .then(() => { toast(`${row.dataset.name} changed`); loadVariables(); })
+      .catch((e) => { toast(e.message, true); event.target.disabled = false; });
+  }
 }
 
 function loadOrderMessages() {
@@ -2700,6 +2756,8 @@ function init() {
   $("taskGroup").addEventListener("change", loadTasks);
   $("dTimeline").addEventListener("toggle", loadTimeline);
   $("dMessages").addEventListener("toggle", loadOrderMessages);
+  $("dVariables").addEventListener("toggle", loadVariables);
+  $("dVariablesBody").addEventListener("click", variableClick);
   $("msgForm").addEventListener("submit", sendMessage);
   $("decSample").addEventListener("change", loadDecision);
   $("rateRows").addEventListener("input", updateRateButtons);

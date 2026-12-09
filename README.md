@@ -141,6 +141,7 @@ support-case:     (customer complained) → [Tell customer: we're on it]
 | Bulk actions: batch operations (`newCreateBatchOperationCommand`: `resolveIncident`, `migrateProcessInstance` with mapping instructions) filtered by an exact list of instance keys, progress and per-instance results (`newBatchOperationGetRequest`, `newBatchOperationItemsSearchRequest`) | `process/BatchOperations.java`, `ops/BulkActionService.java`, `api/BulkController.java` |
 | Decision insights: decision instance search and get (matched rules), counts per decision, decision tables read from the DRD XML (`newDecisionInstanceSearchRequest`, `newDecisionInstanceGetRequest`) | `process/DecisionInsights.java`, `api/DecisionController.java` |
 | Shipping rates editor: DMN XML read from Camunda, edited and deployed as a new version, earlier versions deployed again (`newDecisionDefinitionSearchRequest`, `newDecisionRequirementsGetXmlRequest`, `newDeployResourceCommand`) | `shipping/ShippingRates.java`, `api/RatesController.java` |
+| Process variables: variable search by scope, variable get, setting a local variable (`newVariableSearchRequest`, `newVariableGetRequest`, `newSetVariablesCommand(...).local(true)`) | `process/VariableInspector.java`, `api/VariableController.java` |
 | Messages: message subscription and correlated message subscription search, correlating a message (`newMessageSubscriptionSearchRequest`, `newCorrelatedMessageSubscriptionSearchRequest`, `newCorrelateMessageCommand`) | `process/MessageSubscriptions.java`, `api/MessageController.java` |
 | Job monitor: job search by type and state, counts, BPMN errors vs failures, job types read from the BPMN files (`newJobSearchRequest`) | `process/JobMonitor.java`, `api/JobController.java` |
 | Timeline: element instance history across a process instance and its children, with durations and incidents (`newElementInstanceSearchRequest`, `newIncidentSearchRequest`) | `process/Timeline.java`, `api/TimelineController.java` |
@@ -224,6 +225,7 @@ Open **http://localhost:8081/** and log in when the browser asks (`api` / `api-s
 - see in the **Decisions** tab how often each DMN decision ran, which rules of its table matched (and which never do) and the results it gave
 - **change the shipping rates** in the **Ops** tab: each change is deployed as a new version of the DMN, and any earlier version can be deployed again
 - see what every **job worker and connector** is doing in the **Ops** tab: jobs working, retrying, out of retries, BPMN errors and done, per job type
+- look at an order's **process variables** by scope and change one while its scope runs
 - see which instances **wait for which message** (with the correlation key) in the **Ops** tab and in an order's **Messages** box, and send a message to the instance that waits for it
 - open an order's **Timeline**: every step with its start time and how long it took, the shipping steps it called, incidents (open or resolved) and the slowest steps
 - work through **every open user task** in the **Tasks** tab: claim, hand over, change priority or due date
@@ -538,6 +540,18 @@ The order details have a **Messages** box (`GET /orders/{id}/messages`, also for
 
 One thing the search gets wrong in Camunda 8.8: it keeps **one subscription per element instance**. Both event sub-processes of an order (`CancelOrder` and `AddressChangeRequested`) listen on the process instance itself, so the search lists only one of the two, and sometimes leaves out the one that received the message. The app therefore takes the event sub-process listeners from the BPMN: every running instance has them, with the key read from the instance's variable (`newVariableSearchRequest`), and their "waiting now" count is the number of running instances.
 
+### Process variables
+
+The order details have a **Variables** box (`GET /orders/{id}/variables`): every variable of the order's instance and of the shipping instance it called, from Camunda's variable search (`newVariableSearchRequest`), grouped by the **scope** it lives in:
+
+- the process instance itself, where most variables are
+- steps with variables of their own: each multi-instance iteration of "Reserve stock" has its `item` and `reservation`, the fraud checks sub-process its check results, the REST connector its request (`url`, `method`, ...). These stay after the step ended, read-only
+- the shipping instance, which got a copy of the order's variables when the call activity started it. Changing the order's variable later doesn't change that copy
+
+The search cuts long values short; "show all" reads the whole value (`GET /orders/{id}/variables/{variableKey}`, `newVariableGetRequest`).
+
+A variable of a scope that still runs can be **changed** (`PUT /orders/{id}/variables` with `scopeKey`, `name` and the new value as JSON text), for example to fix bad data before retrying an incident. The app sends `newSetVariablesCommand(scopeKey)` with `local(true)`, so the value is set in exactly that scope and not passed up to a parent that has a variable of the same name. Only variables that exist can be changed. `orderId`, `returnId`, `caseId`, `subscriptionId` and `loopCounter` stay read-only: the app's database and the message subscriptions (`=orderId`) rely on them, and changing one would cut the instance off. Every change goes to the operator log with the old and the new value. The search shows the new value a moment later, so the app shows what it set for 30 seconds.
+
 ## Decision insights
 
 The **Decisions** tab shows how the app's DMN decisions are used (`GET /ops/decisions`): every decision's newest version, how often Camunda evaluated it, how many evaluations failed and when it last ran (counts from `newDecisionInstanceSearchRequest`).
@@ -689,6 +703,9 @@ The first order is placed right away. Requests are messages correlated by `subsc
 | `GET /ops/messages` | Every message of the app's processes: elements that receive it, correlation key expression, instances waiting now, messages received, last received; the latest messages received | 200 |
 | `GET /ops/messages/declared` | The elements of the BPMN files that receive a message | 200 |
 | `POST /ops/messages/correlate` | Correlate a message: `{"messageName": "DeliveryConfirmed", "correlationKey": "ORD-…", "variables": {}}`. Returns the instance that got it. 404 when nobody waits, 400 for start messages and unknown names | 200, 400, 404 |
+| `GET /orders/{id}/variables` | The variables of the order's instances by scope (process instance, steps with local variables, the shipping instance), what can be changed and why not | 200, 404 |
+| `GET /orders/{id}/variables/{variableKey}` | The whole value of a variable the search cut short | 200, 404 |
+| `PUT /orders/{id}/variables` | Change a variable of a running scope: `{"scopeKey": 2251799813685251, "name": "customerTier", "value": "\"VIP\""}` (the value is JSON). 400 for read-only names and invalid JSON, 404 for a variable that doesn't exist there, 409 when the scope has ended | 200, 400, 404, 409 |
 | `GET /orders/{id}/messages`, `GET /returns/{id}/messages` | What the instance and the instances it called wait for (with the key) and the messages they received | 200, 404 |
 | `GET /tasks?view=ALL&me=Anna&group=approvers&limit=50` | Open user tasks of the app's processes (`view`: `ALL`, `UNASSIGNED`, `MINE` for `me`, `OVERDUE`), with what each is about; counts `open`, `unassigned`, `overdue` | 200, 400 |
 | `GET /tasks/{userTaskKey}` | One open task | 200, 404, 409 |

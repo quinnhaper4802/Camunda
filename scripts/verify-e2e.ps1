@@ -1246,7 +1246,43 @@ $mCan = @($mo.messages | Where-Object { $_.messageName -eq "CancelOrder" })[0]
 $mLow = @($mo.messages | Where-Object { $_.messageName -eq "LowStock" })[0]
 Check "overview: per message its elements, key expression and counts" ($mDel.correlationKey -eq "=orderId" -and $mDel.received -ge 1 -and $mCan.listensWhileRunning -and $mCan.waiting -ge 1 -and $mLow.startsInstances -and @($mo.recent).Count -ge 1)
 
-Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc repairs=$rp1,$rp2,$rp3 heatmap=$hm1 shipping=$sc1 photos=$phRet bulk=$bk1,$bk2,$bk3 tasks=$tk1 rates=$rtOrder messages=$msgOrder"
+Write-Host "`n36. Process variables by scope, and changing one"
+function Set-Variable36($orderId, $scopeKey, $name, $value) {
+  $body = @{ scopeKey = $scopeKey; name = $name; value = $value } | ConvertTo-Json
+  Get-StatusCode PUT "$BaseUrl/orders/$orderId/variables" $body
+}
+$varOrder = New-Order @{ customerEmail = "variables-$(Get-Random -Maximum 99999999)@example.com"; amount = 40; items = $item }
+$o = Wait-Order $varOrder { param($o) Has-Step $o "ReceiveTask_AwaitDelivery" }
+$deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+do {
+  $vv = Invoke-RestMethod -Uri "$BaseUrl/orders/$varOrder/variables" -Headers $auth
+  if (@($vv.scopes | Where-Object { $_.processId -eq "shipping-process" }).Count -ge 1 -and @($vv.scopes | Where-Object { $_.elementId -eq "Task_ReserveStock" }).Count -ge 1) { break }
+  Start-Sleep -Milliseconds 1000
+} while ((Get-Date) -lt $deadline)
+$rootScope = @($vv.scopes | Where-Object { $_.type -eq "PROCESS" -and $_.processId -eq "order-process" })[0]
+$shipScope = @($vv.scopes | Where-Object { $_.type -eq "PROCESS" -and $_.processId -eq "shipping-process" })[0]
+$itemScope = @($vv.scopes | Where-Object { $_.elementId -eq "Task_ReserveStock" -and @($_.variables | Where-Object { $_.name -eq "item" }).Count -eq 1 })[0]
+$oid = @($rootScope.variables | Where-Object { $_.name -eq "orderId" })[0]
+$tier = @($rootScope.variables | Where-Object { $_.name -eq "customerTier" })[0]
+Check "variables by scope: the order, its shipping instance, and the ended per-item reservation with its own item" ($rootScope.active -and $shipScope.active -and $itemScope -and -not $itemScope.active -and $oid.value -eq "`"$varOrder`"" -and $tier.value -eq '"STANDARD"') "scopes: $(@($vv.scopes | ForEach-Object { $_.name }) -join ', ')"
+Check "orderId is read-only (the app and =orderId rely on it); variables of a running scope can be changed" (-not $oid.editable -and $oid.readOnlyReason -and $tier.editable)
+Check "changing customerTier to VIP in the order's scope: 200" ((Set-Variable36 $varOrder $rootScope.scopeKey "customerTier" '"VIP"') -eq 200)
+$deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+do {
+  $cv = @((Invoke-RestMethod -Method Post -Uri "$CamundaUrl/v2/variables/search" -ContentType "application/json" -Body (@{ filter = @{ name = "customerTier"; processInstanceKey = "$($o.order.processInstanceKey)" } } | ConvertTo-Json -Depth 4)).items | ForEach-Object { $_ })
+  if ($cv.Count -eq 1 -and $cv[0].value -eq '"VIP"') { break }
+  Start-Sleep -Milliseconds 1000
+} while ((Get-Date) -lt $deadline)
+$shipTier = @((Invoke-RestMethod -Method Post -Uri "$CamundaUrl/v2/variables/search" -ContentType "application/json" -Body (@{ filter = @{ name = "customerTier"; processInstanceKey = "$($shipScope.processInstanceKey)" } } | ConvertTo-Json -Depth 4)).items | ForEach-Object { $_ })
+Check "Camunda has the new value, only in that scope: the shipping instance keeps its own copy" ($cv.Count -eq 1 -and $cv[0].value -eq '"VIP"' -and $shipTier.Count -eq 1 -and $shipTier[0].value -eq '"STANDARD"')
+Check "refused: orderId 400, text without quotes 400, a new variable 404, an ended scope 409" ((Set-Variable36 $varOrder $rootScope.scopeKey "orderId" '"ORD-X"') -eq 400 -and (Set-Variable36 $varOrder $rootScope.scopeKey "customerTier" 'VIP') -eq 400 -and (Set-Variable36 $varOrder $rootScope.scopeKey "brandNew" '1') -eq 404 -and (Set-Variable36 $varOrder $itemScope.scopeKey "item" '{"sku": "SKU-2", "quantity": 1}') -eq 409)
+$log = (Invoke-RestMethod -Uri "$BaseUrl/ops/log?limit=50" -Headers $auth).entries
+Check "the change is in the operator log, with old and new value" (@($log | Where-Object { $_.orderId -eq $varOrder -and $_.action -eq "SET_VARIABLE" -and $_.detail -like '*customerTier*"STANDARD"*"VIP"*' }).Count -eq 1)
+Post-Action $varOrder "delivery-confirmed"
+$o = Wait-Order $varOrder { param($o) $o.order.status -eq "COMPLETED" }
+Check "after the order completed, nothing can be changed any more: 409" ($o.order.status -eq "COMPLETED" -and (Set-Variable36 $varOrder $rootScope.scopeKey "customerTier" '"STANDARD"') -eq 409)
+
+Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc repairs=$rp1,$rp2,$rp3 heatmap=$hm1 shipping=$sc1 photos=$phRet bulk=$bk1,$bk2,$bk3 tasks=$tk1 rates=$rtOrder messages=$msgOrder variables=$varOrder"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."
 if ($script:failures -gt 0) { Write-Host "`n$($script:failures) check(s) FAILED" -ForegroundColor Red; exit 1 }
 Write-Host "`nAll checks passed" -ForegroundColor Green
