@@ -17,4 +17,16 @@ class ApprovalDenialTest {
     assertThat(OrderProcessService.deniedReason("Connection refused")).isNull();
     assertThat(OrderProcessService.deniedReason(null)).isNull();
   }
+
+  @Test
+  void aTaskThatNoLongerExistsIsRecognised() {
+    // What Camunda answers when the search still returned round 1's task after it was completed
+    String gone = "Failed with code 404: 'Not Found'. Details: 'class ProblemDetail { title: NOT_FOUND status: 404 "
+        + "detail: Command 'ASSIGN' rejected with code 'NOT_FOUND': Expected to assign user task with key "
+        + "'2251799814142434', but no such user task was found }'";
+    assertThat(OrderProcessService.taskGone(gone)).isTrue();
+    assertThat(OrderProcessService.taskGone("Failed with code 404: process instance NOT_FOUND")).isFalse();
+    assertThat(OrderProcessService.taskGone("Connection refused")).isFalse();
+    assertThat(OrderProcessService.taskGone(null)).isFalse();
+  }
 }

@@ -123,24 +123,46 @@ public class OrderProcessService {
     if (processInstanceKey == null) {
       throw new OrderConflictException("The order has no process instance yet.");
     }
-    long taskKey = findOpenUserTask(processInstanceKey, APPROVAL_TASK).orElseThrow(() -> new OrderConflictException(
-        "The order is not waiting for approval (or Camunda's search data hasn't caught up yet)."));
-    if (approver != null && !approver.isBlank()) {
-      // Like claiming it in Tasklist: the task listener checks the assignee (four-eyes rule)
-      camunda.newAssignUserTaskCommand(taskKey).assignee(approver.trim()).allowOverride(true).send().join();
-    }
     Map<String, Object> variables = new HashMap<>();
     variables.put("approved", approved);
     variables.put("approvalComment", comment == null ? "" : comment);
-    try {
-      camunda.newCompleteUserTaskCommand(taskKey).variables(variables).send().join();
-    } catch (ClientException e) {
-      String denial = deniedReason(e.getMessage());
-      if (denial != null) {
-        throw new OrderConflictException(denial);
+    // The search API lags behind the engine: right after round 1 of a four-eyes approval it can
+    // still return round 1's task, which no longer exists. Then skip that key and search again.
+    java.util.Set<Long> gone = new java.util.HashSet<>();
+    for (int attempt = 1; attempt <= GONE_TASK_ATTEMPTS; attempt++) {
+      var found = findOpenUserTask(processInstanceKey, APPROVAL_TASK, gone);
+      if (found.isEmpty()) {
+        throw new OrderConflictException(gone.isEmpty()
+            ? "The order is not waiting for approval (or Camunda's search data hasn't caught up yet)."
+            : "The approval moved on just now (the next round is opening). Try again in a moment.");
       }
-      throw e;
+      long taskKey = found.get();
+      try {
+        if (approver != null && !approver.isBlank()) {
+          // Like claiming it in Tasklist: the task listener checks the assignee (four-eyes rule)
+          camunda.newAssignUserTaskCommand(taskKey).assignee(approver.trim()).allowOverride(true).send().join();
+        }
+        camunda.newCompleteUserTaskCommand(taskKey).variables(variables).send().join();
+        return;
+      } catch (ClientException e) {
+        String denial = deniedReason(e.getMessage());
+        if (denial != null) {
+          throw new OrderConflictException(denial);
+        }
+        if (!taskGone(e.getMessage())) {
+          throw e;
+        }
+        LOG.info("[approval] user task {} of instance {} no longer exists (search data behind); searching again",
+            taskKey, processInstanceKey);
+        gone.add(taskKey);
+      }
     }
+    throw new OrderConflictException("The approval moved on just now (the next round is opening). Try again in a moment.");
+  }
+
+  /** True if Camunda rejected a user task command because the task no longer exists. */
+  static boolean taskGone(String message) {
+    return message != null && message.contains("NOT_FOUND") && message.toLowerCase(java.util.Locale.ROOT).contains("user task");
   }
 
   /** The reason a task listener gave for denying a completion, if that's what the error is. */
@@ -171,12 +193,18 @@ public class OrderProcessService {
    * Retried for up to about 3 seconds, because the search data lags a little behind the engine.
    */
   public java.util.Optional<Long> findOpenUserTask(long processInstanceKey, String elementId) {
+    return findOpenUserTask(processInstanceKey, elementId, java.util.Set.of());
+  }
+
+  /** Like {@link #findOpenUserTask(long, String)}, but skips tasks known to be gone already. */
+  java.util.Optional<Long> findOpenUserTask(long processInstanceKey, String elementId, java.util.Set<Long> skip) {
     for (int attempt = 1; ; attempt++) {
       var task = camunda.newUserTaskSearchRequest()
           .filter(f -> f.processInstanceKey(processInstanceKey)
               .elementId(elementId)
               .state(UserTaskState.CREATED))
           .send().join().items().stream()
+          .filter(t -> !skip.contains(t.getUserTaskKey()))
           .findFirst();
       if (task.isPresent()) {
         return java.util.Optional.of(task.get().getUserTaskKey());
@@ -195,6 +223,9 @@ public class OrderProcessService {
 
   private static final int SEARCH_ATTEMPTS = 7;
   private static final long SEARCH_RETRY_DELAY_MS = 500;
+  /** How often decideApproval looks for the task again when the one it found was already gone. */
+  private static final int GONE_TASK_ATTEMPTS = 3;
+  private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(OrderProcessService.class);
 
   /** Current state, active steps and open incidents of the order and its child processes. */
   public ProcessStatus status(Long processInstanceKey) {

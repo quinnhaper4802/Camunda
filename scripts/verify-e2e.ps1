@@ -647,6 +647,8 @@ $r = Wait-Decision $fe @{ approved = $true } { param($r) $r.detail -like "*Four-
 Check "deciding without a name: 409, the task listener needs to know who decides" ($r.code -eq 409 -and $r.detail -like "*give your name*")
 $r = Wait-Decision $fe @{ approved = $true; approver = "Anna E2E" } { param($r) $r.code -eq 202 }
 Check "first approval by Anna accepted" ($r.code -eq 202)
+$r = Post-Decision $fe @{ approved = $true; approver = "Anna E2E" }  # at once, while the next round opens
+Check "deciding again at once: 409 (never a 502 from a task that just closed)" ($r.code -eq 409) "got $($r.code): $($r.detail)"
 $o = Wait-Order $fe { param($o) $o.order.approvalDecidedBy.'1' -eq "Anna E2E" -and (Has-Step $o "UserTask_ApproveOrder") }
 Check "round 2 is open, Anna recorded for round 1" ($o.order.approvalDecidedBy.'1' -eq "Anna E2E" -and (Has-Step $o "UserTask_ApproveOrder") -and -not $o.order.transactionId)
 $r = Wait-Decision $fe @{ approved = $true; approver = "anna e2e" } { param($r) $r.detail -like "*four-eyes rule*" }

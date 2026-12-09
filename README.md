@@ -308,7 +308,7 @@ From 10,000 EUR (`APP_APPROVAL_FOUR_EYES_FROM`), one approver isn't enough: two 
 3. A **task listener** (event `completing`, job type `approval-four-eyes`) runs whenever someone completes the task, in Tasklist or through this app, before the completion counts. It reads the task's **assignee** (whoever claimed it in Tasklist, or the name given in the dashboard) and **denies** the completion if that person already decided the other round. A denied task simply stays open, and the API answers 409 with the listener's reason.
 4. Orders with one round accept anyone, also without a name, like before.
 
-In the dashboard, the approval box has a **Your name** field (remembered in the browser) and shows who approved so far. The API takes it as `approver`: `POST /orders/{id}/approval` with `{"approved": true, "approver": "Anna"}`. Through the API the app first assigns the task to that name (like claiming it in Tasklist), then completes it. In Tasklist, round 2 needs a second user: the same user completing both rounds is refused.
+In the dashboard, the approval box has a **Your name** field (remembered in the browser) and shows who approved so far. The API takes it as `approver`: `POST /orders/{id}/approval` with `{"approved": true, "approver": "Anna"}`. Through the API the app first assigns the task to that name (like claiming it in Tasklist), then completes it. Camunda's search data lags a moment behind the engine: right after round 1, the search can still return round 1's task, which no longer exists. The app then skips that task and searches again, so a decision sent at once gets a 409 (the four-eyes refusal, or "try again in a moment"), never a 502. In Tasklist, round 2 needs a second user: the same user completing both rounds is refused.
 
 ## Supplier quotes
 
@@ -522,7 +522,7 @@ mvn test
 ```
 
 - `OrderApiTest`: the REST API with security, validation, approval (including the approver and a four-eyes refusal), address changes and error responses (no Camunda needed)
-- `RegistrationWorkerTest`, `ApprovalDenialTest`: when the four-eyes rule applies, and reading a task listener's reason out of Camunda's error
+- `RegistrationWorkerTest`, `ApprovalDenialTest`: when the four-eyes rule applies, reading a task listener's reason out of Camunda's error, and recognising a task that no longer exists
 - `DashboardTest`: dashboard login, static files, config, and the cross-site request protection
 - `OrderServiceTest`: the order database logic against in-memory H2, including the back-order deadline that never moves, the approval reminders and hand-over, and address changes before and after the parcel left
 - `InventoryServiceTest`: reserving, releasing, using up stock, reorder level, idempotent deliveries, which products an order can wait for (H2)
