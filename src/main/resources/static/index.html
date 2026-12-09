@@ -157,6 +157,12 @@
             <div id="dTimelineBody"><p class="muted small">Loading…</p></div>
           </details>
 
+          <details class="ship-why" id="dMessages">
+            <summary>Messages</summary>
+            <p class="small muted">What the order's instances wait for (open message subscriptions, with the correlation key) and the messages they received.</p>
+            <div id="dMessagesBody"><p class="muted small">Loading…</p></div>
+          </details>
+
           <div id="dReturnsBox" hidden>
             <h3>Returns</h3>
             <ul class="stock-lines" id="dReturns"></ul>
@@ -606,6 +612,36 @@
         <div class="empty" id="jobEmpty"><p>Loading…</p></div>
       </div>
       <div id="jobFailures"></div>
+
+      <h3 class="ops-sub">Messages <span class="muted small">(Camunda message subscription search)</span></h3>
+      <p class="muted small">A process instance that reaches a catch event or receive task opens a <strong>message subscription</strong>: it waits for that message with the correlation key it computed from its variables (for example <code>=orderId</code>). An event sub-process listens the whole time the instance runs. Per message: the elements that receive it, how many instances wait for it now and how many messages arrived.</p>
+      <p class="small" id="msgSummary"></p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Message</th><th>Received by</th><th>Correlation key</th><th class="num">Waiting now</th><th class="num">Received</th><th>Last received</th></tr>
+          </thead>
+          <tbody id="msgRows"></tbody>
+        </table>
+        <div class="empty" id="msgEmpty"><p>Loading…</p></div>
+      </div>
+      <details class="ship-why">
+        <summary>Latest messages received</summary>
+        <ul class="stock-lines" id="msgRecent"></ul>
+      </details>
+      <form id="msgForm" class="msg-form" novalidate>
+        <h4 class="small">Send a message</h4>
+        <p class="muted small">Correlates the message (<code>newCorrelateMessageCommand</code>): Camunda answers right away with the instance that got it, or says nobody waits for it with this key. Publishing, which the app does elsewhere, keeps a message for its time to live and never tells. Messages that only start new instances can't be sent from here. Sending is in the operator log.</p>
+        <div class="bulk-bar">
+          <label class="inline-label">Message <select id="msgName"></select></label>
+          <label class="inline-label">Correlation key <input id="msgKey" maxlength="200" placeholder="e.g. ORD-1A2B3C4D" autocomplete="off"></label>
+        </div>
+        <label class="small">Variables (JSON object, optional)
+          <textarea id="msgVars" rows="2" placeholder='{"trackingNumber": "T-123"}'></textarea>
+        </label>
+        <div class="row-actions"><button type="submit" class="primary" id="msgSend">Send</button></div>
+        <p class="small" id="msgResult" aria-live="polite"></p>
+      </form>
 
       <h3 class="ops-sub">Operator log</h3>
       <p class="muted small">Repairs and migrations, newest first. Repairs on a single order are in the order's details (Repair box).</p>

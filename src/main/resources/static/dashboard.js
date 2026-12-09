@@ -561,6 +561,8 @@ function select(orderId) {
   $("dShipWhy").hidden = true;
   $("dTimeline").open = false;
   $("dTimelineBody").innerHTML = "";
+  $("dMessages").open = false;
+  $("dMessagesBody").innerHTML = "";
   $("dComment").value = "";
   $("dApprover").value = localStorage.getItem("approverName") || "";
   renderTable();
@@ -1282,7 +1284,95 @@ function loadOps() {
     .catch((e) => toast(e.message, true));
   loadBulk();
   loadJobs();
+  loadMessages();
   if (!state.ratesDirty) loadRates();
+}
+
+// ---------- Ops: message subscriptions ----------
+
+const MSG_KIND = { START: "starts an instance", EVENT_SUBPROCESS: "event sub-process", BOUNDARY: "boundary event", CATCH: "catch event", RECEIVE_TASK: "receive task" };
+
+function loadMessages() {
+  return api("/ops/messages").then((o) => { state.messages = o; renderMessages(); })
+    .catch((e) => { $("msgEmpty").hidden = false; $("msgEmpty").innerHTML = `<p>${escapeHtml(e.message)}</p>`; });
+}
+
+function renderMessages() {
+  const o = state.messages;
+  $("msgEmpty").hidden = o.messages.length > 0;
+  $("msgSummary").innerHTML = `${o.messages.length} messages · <strong>${count.format(o.waiting)}</strong> instances waiting or listening`;
+  $("msgRows").innerHTML = o.messages.map((m) => `
+    <tr>
+      <td><code>${escapeHtml(m.messageName)}</code>${m.startsInstances ? ' <span class="badge info">start</span>' : ""}</td>
+      <td class="small">${m.elements.map((u) => `${escapeHtml(u.elementName)} <span class="muted">(${escapeHtml(MSG_KIND[u.kind] || u.kind)})</span>`).join("<br>")}<div class="muted">${escapeHtml(m.processId)}</div></td>
+      <td class="small"><code>${escapeHtml(m.correlationKey || "–")}</code></td>
+      <td class="num">${m.startsInstances ? '<span class="muted">–</span>' : count.format(m.waiting)}${m.listensWhileRunning ? '<div class="muted small">every running instance</div>' : ""}</td>
+      <td class="num">${count.format(m.received)}</td>
+      <td class="small">${m.lastReceivedAt ? escapeHtml(ago(m.lastReceivedAt)) : '<span class="muted">never</span>'}</td>
+    </tr>`).join("");
+  $("msgRecent").innerHTML = o.recent.map((r) => `
+    <li><code>${escapeHtml(r.messageName)}</code> ${messageKey(r)} → ${escapeHtml(r.elementName)} <span class="muted">(${escapeHtml(r.processId)}, ${escapeHtml(r.at ? ago(r.at) : "")})</span></li>`).join("")
+    || '<li class="muted small">No message arrived yet.</li>';
+  $("msgRecent").querySelectorAll("[data-msg-order]").forEach((b) => b.addEventListener("click", () => { showView("orders"); select(b.dataset.msgOrder); }));
+  const sendable = [...new Set(o.messages.filter((m) => !m.startsInstances).map((m) => m.messageName))].sort();
+  const current = $("msgName").value;
+  if ($("msgName").options.length !== sendable.length) {
+    $("msgName").innerHTML = sendable.map((n) => `<option>${escapeHtml(n)}</option>`).join("");
+    $("msgName").value = sendable.includes(current) ? current : (sendable.includes("DeliveryConfirmed") ? "DeliveryConfirmed" : sendable[0] || "");
+  }
+}
+
+/** The correlation key, as a link when it's an order id. */
+function messageKey(r) {
+  if (!r.correlationKey) return '<span class="muted">(no key)</span>';
+  return /^ORD-[A-Z0-9]+$/.test(r.correlationKey)
+    ? `<button type="button" class="link order-id" data-msg-order="${escapeHtml(r.correlationKey)}">${escapeHtml(r.correlationKey)}</button>`
+    : `<span class="small">${escapeHtml(r.correlationKey)}</span>`;
+}
+
+function sendMessage(event) {
+  event.preventDefault();
+  let variables;
+  const raw = $("msgVars").value.trim();
+  if (raw) {
+    try { variables = JSON.parse(raw); } catch { $("msgResult").innerHTML = '<span class="bad-text">Variables: not valid JSON.</span>'; return; }
+    if (!variables || typeof variables !== "object" || Array.isArray(variables)) { $("msgResult").innerHTML = '<span class="bad-text">Variables: give a JSON object.</span>'; return; }
+  }
+  $("msgSend").disabled = true;
+  api("/ops/messages/correlate", { method: "POST", body: { messageName: $("msgName").value, correlationKey: $("msgKey").value.trim(), variables } })
+    .then((c) => {
+      $("msgResult").innerHTML = `<span class="ok-text">Received by ${escapeHtml(c.processId)} instance ${escapeHtml(c.processInstanceKey)}</span>`
+        + (c.orderId ? ` (order <button type="button" class="link order-id" data-msg-order="${escapeHtml(c.orderId)}">${escapeHtml(c.orderId)}</button>)` : "");
+      $("msgResult").querySelectorAll("[data-msg-order]").forEach((b) => b.addEventListener("click", () => { showView("orders"); select(b.dataset.msgOrder); }));
+      loadMessages();
+      loadOps();
+    })
+    .catch((e) => { $("msgResult").innerHTML = `<span class="bad-text">${escapeHtml(e.message)}</span>`; })
+    .finally(() => { $("msgSend").disabled = false; });
+}
+
+function loadOrderMessages() {
+  const id = state.selectedId;
+  if (!id || !$("dMessages").open) return;
+  api(`/orders/${encodeURIComponent(id)}/messages`)
+    .then((m) => { if (state.selectedId === id) renderOrderMessages(m); })
+    .catch((e) => { $("dMessagesBody").innerHTML = `<p class="small bad-text">${escapeHtml(e.message)}</p>`; });
+}
+
+function renderOrderMessages(m) {
+  if (!m.available) {
+    $("dMessagesBody").innerHTML = `<p class="small muted">${escapeHtml(m.message)}</p>`;
+    return;
+  }
+  const waits = m.waiting.filter((w) => w.kind !== "EVENT_SUBPROCESS");
+  const listens = m.waiting.filter((w) => w.kind === "EVENT_SUBPROCESS");
+  const line = (w) => `<li><code>${escapeHtml(w.messageName)}</code> with key <strong>${escapeHtml(w.correlationKey)}</strong> at ${escapeHtml(w.elementName)} <span class="muted small">(${escapeHtml(w.processId)}${w.since ? `, since ${escapeHtml(ago(w.since))}` : ""})</span></li>`;
+  $("dMessagesBody").innerHTML = `
+    <h4 class="small">Waits for</h4>
+    <ul class="stock-lines">${waits.map(line).join("") || '<li class="muted small">Nothing: the order is not waiting for a message.</li>'}</ul>
+    ${listens.length ? `<h4 class="small">Can receive at any time</h4><ul class="stock-lines">${listens.map(line).join("")}</ul>` : ""}
+    <h4 class="small">Received</h4>
+    <ul class="stock-lines">${m.received.map((r) => `<li><code>${escapeHtml(r.messageName)}</code> → ${escapeHtml(r.elementName)} <span class="muted small">(${escapeHtml(r.processId)}, ${escapeHtml(r.at ? dateTime.format(new Date(r.at)) : "")})</span></li>`).join("") || '<li class="muted small">No message yet.</li>'}</ul>`;
 }
 
 // ---------- Decisions: evaluations and rule hits ----------
@@ -2609,6 +2699,8 @@ function init() {
   $("taskMe").addEventListener("change", () => { localStorage.setItem("deskUser", taskMe()); loadTasks(); });
   $("taskGroup").addEventListener("change", loadTasks);
   $("dTimeline").addEventListener("toggle", loadTimeline);
+  $("dMessages").addEventListener("toggle", loadOrderMessages);
+  $("msgForm").addEventListener("submit", sendMessage);
   $("decSample").addEventListener("change", loadDecision);
   $("rateRows").addEventListener("input", updateRateButtons);
   $("rateReset").addEventListener("click", () => { state.ratesDirty = false; renderRates(); });

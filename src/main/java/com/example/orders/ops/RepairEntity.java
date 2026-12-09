@@ -41,7 +41,7 @@ public class RepairEntity {
 
   protected RepairEntity() {}
 
-  RepairEntity(String repairId, String orderId, String processId, long processInstanceKey, String action,
+  public RepairEntity(String repairId, String orderId, String processId, long processInstanceKey, String action,
       String detail, String operator) {
     this.repairId = repairId;
     this.orderId = orderId;

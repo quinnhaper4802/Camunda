@@ -1203,7 +1203,50 @@ $big = @($pi.rules | ForEach-Object { $_ } | Where-Object { $_.ruleId -eq "Rule_
 Check "order-promotions (COLLECT): orders from 500 EUR hit the BIG5 rule; small orders match no rule (nothing applied)" ($pi.hitPolicy -like "COLLECT*" -and $big.hits -ge 1 -and $pi.noMatch -ge 1 -and @($pi.inputLabels).Count -eq 3)
 Check "decisions: unknown decision 404, sample over 300: 400" ((Get-StatusCode GET "$BaseUrl/ops/decisions/no-such-decision") -eq 404 -and (Get-StatusCode GET "$BaseUrl/ops/decisions/order-approval?sample=301") -eq 400)
 
-Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc repairs=$rp1,$rp2,$rp3 heatmap=$hm1 shipping=$sc1 photos=$phRet bulk=$bk1,$bk2,$bk3 tasks=$tk1 rates=$rtOrder"
+Write-Host "`n35. Message subscriptions (who waits for which message) and sending one"
+function Wait-Messages($orderId, [scriptblock]$condition) {
+  $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+  do {
+    try { $m = Invoke-RestMethod -Uri "$BaseUrl/orders/$orderId/messages" -Headers $auth; if (& $condition $m) { return $m } } catch { }
+    Start-Sleep -Milliseconds 1000
+  } while ((Get-Date) -lt $deadline)
+  return $m
+}
+function Send-Message($name, $key, $variables = $null) {
+  $body = @{ messageName = $name; correlationKey = $key }
+  if ($variables) { $body.variables = $variables }
+  try {
+    $r = Invoke-WebRequest -Method Post -Uri "$BaseUrl/ops/messages/correlate" -Headers $auth -ContentType "application/json" -Body ($body | ConvertTo-Json -Depth 5) -UseBasicParsing
+    return @{ code = [int]$r.StatusCode; body = ($r.Content | ConvertFrom-Json) }
+  } catch {
+    if ($_.Exception.Response) { return @{ code = [int]$_.Exception.Response.StatusCode; body = $null } }
+    throw
+  }
+}
+$msgOrder = New-Order @{ customerEmail = "messages-$(Get-Random -Maximum 99999999)@example.com"; amount = 40; items = $item }
+$o = Wait-Order $msgOrder { param($o) Has-Step $o "ReceiveTask_AwaitDelivery" }
+$m = Wait-Messages $msgOrder { param($m) @($m.waiting | Where-Object { $_.messageName -eq "DeliveryConfirmed" }).Count -eq 1 }
+$dw = @($m.waiting | Where-Object { $_.messageName -eq "DeliveryConfirmed" })[0]
+Check "the shipping instance waits for DeliveryConfirmed, keyed by the order id, at its receive task" ($dw.correlationKey -eq $msgOrder -and $dw.processId -eq "shipping-process" -and $dw.kind -eq "RECEIVE_TASK" -and $dw.elementId -eq "ReceiveTask_AwaitDelivery")
+$listen = @($m.waiting | Where-Object { $_.kind -eq "EVENT_SUBPROCESS" -and $_.correlationKey -eq $msgOrder } | ForEach-Object { $_.messageName } | Sort-Object)
+Check "the order listens for CancelOrder and AddressChangeRequested the whole time (event sub-processes)" (($listen -join ",") -eq "AddressChangeRequested,CancelOrder") "listens: $($listen -join ',')"
+$sent = Send-Message "DeliveryConfirmed" $msgOrder
+Check "sending DeliveryConfirmed: Camunda answers with the shipping instance that got it" ($sent.code -eq 200 -and $sent.body.processInstanceKey -eq $dw.processInstanceKey -and $sent.body.orderId -eq $msgOrder)
+$o = Wait-Order $msgOrder { param($o) $o.order.status -eq "COMPLETED" }
+Check "the order completes: the message moved the shipping process on" ($o.order.status -eq "COMPLETED")
+Check "sending it again: 404, nobody waits for it any more (correlating doesn't buffer, unlike publishing)" ((Send-Message "DeliveryConfirmed" $msgOrder).code -eq 404)
+Check "messages that start instances, or that no process uses: 400" ((Send-Message "LowStock" "SKU-1").code -eq 400 -and (Send-Message "NoSuchMessage" "x").code -eq 400 -and (Send-Message "CancelOrder" $msgOrder @{ "1bad" = 1 }).code -eq 400)
+$m = Wait-Messages $msgOrder { param($m) @($m.received | Where-Object { $_.messageName -eq "DeliveryConfirmed" }).Count -eq 1 }
+Check "the order's messages: DeliveryConfirmed received, nothing waits any more" (@($m.received | Where-Object { $_.messageName -eq "DeliveryConfirmed" -and $_.elementName -eq "Wait for delivery confirmation" }).Count -eq 1 -and @($m.waiting).Count -eq 0)
+$log = (Invoke-RestMethod -Uri "$BaseUrl/ops/log?limit=50" -Headers $auth).entries
+Check "sending is in the operator log" (@($log | Where-Object { $_.orderId -eq $msgOrder -and $_.action -eq "SEND_MESSAGE" }).Count -eq 1)
+$mo = Invoke-RestMethod -Uri "$BaseUrl/ops/messages" -Headers $auth
+$mDel = @($mo.messages | Where-Object { $_.messageName -eq "DeliveryConfirmed" })[0]
+$mCan = @($mo.messages | Where-Object { $_.messageName -eq "CancelOrder" })[0]
+$mLow = @($mo.messages | Where-Object { $_.messageName -eq "LowStock" })[0]
+Check "overview: per message its elements, key expression and counts" ($mDel.correlationKey -eq "=orderId" -and $mDel.received -ge 1 -and $mCan.listensWhileRunning -and $mCan.waiting -ge 1 -and $mLow.startsInstances -and @($mo.recent).Count -ge 1)
+
+Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc repairs=$rp1,$rp2,$rp3 heatmap=$hm1 shipping=$sc1 photos=$phRet bulk=$bk1,$bk2,$bk3 tasks=$tk1 rates=$rtOrder messages=$msgOrder"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."
 if ($script:failures -gt 0) { Write-Host "`n$($script:failures) check(s) FAILED" -ForegroundColor Red; exit 1 }
 Write-Host "`nAll checks passed" -ForegroundColor Green
