@@ -577,6 +577,21 @@
 
       <div class="callout info" id="opsResult" hidden></div>
 
+      <h3 class="ops-sub">Find instances <span class="muted small">(by a variable's value, in every process)</span></h3>
+      <p class="muted small">Which instances have this customer's e-mail, this tracking number, this SKU? Searches the variables of all processes, running and finished, like Operate's variable filter. "Is" compares the whole value: <code>40</code> finds the number 40, <code>"40"</code> the text; anything else is searched as text. "Contains" finds the text anywhere in a value (upper and lower case count).</p>
+      <form id="findForm" class="bulk-bar" novalidate>
+        <label class="inline-label">Variable <input id="findName" list="findNames" maxlength="64" placeholder="any" autocomplete="off"></label>
+        <datalist id="findNames">
+          <option value="orderId"></option><option value="customerEmail"></option><option value="trackingNumber"></option><option value="sku"></option><option value="carrier"></option><option value="customerTier"></option><option value="returnId"></option><option value="caseId"></option><option value="subscriptionId"></option><option value="giftCardCode"></option><option value="country"></option>
+        </datalist>
+        <label class="inline-label"><select id="findMatch"><option value="EXACT">is</option><option value="CONTAINS">contains</option></select></label>
+        <label class="inline-label">Value <input id="findValue" maxlength="200" required placeholder="e.g. anna@example.com" autocomplete="off"></label>
+        <label class="inline-label">State <select id="findState"><option value="">any</option><option value="ACTIVE">running</option><option value="COMPLETED">completed</option><option value="TERMINATED">terminated</option></select></label>
+        <label class="inline-label">Process <select id="findProcess"><option value="">any</option></select></label>
+        <button type="submit" class="primary">Find</button>
+      </form>
+      <div id="findResult" aria-live="polite"></div>
+
       <h3 class="ops-sub">Bulk actions <span class="muted small">(Camunda batch operations)</span></h3>
       <p class="muted small">Pick orders, then retry their incidents or move them to the newest version. Each action becomes a batch operation filtered by exactly the instances you picked; Camunda works through them in the background and reports each one.</p>
       <div class="bulk-bar">

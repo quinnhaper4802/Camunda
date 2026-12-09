@@ -446,6 +446,7 @@ th.pick, td.pick { width: 32px; }
 .ct-dist { list-style: none; margin: 0; padding: 0; }
 .ct-dist li { display: grid; grid-template-columns: 80px 1fr 40px; gap: 8px; align-items: center; font-size: 12.5px; padding: 2px 0; }
 .ct-dist progress, .ct-grid td progress { width: 100%; height: 8px; }
+.find-value { word-break: break-all; }
 .cluster-kv th { text-align: left; font-weight: 600; padding-right: 12px; white-space: nowrap; vertical-align: top; }
 .cluster-kv td { word-break: break-word; }
 .outbox-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 8px; }

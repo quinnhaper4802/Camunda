@@ -142,6 +142,7 @@ support-case:     (customer complained) → [Tell customer: we're on it]
 | Decision insights: decision instance search and get (matched rules), counts per decision, decision tables read from the DRD XML (`newDecisionInstanceSearchRequest`, `newDecisionInstanceGetRequest`) | `process/DecisionInsights.java`, `api/DecisionController.java` |
 | Shipping rates editor: DMN XML read from Camunda, edited and deployed as a new version, earlier versions deployed again (`newDecisionDefinitionSearchRequest`, `newDecisionRequirementsGetXmlRequest`, `newDeployResourceCommand`) | `shipping/ShippingRates.java`, `api/RatesController.java` |
 | Cycle times: process instances by end date, end events matched to the instance end, step durations per element type (`newProcessInstanceSearchRequest`, `newElementInstanceSearchRequest`) | `process/CycleTimes.java`, `api/CycleTimeController.java` |
+| Find instances: the process instance search's variable filter (`ProcessInstanceFilter.variables` with `eq`/`like`), the variable search with a value filter, `processInstanceKey in (...)` | `process/InstanceFinder.java`, `api/FindController.java` |
 | Cluster: status, topology and usage metrics (`newStatusRequest`, `newTopologyRequest`, `newUsageMetricsRequest`), the client's configuration (`CamundaClient.getConfiguration()`) | `process/ClusterInfo.java`, `api/ClusterController.java` |
 | Customer messages: the job key as deduplication id for "Notify customer" workers (`ActivatedJob.getKey()`), an outbox table with a unique job key | `notifications/Outbox.java`, `api/NotificationController.java`, `workers/NotificationWorker.java` |
 | Path on the diagram: element instances per element, sequence flows taken, the BPMN of the instance's own version (`newProcessInstanceSequenceFlowsRequest`, `newProcessDefinitionGetXmlRequest`) | `process/InstancePath.java`, `api/PathController.java` |
@@ -232,6 +233,7 @@ Open **http://localhost:8081/** and log in when the browser asks (`api` / `api-s
 - look at an order's **process variables** by scope and change one while its scope runs
 - see which instances **wait for which message** (with the correlation key) in the **Ops** tab and in an order's **Messages** box, and send a message to the instance that waits for it
 - see **how long** each process takes in the **Heatmap** tab: percentiles, by outcome, the slowest, running instances that take too long, and which steps the time goes to
+- **find instances** of every process by a variable's value (an e-mail, a tracking number, a SKU) in the Ops tab, running or finished
 - check the **cluster** in the Ops tab: status, brokers, partitions and their leaders, usage, and the job worker settings
 - see what each customer was told in **Customer messages** (order details and Ops), sent once per job by the outbox even when Camunda hands a job out again
 - see an order's **path on the diagram**: the steps it went through and the sequence flows it took, on the version it runs on, and the same for its shipping instance
@@ -499,6 +501,15 @@ For many orders at once, the **Ops** tab lists running orders **with an incident
 - Batch operations run in the background. The list under the table follows each one (`GET /ops/bulk`, every 2 seconds while one is running): Camunda's state, a progress bar and each instance's result, with Camunda's error for an instance that failed (for example a migration it refuses). The search data can say a batch finished before its items arrive, so the app shows it as running until they do.
 - Each batch is kept in the `bulk_actions` table, and every order it touched gets an entry in the operator log.
 
+### Find instances
+
+**Find instances** in the Ops tab answers "which instances have this customer's e-mail, this tracking number, this SKU?" across all processes, running and finished (`GET /ops/find?name=customerEmail&value=anna@example.com`), the way Operate's variable filter does:
+
+- Variable values are stored as JSON, so **is** compares the JSON: `40` finds the number 40 (also stored as `40.0`), `"40"` the text, and anything else is searched as text (`anna@example.com` becomes `"anna@example.com"`). **Contains** uses the search's `like` with `*` around the text; a `*` or `?` you type is meant literally. Upper and lower case count.
+- **With a variable name**, the process instance search filters by the variable itself (`ProcessInstanceFilter.variables(...)`): the state and process filters apply first, the total is exact, and the newest instances are shown.
+- **Without a name**, every variable is searched (`newVariableSearchRequest` with only a value filter), then the instances of the first 500 variables found. When more variables match, the result says so: give a name to narrow it down.
+- Each instance shows its process and version, state, incident, whether another instance called it (shipping-process), the matching variables (and whether they live in a sub-scope), and what it's about: the order, return or support case, read from the instance's (or its parent's) `orderId`, `returnId`, `caseId` variable, with a link to it.
+
 ## Timeline
 
 The order details have a **Timeline**: the history Operate shows for an instance, in the dashboard and through the API (`GET /orders/{id}/timeline`, also for returns and support cases).
@@ -754,6 +765,7 @@ The first order is placed right away. Requests are messages correlated by `subsc
 | `GET /ops/messages/declared` | The elements of the BPMN files that receive a message | 200 |
 | `POST /ops/messages/correlate` | Correlate a message: `{"messageName": "DeliveryConfirmed", "correlationKey": "ORD-…", "variables": {}}`. Returns the instance that got it. 404 when nobody waits, 400 for start messages and unknown names | 200, 400, 404 |
 | `GET /ops/cycle-times/{processId}?window=WEEK&targetMinutes=` | Cycle times of the instances completed in the window (`DAY`, `WEEK`, `MONTH`): percentiles, distribution, by end event, slowest, running (oldest, older than p90), steps by total time, share within the target (1-43200 minutes) | 200, 400, 404 |
+| `GET /ops/find?name=&value=&match=EXACT\|CONTAINS&state=&processId=&limit=25` | Process instances of all processes with a variable of this value (any variable without `name`), newest first, with the matching variables and the order, return or case each is about | 200, 400 |
 | `GET /ops/cluster` | The Camunda cluster: status, latency, brokers, partitions (leader, replicas, health), usage metrics (today, 7 and 30 days), client settings, warnings | 200 |
 | `GET /notifications?subjectType=&template=&limit=50` | The outbox: the latest customer messages (filter by `ORDER`, `RETURN`, `SUBSCRIPTION`, `CASE` and template), counts per template, repeated jobs not sent again | 200, 400 |
 | `GET /orders/{id}/notifications` (also `/returns/{id}`, `/subscriptions/{id}`, `/support-cases/{id}`) | The messages sent about it, oldest first, with the job key, element and repeats | 200, 404 |

@@ -1361,7 +1361,31 @@ $gwMinor = ($topo.gatewayVersion -split '\.')[0..1] -join '.'
 Check "the app's client: same minor version as the cluster, the REST address it uses" ($cl.client.version -like "$gwMinor.*" -and $cl.client.restAddress -eq $CamundaUrl -and $cl.client.maxJobsActive -ge 1 -and @($cl.warnings | Where-Object { $_.level -ne "info" }).Count -eq 0) "client=$($cl.client.version) rest=$($cl.client.restAddress)"
 Check "cluster: needs the API user (401 without)" ((Get-StatusCode GET "$BaseUrl/ops/cluster" $null @{}) -eq 401)
 
-Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc repairs=$rp1,$rp2,$rp3 heatmap=$hm1 shipping=$sc1 photos=$phRet bulk=$bk1,$bk2,$bk3 tasks=$tk1 rates=$rtOrder messages=$msgOrder variables=$varOrder path=$pathOrder outbox=$nbOrder"
+Write-Host "`n41. Find instances by a variable's value"
+$fdTag = "find-$(Get-Random -Maximum 99999999)"
+$fdEmail = "$fdTag@example.com"
+$fdOrder = New-Order @{ customerEmail = $fdEmail; amount = 40; items = $item }
+Wait-Order $fdOrder { param($o) Has-Step $o "ReceiveTask_AwaitDelivery" } | Out-Null
+$enc = [uri]::EscapeDataString($fdEmail)
+$deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+do { $fd = Invoke-RestMethod -Uri "$BaseUrl/ops/find?name=customerEmail&value=$enc" -Headers $auth; if ($fd.instancesMatched -ge 2) { break }; Start-Sleep -Milliseconds 500 } while ((Get-Date) -lt $deadline)
+$fdShip = @($fd.instances | Where-Object { $_.processId -eq "shipping-process" })[0]
+Check "customerEmail is the order's address: its order-process and the shipping-process it called, both running, both about the order" ($fd.instancesMatched -eq 2 -and @($fd.instances | Where-Object { $_.state -eq "ACTIVE" -and $_.subjectType -eq "ORDER" -and $_.subjectId -eq $fdOrder }).Count -eq 2 -and $fdShip.parentProcessInstanceKey -and @($fd.instances | Where-Object { $_.hits[0].name -eq "customerEmail" -and $_.hits[0].value -eq "`"$fdEmail`"" }).Count -eq 2) "matched=$($fd.instancesMatched)"
+$fc = Invoke-RestMethod -Uri "$BaseUrl/ops/find?value=$fdTag&match=CONTAINS" -Headers $auth
+Check "any variable containing part of it finds the same two instances" ($fc.searchedValue -eq "*$fdTag*" -and @($fc.instances | Where-Object { $_.subjectId -eq $fdOrder }).Count -eq 2 -and $fc.instancesMatched -eq 2) "matched=$($fc.instancesMatched)"
+$fs = Invoke-RestMethod -Uri "$BaseUrl/ops/find?name=customerEmail&value=$enc&processId=shipping-process" -Headers $auth
+$fx = Invoke-RestMethod -Uri "$BaseUrl/ops/find?name=customerEmail&value=$enc&state=COMPLETED" -Headers $auth
+Check "filters: only the shipping instance for shipping-process, none completed yet" ($fs.instancesMatched -eq 1 -and $fs.instances[0].processId -eq "shipping-process" -and $fx.instancesMatched -eq 0)
+Post-Action $fdOrder "delivery-confirmed"
+Wait-Order $fdOrder { param($o) $o.order.status -eq "COMPLETED" } | Out-Null
+$deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+do { $fx = Invoke-RestMethod -Uri "$BaseUrl/ops/find?name=customerEmail&value=$enc&state=COMPLETED" -Headers $auth; if ($fx.instancesMatched -ge 2) { break }; Start-Sleep -Milliseconds 500 } while ((Get-Date) -lt $deadline)
+Check "delivered: both instances found as completed, the variables still searchable" ($fx.instancesMatched -eq 2 -and @($fx.instances | Where-Object { $_.endDate }).Count -eq 2)
+$fn = Invoke-RestMethod -Uri "$BaseUrl/ops/find?name=amount&value=40&processId=order-process&limit=1" -Headers $auth
+Check "a number matches as a number (amount 40), with the total count beyond the limit" ($fn.searchedValue -eq "40" -and $fn.instancesMatched -ge 1 -and @($fn.instances).Count -eq 1)
+Check "find: no value 400, bad name 400, unknown process 400, limit 101 400" ((Get-StatusCode GET "$BaseUrl/ops/find") -eq 400 -and (Get-StatusCode GET "$BaseUrl/ops/find?value=x&name=1x") -eq 400 -and (Get-StatusCode GET "$BaseUrl/ops/find?value=x&processId=nope") -eq 400 -and (Get-StatusCode GET "$BaseUrl/ops/find?value=x&limit=101") -eq 400)
+
+Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc repairs=$rp1,$rp2,$rp3 heatmap=$hm1 shipping=$sc1 photos=$phRet bulk=$bk1,$bk2,$bk3 tasks=$tk1 rates=$rtOrder messages=$msgOrder variables=$varOrder path=$pathOrder outbox=$nbOrder find=$fdOrder"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."
 if ($script:failures -gt 0) { Write-Host "`n$($script:failures) check(s) FAILED" -ForegroundColor Red; exit 1 }
 Write-Host "`nAll checks passed" -ForegroundColor Green

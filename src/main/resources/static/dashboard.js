@@ -1286,7 +1286,7 @@ function runRepair(button, action) {
 
 function loadOps() {
   Promise.all([api("/ops/processes"), api("/ops/log?limit=30")])
-    .then(([processes, log]) => { state.ops = processes; state.opsLog = log.entries; renderOps(); })
+    .then(([processes, log]) => { state.ops = processes; state.opsLog = log.entries; renderOps(); fillFindProcesses(); })
     .catch((e) => toast(e.message, true));
   loadBulk();
   loadJobs();
@@ -1294,6 +1294,61 @@ function loadOps() {
   loadOutbox();
   loadCluster();
   if (!state.ratesDirty) loadRates();
+}
+
+// ---------- Ops: find instances by variable ----------
+
+const STATE_BADGE = { ACTIVE: "info", COMPLETED: "ok", TERMINATED: "warn" };
+
+function fillFindProcesses() {
+  const sel = $("findProcess");
+  if (sel.options.length > 1 || !state.ops) return;
+  state.ops.forEach((p) => sel.insertAdjacentHTML("beforeend", `<option value="${escapeHtml(p.processId)}">${escapeHtml(p.processId)}</option>`));
+}
+
+function findInstances(event) {
+  event.preventDefault();
+  const value = $("findValue").value.trim();
+  if (!value) { $("findValue").focus(); return; }
+  const params = new URLSearchParams({ value, match: $("findMatch").value, limit: "25" });
+  if ($("findName").value.trim()) params.set("name", $("findName").value.trim());
+  if ($("findState").value) params.set("state", $("findState").value);
+  if ($("findProcess").value) params.set("processId", $("findProcess").value);
+  $("findResult").innerHTML = '<p class="muted small">Searching…</p>';
+  api(`/ops/find?${params}`).then(renderFind)
+    .catch((e) => { $("findResult").innerHTML = `<p class="small bad-text">${escapeHtml(e.message)}</p>`; });
+}
+
+function subjectLink(f) {
+  if (!f.subjectId) return '<span class="muted">—</span>';
+  const id = escapeHtml(f.subjectId);
+  if (f.subjectType === "ORDER") return `<button type="button" class="link order-id" data-find-order="${id}">${id}</button>`;
+  if (f.subjectType === "RETURN") return `<button type="button" class="link order-id" data-find-return="${id}">${id}</button>`;
+  if (f.subjectType === "CASE") return `<button type="button" class="link order-id" data-find-case="${id}">${id}</button>`;
+  return `<span>${escapeHtml((f.subjectType || "").toLowerCase())} ${id}</span>`;
+}
+
+function renderFind(r) {
+  const what = `${r.name ? `<code>${escapeHtml(r.name)}</code>` : "any variable"} ${r.match === "EXACT" ? "is" : "contains"} <code>${escapeHtml(r.searchedValue)}</code>`;
+  if (!r.instances.length) {
+    $("findResult").innerHTML = `<p class="small muted">No instance where ${what}${r.variablesMatched ? " (the variables found belong to instances the state or process filter left out)" : ""}.</p>`;
+    return;
+  }
+  $("findResult").innerHTML = `
+    <p class="small">${count.format(r.instancesMatched)} instance${r.instancesMatched === 1 ? "" : "s"} where ${what}${r.instancesMatched > r.instances.length ? `, the newest ${r.instances.length} shown` : ""}${r.moreVariables ? ` <span class="warn-text">(${count.format(r.variablesMatched)} variables matched; the first 500 were looked at: narrow the search)</span>` : ""}.</p>
+    <div class="table-wrap"><table class="small"><thead><tr><th>Process</th><th>Instance</th><th>State</th><th>Started</th><th>About</th><th>Matching variables</th></tr></thead><tbody>
+      ${r.instances.map((f) => `<tr>
+        <td>${escapeHtml(f.processId)} <span class="muted">v${f.version}</span>${f.parentProcessInstanceKey ? '<div class="muted">called by another instance</div>' : ""}</td>
+        <td><code>${escapeHtml(f.processInstanceKey)}</code></td>
+        <td><span class="badge ${STATE_BADGE[f.state] || "info"}">${escapeHtml(f.state.toLowerCase())}</span>${f.incident ? ' <span class="badge bad">incident</span>' : ""}</td>
+        <td>${escapeHtml(ago(f.startDate))}</td>
+        <td>${subjectLink(f)}</td>
+        <td>${f.hits.map((h) => `<div><code>${escapeHtml(h.name)}</code> = <span class="find-value">${escapeHtml(h.value)}</span>${h.local ? ' <span class="muted">(in a sub-scope)</span>' : ""}${h.truncated ? ' <span class="muted">(truncated)</span>' : ""}</div>`).join("")}</td>
+      </tr>`).join("")}
+    </tbody></table></div>`;
+  $("findResult").querySelectorAll("[data-find-order]").forEach((b) => b.addEventListener("click", () => { showView("orders"); select(b.dataset.findOrder); }));
+  $("findResult").querySelectorAll("[data-find-return]").forEach((b) => b.addEventListener("click", () => selectReturn(b.dataset.findReturn)));
+  $("findResult").querySelectorAll("[data-find-case]").forEach((b) => b.addEventListener("click", () => selectCase(b.dataset.findCase)));
 }
 
 // ---------- Ops: cluster ----------
@@ -3031,6 +3086,7 @@ function init() {
   $("dNotifications").addEventListener("toggle", loadOrderNotifications);
   $("dVariablesBody").addEventListener("click", variableClick);
   $("msgForm").addEventListener("submit", sendMessage);
+  $("findForm").addEventListener("submit", findInstances);
   $("decSample").addEventListener("change", loadDecision);
   $("rateRows").addEventListener("input", updateRateButtons);
   $("rateReset").addEventListener("click", () => { state.ratesDirty = false; renderRates(); });
