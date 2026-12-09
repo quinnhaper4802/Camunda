@@ -1110,6 +1110,26 @@ $tc = Wait-Timeline "/support-cases/$case/timeline" { param($t) $t.available }
 Check "returns and support cases have a timeline too" ($tl.instances[0].processId -eq "return-process" -and $tc.instances[0].processId -eq "support-case" -and @($tc.entries).Count -gt 0)
 Check "timeline of an unknown order: 404" ((Get-StatusCode GET "$BaseUrl/orders/NOPE-123/timeline") -eq 404)
 
+Write-Host "`n32. Job workers (Camunda job search per job type)"
+$jm = Invoke-RestMethod -Uri "$BaseUrl/ops/jobs" -Headers $auth
+$jt = @{}; $jm.types | ForEach-Object { $jt[$_.type] = $_ }
+Check "job types from the BPMN: a service task, a task listener, an execution listener and a connector, each with its process" ($jt["ship-order"] -and ($jt["ship-order"].processes -contains "shipping-process") -and $jt["approval-four-eyes"].kind -eq "TASK_LISTENER" -and $jt["approval-opened"].kind -eq "EXECUTION_LISTENER" -and $jt["io.camunda:http-json:1"].connector)
+Check "register-order: jobs done, and the worker that did the last one" ($jt["register-order"].completed -ge 1 -and $jt["register-order"].lastWorker -like "*register*" -and $jt["register-order"].lastCompletedAt)
+$deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+do {
+  $jm = Invoke-RestMethod -Uri "$BaseUrl/ops/jobs" -Headers $auth
+  $fail = @($jm.outOfRetries | ForEach-Object { $_ } | Where-Object { $_.orderId -eq $outage })
+  if ($fail.Count -gt 0) { break }
+  Start-Sleep -Milliseconds 2000
+} while ((Get-Date) -lt $deadline)
+$ship = @($jm.types | ForEach-Object { $_ } | Where-Object { $_.type -eq "ship-order" })[0]
+Check "ship-order out of retries: health INCIDENTS, and the outage order is listed with its error (through the shipping instance's parent)" ($ship.outOfRetries -ge 1 -and $ship.health -eq "INCIDENTS" -and $fail.Count -eq 1 -and $fail[0].errorMessage -like "*unavailable*" -and $jm.incidents -ge $ship.outOfRetries)
+$card = @($jm.types | ForEach-Object { $_ } | Where-Object { $_.type -eq "charge-card" })[0]
+Check "charge-card: declined cards are BPMN errors (CARD_DECLINED), not failures" ($card.errorsThrown -ge 1 -and $card.topErrorCode -eq "CARD_DECLINED" -and $card.outOfRetries -eq 0)
+$cd = Invoke-RestMethod -Uri "$BaseUrl/ops/jobs/charge-card?limit=100" -Headers $auth
+Check "charge-card's latest jobs: done and BPMN-error jobs with their order, worker and error code" (@($cd.jobs | Where-Object { $_.state -eq "COMPLETED" -and $_.orderId -and $_.worker }).Count -ge 1 -and @($cd.jobs | Where-Object { $_.state -eq "ERROR_THROWN" -and $_.errorCode -eq "CARD_DECLINED" -and $_.orderId }).Count -ge 1)
+Check "jobs: limit over 100 or a bad type: 400" ((Get-StatusCode GET "$BaseUrl/ops/jobs/charge-card?limit=101") -eq 400 -and (Get-StatusCode GET "$BaseUrl/ops/jobs/a%20b") -eq 400)
+
 Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc repairs=$rp1,$rp2,$rp3 heatmap=$hm1 shipping=$sc1 photos=$phRet bulk=$bk1,$bk2,$bk3 tasks=$tk1"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."
 if ($script:failures -gt 0) { Write-Host "`n$($script:failures) check(s) FAILED" -ForegroundColor Red; exit 1 }

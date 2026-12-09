@@ -139,6 +139,7 @@ support-case:     (customer complained) → [Tell customer: we're on it]
 | Repair a running instance: process instance modification (terminate one element, activate another, from your own app), incident retry (set a variable, update the job's retries, resolve the incident) | `process/OpsProcessService.java` (`skipShipping`, `rerunAiReview`, `retryShipping`), `ops/RepairService.java` |
 | Process instance migration: mapping instructions built from both versions' BPMN (same id and type), one instance at a time, Camunda's refusal shown as the reason | `process/OpsProcessService.java` (`migrateVersion`, `migrateToLatest`), `process/MigrationPlanner.java` |
 | Bulk actions: batch operations (`newCreateBatchOperationCommand`: `resolveIncident`, `migrateProcessInstance` with mapping instructions) filtered by an exact list of instance keys, progress and per-instance results (`newBatchOperationGetRequest`, `newBatchOperationItemsSearchRequest`) | `process/BatchOperations.java`, `ops/BulkActionService.java`, `api/BulkController.java` |
+| Job monitor: job search by type and state, counts, BPMN errors vs failures, job types read from the BPMN files (`newJobSearchRequest`) | `process/JobMonitor.java`, `api/JobController.java` |
 | Timeline: element instance history across a process instance and its children, with durations and incidents (`newElementInstanceSearchRequest`, `newIncidentSearchRequest`) | `process/Timeline.java`, `api/TimelineController.java` |
 | Task inbox: user task search across processes, claim/assign/unassign, priority and due date (`newUserTaskSearchRequest`, `newAssignUserTaskCommand`, `newUnassignUserTaskCommand`, `newUpdateUserTaskCommand`) | `process/TaskInbox.java`, `api/TaskController.java` |
 | Process heatmap: process definition statistics per step (`newProcessDefinitionElementStatisticsRequest`, filtered to running instances or a time window), the element instance search sorted by start date for who waits longest, the BPMN diagram interchange drawn as SVG | `process/HeatmapService.java`, `api/HeatmapController.java`; `loadHeatmap`, `drawDiagram` in `static/dashboard.js` |
@@ -217,6 +218,7 @@ Open **http://localhost:8081/** and log in when the browser asks (`api` / `api-s
 - **open a support case** for an order and handle it in the **Support** tab: refund part of the order, send a goodwill gift card or a replacement, schedule and log a call back, and close the case with a resolution
 - see the **Heatmap** tab: any process's diagram, shaded by how many instances sit at each step (running now, last 24 hours or all time), with incidents in red; click a step to see the orders waiting there longest
 - **repair a stuck order** from its details: retry a failed shipment, ship it by hand and skip the broken step, re-run the AI review, or move it to the newest process version; and move whole versions in the **Ops** tab, with the operator log of everything that was done
+- see what every **job worker and connector** is doing in the **Ops** tab: jobs working, retrying, out of retries, BPMN errors and done, per job type
 - open an order's **Timeline**: every step with its start time and how long it took, the shipping steps it called, incidents (open or resolved) and the slowest steps
 - work through **every open user task** in the **Tasks** tab: claim, hand over, change priority or due date
 - start a **subscription** in the **Subscriptions** tab (with a 2-minute demo interval), see its next order date and the orders it placed, and skip, pause, resume or cancel it
@@ -502,6 +504,21 @@ People work on three kinds of user tasks: **Approve order** (groups `approvers`,
 
 Camunda's search data lags a few seconds behind the engine. Right after a claim, a search still shows the task as free, so another claim would quietly win without "take over". The inbox therefore remembers its own changes of the last 30 seconds and lays them over the search data. Only open tasks of this app's processes can be changed (409 for a completed or cancelled task, 404 for others).
 
+### Job workers
+
+Every service task, task listener, execution listener and connector in the app's processes hands its work to a **job worker** as a job. The **Ops** tab lists every job type with what its jobs are doing (`GET /ops/jobs`):
+
+| Column | Where it comes from |
+|---|---|
+| Job type, used in | The app's BPMN files: `zeebe:taskDefinition`, `zeebe:taskListener` and `zeebe:executionListener` types, with the processes that use them. Connectors (`io.camunda:...`) are marked |
+| Working | Jobs a worker has activated and is working on (state `CREATED` with a worker and a deadline still ahead), plus jobs waiting for a worker |
+| Retrying | `FAILED` jobs with retries left: the worker will get them again (after the backoff) |
+| Out of retries | `FAILED` jobs with 0 retries: each is an open incident, listed below the table with its order (through the shipping instance's parent for "ship-order"). Repair the order to go on |
+| BPMN errors | `ERROR_THROWN` jobs and their most common error code. These are outcomes the process catches on purpose, such as `CARD_DECLINED` or `AI_UNAVAILABLE`, not failures |
+| Done, last done | The count of `COMPLETED` jobs, and when and by which worker the newest one was done |
+
+The health column sums it up: Incidents, Retrying, Not picked up (jobs exist, but none was ever done) or OK. Click a job type for its latest jobs in any state, with the step, order, worker, retries and error (`GET /ops/jobs/{type}`). Everything comes from Camunda's job search (`newJobSearchRequest`): one search for the open and failed jobs, one for the BPMN errors and one count per job type, at most once every 5 seconds.
+
 ## Process heatmap
 
 The **Heatmap** tab answers "where are my orders, and where do they get stuck?" for each of the app's processes:
@@ -616,6 +633,8 @@ The first order is placed right away. Requests are messages correlated by `subsc
 | `POST /shipping/quote` | Body `{"shippingCountry": "NL", "expressShipping": false, "items": [...]}`: evaluates the `shipping-carrier` decisions; `choice` (carrier, service, cost, days) and every evaluated decision with inputs and matched rule | 200, 400 |
 | `GET /orders/{id}/shipping-decision` | What "Choose carrier" decided for the order, decision by decision; `decided: false` before the order ships | 200, 404 |
 | `GET /orders/{id}/timeline` | Every step of the order's process instance and the instances it called: state, start, end, `durationMs`, incident; the instances; the 3 `slowest` steps. Also `GET /returns/{id}/timeline` and `GET /support-cases/{id}/timeline` | 200, 404 |
+| `GET /ops/jobs` | Every job type (from the BPMN and the job search): jobs working, waiting, retrying, out of retries, BPMN errors (top error code), done, last worker, health; the jobs out of retries with their order | 200 |
+| `GET /ops/jobs/{type}?limit=25` | The latest jobs of one type, any state (limit 1-100) | 200, 400 |
 | `GET /tasks?view=ALL&me=Anna&group=approvers&limit=50` | Open user tasks of the app's processes (`view`: `ALL`, `UNASSIGNED`, `MINE` for `me`, `OVERDUE`), with what each is about; counts `open`, `unassigned`, `overdue` | 200, 400 |
 | `GET /tasks/{userTaskKey}` | One open task | 200, 404, 409 |
 | `POST /tasks/{userTaskKey}/assignment` | Body `{"assignee": "Anna", "override": false}`: claim or assign; someone else's task needs `override: true` | 200, 400, 404, 409 |

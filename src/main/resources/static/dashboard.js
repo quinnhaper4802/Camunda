@@ -1279,6 +1279,85 @@ function loadOps() {
     .then(([processes, log]) => { state.ops = processes; state.opsLog = log.entries; renderOps(); })
     .catch((e) => toast(e.message, true));
   loadBulk();
+  loadJobs();
+}
+
+// ---------- Ops: job workers (Camunda job search) ----------
+
+const JOB_HEALTH = { INCIDENTS: ["Incidents", "bad"], RETRYING: ["Retrying", "warn"], WAITING: ["Not picked up", "warn"], OK: ["OK", "ok"], IDLE: ["Not run yet", "info"] };
+const JOB_KIND = { TASK: "", TASK_LISTENER: "task listener", EXECUTION_LISTENER: "execution listener" };
+const count = new Intl.NumberFormat("en");
+
+function loadJobs() {
+  return api("/ops/jobs").then((o) => { state.jobs = o; renderJobs(); })
+    .catch((e) => { $("jobEmpty").hidden = false; $("jobEmpty").innerHTML = `<p>${escapeHtml(e.message)}</p>`; });
+}
+
+function renderJobs() {
+  const o = state.jobs;
+  $("jobEmpty").hidden = o.types.length > 0;
+  $("jobSummary").innerHTML = `${o.types.length} job types · <strong>${count.format(o.inProgress)}</strong> being worked on · `
+    + `<span class="${o.retrying ? "warn-text" : ""}">${count.format(o.retrying)} retrying</span> · `
+    + `<span class="${o.incidents ? "bad-text" : ""}">${count.format(o.incidents)} out of retries</span> · `
+    + `${count.format(o.errorsThrown)} BPMN errors · ${count.format(o.completed)} done`
+    + (o.truncated ? ' <span class="muted">(counts of open jobs and errors stop at 1000)</span>' : "");
+  $("jobRows").innerHTML = o.types.map((t) => {
+    const [label, tone] = JOB_HEALTH[t.health] || [t.health, "info"];
+    const open = state.jobOpen === t.type;
+    return `
+    <tr class="job-row${open ? " open" : ""}" data-job-type="${escapeHtml(t.type)}" tabindex="0" aria-expanded="${open}">
+      <td><code>${escapeHtml(t.type)}</code>${t.connector ? ' <span class="badge info">connector</span>' : ""}${JOB_KIND[t.kind] ? `<div class="muted small">${JOB_KIND[t.kind]}</div>` : ""}</td>
+      <td class="small">${escapeHtml(t.processes.join(", ") || "–")}</td>
+      <td><span class="badge ${tone}">${label}</span></td>
+      <td class="num">${t.inProgress || ""}${t.waiting ? `<span class="muted small"> +${t.waiting} waiting</span>` : ""}</td>
+      <td class="num ${t.retrying ? "warn-text" : ""}">${t.retrying || ""}</td>
+      <td class="num ${t.outOfRetries ? "bad-text" : ""}">${t.outOfRetries || ""}</td>
+      <td class="num">${t.errorsThrown ? `${count.format(t.errorsThrown)}${t.topErrorCode ? `<div class="muted small">${escapeHtml(t.topErrorCode)}</div>` : ""}` : ""}</td>
+      <td class="num">${count.format(t.completed)}${t.completedMore ? "+" : ""}</td>
+      <td class="small">${t.lastCompletedAt ? `${escapeHtml(ago(t.lastCompletedAt))}<div class="muted">${escapeHtml(t.lastWorker || "")}</div>` : '<span class="muted">–</span>'}</td>
+    </tr>${open ? `<tr class="job-detail"><td colspan="9" id="jobDetail"><p class="muted small">Loading…</p></td></tr>` : ""}`;
+  }).join("");
+  $("jobRows").querySelectorAll("[data-job-type]").forEach((r) => {
+    const toggle = () => { state.jobOpen = state.jobOpen === r.dataset.jobType ? null : r.dataset.jobType; renderJobs(); };
+    r.addEventListener("click", toggle);
+    r.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(); } });
+  });
+  if (state.jobOpen) loadJobDetail(state.jobOpen);
+  $("jobFailures").innerHTML = o.outOfRetries.length ? `
+    <h4 class="small">Jobs out of retries <span class="muted">(each is an open incident; repair the order to go on)</span></h4>
+    <ul class="stock-lines">${o.outOfRetries.slice(0, 10).map((f) => `
+      <li><code>${escapeHtml(f.type)}</code> ${f.elementId ? `at ${escapeHtml(f.elementId)} ` : ""}(${escapeHtml(f.processId)})
+        ${f.orderId ? `<button type="button" class="link order-id" data-job-order="${escapeHtml(f.orderId)}">${escapeHtml(f.orderId)}</button>` : `<span class="muted">instance ${escapeHtml(f.processInstanceKey)}</span>`}
+        <span class="bad-text small">${escapeHtml(f.errorMessage || "")}</span></li>`).join("")}</ul>
+    ${o.incidents > 10 ? `<p class="muted small">and ${o.incidents - 10} more</p>` : ""}` : "";
+  $("jobFailures").querySelectorAll("[data-job-order]").forEach((b) => b.addEventListener("click", () => { showView("orders"); select(b.dataset.jobOrder); }));
+}
+
+const JOB_STATE = { COMPLETED: ["done", "ok"], CREATED: ["open", "info"], FAILED: ["failed", "bad"], ERROR_THROWN: ["BPMN error", "warn"], RETRIES_UPDATED: ["retries given", "info"], TIMED_OUT: ["timed out", "warn"], CANCELED: ["cancelled", "info"], MIGRATED: ["migrated", "info"] };
+
+function loadJobDetail(type) {
+  api(`/ops/jobs/${encodeURIComponent(type)}?limit=15`).then((d) => {
+    const cell = $("jobDetail");
+    if (!cell || state.jobOpen !== type) return;
+    cell.innerHTML = d.jobs.length === 0 ? '<p class="muted small">No jobs of this type yet.</p>' : `
+      <table class="inner">
+        <thead><tr><th>Job</th><th>State</th><th>Where</th><th>Order</th><th>Worker</th><th class="num">Retries</th><th>Ended</th><th>Error</th></tr></thead>
+        <tbody>${d.jobs.map((j) => {
+          const [label, tone] = JOB_STATE[j.state] || [j.state.toLowerCase(), "info"];
+          return `<tr>
+            <td class="small">${escapeHtml(j.jobKey)}</td>
+            <td><span class="badge ${tone}">${escapeHtml(label)}</span></td>
+            <td class="small">${escapeHtml(j.elementId || "")}<div class="muted">${escapeHtml(j.processId)}</div></td>
+            <td>${j.orderId ? `<button type="button" class="link order-id" data-job-order="${escapeHtml(j.orderId)}">${escapeHtml(j.orderId)}</button>` : '<span class="muted small">–</span>'}</td>
+            <td class="small">${escapeHtml(j.worker || "–")}</td>
+            <td class="num">${escapeHtml(j.retries ?? "")}</td>
+            <td class="small">${j.endTime ? escapeHtml(ago(j.endTime)) : "–"}</td>
+            <td class="small ${j.state === "FAILED" ? "bad-text" : ""}">${escapeHtml([j.errorCode, j.errorMessage].filter(Boolean).join(": ") || "")}</td>
+          </tr>`;
+        }).join("")}</tbody>
+      </table>`;
+    cell.querySelectorAll("[data-job-order]").forEach((b) => b.addEventListener("click", (e) => { e.stopPropagation(); showView("orders"); select(b.dataset.jobOrder); }));
+  }).catch((e) => { const cell = $("jobDetail"); if (cell) cell.innerHTML = `<p class="bad-text small">${escapeHtml(e.message)}</p>`; });
 }
 
 // ---------- Task inbox (user tasks of all processes) ----------

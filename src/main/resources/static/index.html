@@ -542,6 +542,20 @@
       <div class="callout info" id="bulkResult" hidden></div>
       <ul class="bulk-batches" id="bulkBatches"></ul>
 
+      <h3 class="ops-sub">Job workers <span class="muted small">(Camunda job search, per job type)</span></h3>
+      <p class="muted small">Every service task, listener and connector hands work to a job worker as a job. Per job type: jobs being worked on, failed but retrying, out of retries (an incident), BPMN errors the worker threw (an expected outcome the process catches, such as a declined card) and jobs done. Click a type for its latest jobs.</p>
+      <p class="small" id="jobSummary"></p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Job type</th><th>Used in</th><th>Health</th><th class="num">Working</th><th class="num">Retrying</th><th class="num">Out of retries</th><th class="num">BPMN errors</th><th class="num">Done</th><th>Last done</th></tr>
+          </thead>
+          <tbody id="jobRows"></tbody>
+        </table>
+        <div class="empty" id="jobEmpty"><p>Loading…</p></div>
+      </div>
+      <div id="jobFailures"></div>
+
       <h3 class="ops-sub">Operator log</h3>
       <p class="muted small">Repairs and migrations, newest first. Repairs on a single order are in the order's details (Repair box).</p>
       <ul class="stock-lines" id="opsLog"></ul>
