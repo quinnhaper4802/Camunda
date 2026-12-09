@@ -38,6 +38,15 @@ public final class MigrationPlanner {
 
   /** The flow nodes of a BPMN document: element id to element type (e.g. "userTask"). */
   public static Map<String, String> flowNodes(String bpmnXml) {
+    return read(bpmnXml, false);
+  }
+
+  /** The names of the flow nodes that have one: element id to name (e.g. "Ship order"). */
+  public static Map<String, String> names(String bpmnXml) {
+    return read(bpmnXml, true);
+  }
+
+  private static Map<String, String> read(String bpmnXml, boolean names) {
     try {
       DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
       factory.setNamespaceAware(true);
@@ -52,7 +61,12 @@ public final class MigrationPlanner {
         Element element = (Element) all.item(i);
         String id = element.getAttribute("id");
         if (FLOW_NODES.contains(element.getLocalName()) && !id.isEmpty()) {
-          nodes.put(id, element.getLocalName());
+          String name = element.getAttribute("name").replaceAll("\\s+", " ").trim();
+          if (!names) {
+            nodes.put(id, element.getLocalName());
+          } else if (!name.isEmpty()) {
+            nodes.put(id, name);
+          }
         }
       }
       return nodes;

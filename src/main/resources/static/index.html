@@ -24,6 +24,7 @@
       <button type="button" class="view-tab" data-view="promotions" role="tab" aria-selected="false">Promotions &amp; gift cards</button>
       <button type="button" class="view-tab" data-view="subscriptions" role="tab" aria-selected="false">Subscriptions</button>
       <button type="button" class="view-tab" data-view="support" role="tab" aria-selected="false">Support</button>
+      <button type="button" class="view-tab" data-view="heatmap" role="tab" aria-selected="false">Heatmap</button>
       <button type="button" class="view-tab" data-view="ops" role="tab" aria-selected="false">Ops</button>
     </div>
     <nav class="toplinks">
@@ -383,6 +384,60 @@
         </div>
       </aside>
     </div>
+
+    <section class="panel heatmap" id="viewHeatmap" aria-label="Process heatmap" hidden>
+      <div class="panel-head">
+        <div>
+          <h2 class="panel-title">Where the instances are</h2>
+          <p class="muted small">Camunda's statistics per step, for every version of the process, drawn on the newest version's diagram. The darker a step, the more instances are there; the orange badge says how many, the red one how many have an incident. Click a step to see who waits there longest.</p>
+        </div>
+        <button type="button" id="hmRefresh">Refresh</button>
+      </div>
+      <div class="hm-controls">
+        <label class="small">Process
+          <select id="hmProcess">
+            <option value="order-process">order-process</option>
+            <option value="shipping-process">shipping-process</option>
+            <option value="restock-process">restock-process</option>
+            <option value="return-process">return-process</option>
+            <option value="recall-process">recall-process</option>
+            <option value="subscription-process">subscription-process</option>
+            <option value="stock-report">stock-report</option>
+            <option value="support-case">support-case</option>
+          </select>
+        </label>
+        <div class="filters" id="hmWindows">
+          <button type="button" class="chip active" data-window="RUNNING" title="Instances still running: where they are now">Running now</button>
+          <button type="button" class="chip" data-window="DAY" title="Instances started in the last 24 hours, running or finished">Last 24 hours</button>
+          <button type="button" class="chip" data-window="ALL" title="Every instance ever">All time</button>
+        </div>
+        <div class="hm-zoom">
+          <button type="button" id="hmZoomOut" title="Zoom out">−</button>
+          <span class="small muted" id="hmZoomLabel">Fit</span>
+          <button type="button" id="hmZoomIn" title="Zoom in">+</button>
+          <button type="button" id="hmZoomFit">Fit</button>
+        </div>
+      </div>
+      <p class="small" id="hmSummary">Loading…</p>
+      <div class="hm-diagram" id="hmDiagram"></div>
+
+      <div class="hm-bottom">
+        <div class="table-wrap hm-table">
+          <table>
+            <thead>
+              <tr><th>Step</th><th class="num">Here</th><th class="num">Incidents</th><th>Oldest waits since</th><th class="num">Passed</th><th class="num">Cancelled</th></tr>
+            </thead>
+            <tbody id="hmRows"></tbody>
+          </table>
+          <div class="empty" id="hmEmpty" hidden><p>No instance in this window.</p></div>
+        </div>
+        <div class="callout info hm-step" id="hmStepBox" hidden>
+          <h3 id="hmStepTitle"></h3>
+          <p class="small" id="hmStepInfo"></p>
+          <ul class="stock-lines" id="hmWaiting"></ul>
+        </div>
+      </div>
+    </section>
 
     <section class="panel ops" id="viewOps" aria-label="Operations" hidden>
       <div class="panel-head">

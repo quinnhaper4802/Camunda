@@ -138,6 +138,7 @@ support-case:     (customer complained) → [Tell customer: we're on it]
 | Support case: an ad-hoc sub-process whose activities an agent picks through the API (`newActivateAdHocSubProcessActivitiesCommand`), each activation with its own local variables, `activeElementsCollection` for the steps a case starts with, a completion condition with `cancelRemainingInstances` | `AdHoc_HandleCase` in `support-case.bpmn`; `process/SupportProcessService.java`, `workers/SupportWorker.java`, `support/SupportCaseService.java` |
 | Repair a running instance: process instance modification (terminate one element, activate another, from your own app), incident retry (set a variable, update the job's retries, resolve the incident) | `process/OpsProcessService.java` (`skipShipping`, `rerunAiReview`, `retryShipping`), `ops/RepairService.java` |
 | Process instance migration: mapping instructions built from both versions' BPMN (same id and type), one instance at a time, Camunda's refusal shown as the reason | `process/OpsProcessService.java` (`migrateVersion`, `migrateToLatest`), `process/MigrationPlanner.java` |
+| Process heatmap: process definition statistics per step (`newProcessDefinitionElementStatisticsRequest`, filtered to running instances or a time window), the element instance search sorted by start date for who waits longest, the BPMN diagram interchange drawn as SVG | `process/HeatmapService.java`, `api/HeatmapController.java`; `loadHeatmap`, `drawDiagram` in `static/dashboard.js` |
 | Event subprocess + compensation (refund) | `EventSubProcess_CancelOrder`, `Task_RefundPayment`; `workers/PaymentWorker.java` |
 | BPMN error from a worker (`CamundaError.bpmnError`) | `workers/PaymentWorker.java` |
 | Retries with backoff, then incident (`autoComplete = false`) | `workers/ShippingWorker.java` |
@@ -209,6 +210,7 @@ Open **http://localhost:8081/** and log in when the browser asks (`api` / `api-s
 - **request a return** for a delivered order, then follow it in the **Returns** tab: record that the parcel arrived, and inspect it (condition, accept and refund, or reject)
 - **recall a product** from the **Inventory** tab and watch the recall: which running orders it stopped and which delivered customers got a free return
 - **open a support case** for an order and handle it in the **Support** tab: refund part of the order, send a goodwill gift card or a replacement, schedule and log a call back, and close the case with a resolution
+- see the **Heatmap** tab: any process's diagram, shaded by how many instances sit at each step (running now, last 24 hours or all time), with incidents in red; click a step to see the orders waiting there longest
 - **repair a stuck order** from its details: retry a failed shipment, ship it by hand and skip the broken step, re-run the AI review, or move it to the newest process version; and move whole versions in the **Ops** tab, with the operator log of everything that was done
 - start a **subscription** in the **Subscriptions** tab (with a 2-minute demo interval), see its next order date and the orders it placed, and skip, pause, resume or cancel it
 
@@ -446,6 +448,17 @@ How migration works here:
 
 Every repair and migration goes to the **operator log** (`GET /ops/log`, and the Repair box shows an order's own entries): what was done, to which instance, by whom (the logged-in user) and when. The search API lags a moment behind the engine, so the app remembers instances it just migrated and doesn't offer to move them again.
 
+## Process heatmap
+
+The **Heatmap** tab answers "where are my orders, and where do they get stuck?" for each of the app's processes:
+
+- The **diagram** is the newest version's BPMN, drawn by the dashboard itself from the diagram interchange in the XML (the positions the modeler saved: `BPMNShape` bounds and `BPMNEdge` waypoints). The darker a step, the more instances are there; an orange badge says how many, a red badge how many have an incident.
+- The **numbers** come from Camunda's process definition statistics (`POST /v2/process-definitions/{key}/statistics/element-instances`, `newProcessDefinitionElementStatisticsRequest` in Java). That call works per version, so the app asks once per deployed version and adds them up by element id. Steps that only older versions have (for example `Task_ShipOrder` from before shipping moved into its own process) are listed under the diagram as "older versions only".
+- Three windows: **Running now** (only running instances: where they are), **Last 24 hours** (instances started since then, finished or not: where they went) and **All time**.
+- Click a step to see **who waits there longest**: an element instance search for that step, sorted by start date. For order-process and shipping-process each entry leads to its order (the shipping child finds it through its parent instance).
+
+Two things to know about the statistics: an element that has an incident is counted under `incidents`, not under `active`, so "here" is active + incidents; and steps can't be added up to the number of instances (a sub-process and the task inside it both count), so the instance totals come from a process instance search. Like all search data, the counts lag a moment behind the engine. The tab refreshes every 15 seconds while it's open.
+
 ## Subscriptions
 
 A subscription is a **long-running process instance**: one **subscription-process** instance lives for as long as the subscription does, possibly months. It shows timers, loops and messages to a waiting instance.
@@ -516,6 +529,9 @@ The first order is placed right away. Requests are messages correlated by `subsc
 | `GET /ops/processes` | For each process: newest version and the versions that still have running instances | 200 |
 | `POST /ops/migrations` | Body `{"processId": "order-process", "fromVersion": 6, "limit": 25}` (limit 1-100): moves up to `limit` running instances of that version to the newest version | 200 (`moved`, `refused` with reasons, `stillRunning`), 400, 409 if the version is the newest or the process unknown |
 | `GET /ops/log?limit=30` | The latest repairs and migrations (limit 1-200) | 200, 400 |
+| `GET /ops/heatmap/{processId}?window=RUNNING` | Per step: `here` (instances there now), `incidents`, `completed`, `canceled`, `oldestSince`, and whether the newest version still has it; `window`: `RUNNING`, `DAY` (started in the last 24 hours) or `ALL`. Also `instances` and `withIncident` | 200, 400, 409 for an unknown process |
+| `GET /ops/heatmap/{processId}/steps/{elementId}?limit=10` | The instances at that step, the longest-waiting first (limit 1-50), with their order where there is one | 200, 400, 409 |
+| `GET /ops/heatmap/{processId}/diagram` | The newest version's BPMN XML | 200, 409 |
 | `GET /actuator/health` | Health check (no login needed) | 200 |
 
 Errors use the standard `application/problem+json` format. If Camunda can't be reached, the API answers 502.
@@ -572,7 +588,7 @@ Send one order per scenario (add `-ConfirmDelivery` to also finish the happy pat
 
 ## Check everything end to end
 
-With Camunda 8 Run and the app running, this script runs every scenario (API errors, dashboard login, cross-site protection, multi-instance, REST connector, approval through the API, cancellation with and without refund, card declined, incident, webhook, stock reserve/release/use-up, no overselling, automatic restock, returns with refund, restock, damage and rejection, promotions and promo codes, product recall, subscriptions with their timer, skip, pause, resume and cancel, gift cards with partial and full payment, compensation and a return, back-orders, supplier quotes, approval deadlines, fraud checks, four-eyes approval, the stock report, address changes, support cases and ops repairs) and checks the results:
+With Camunda 8 Run and the app running, this script runs every scenario (API errors, dashboard login, cross-site protection, multi-instance, REST connector, approval through the API, cancellation with and without refund, card declined, incident, webhook, stock reserve/release/use-up, no overselling, automatic restock, returns with refund, restock, damage and rejection, promotions and promo codes, product recall, subscriptions with their timer, skip, pause, resume and cancel, gift cards with partial and full payment, compensation and a return, back-orders, supplier quotes, approval deadlines, fraud checks, four-eyes approval, the stock report, address changes, support cases, ops repairs and the process heatmap) and checks the results:
 
 ```powershell
 .\scripts\verify-e2e.ps1
@@ -607,12 +623,13 @@ mvn test
 - `QuoteApiTest`: the supplier quotes API with validation, 404 and 409
 - `SupportCaseServiceTest`: support case rules (one open case per order, refund and goodwill limits, replacement only once shipped, one call back at a time), steps that a retried job doesn't repeat, closing cancels what is still waiting, and a return refunding only what support hasn't (H2)
 - `SupportApiTest`: the support case API with validation, 409, and a step that Camunda couldn't start
-- `MigrationPlannerTest`: reading flow nodes from BPMN (no external entities), mapping only what kept its id and type, and Camunda's refusal reason without the technical wrapping
+- `MigrationPlannerTest`: reading flow nodes and their names from BPMN (no external entities), mapping only what kept its id and type, and Camunda's refusal reason without the technical wrapping
 - `RepairOptionsTest`: which repairs an order offers depending on where its instance is, and why one isn't offered
+- `HeatmapApiTest`: the heatmap API: windows, who waits at a step, the diagram, validation and 409
 - `OpsApiTest`: the repair and migration API with validation, the operator's name, 409 reasons and the batch cap
 - `SubscriptionServiceTest`: interval rules, the schedule, counting orders once, skip/pause/resume, stopping after two failures (H2)
 - `SubscriptionApiTest`: the subscription API with validation, 404, 409, and undoing a subscription when Camunda is down
-- `OrderProcessTest`: all eight processes against a real Camunda engine in Docker (Camunda Process Test), with the connectors mocked, including the repairs (incident retry, skipping a step and re-running the AI review by modification). **Skipped automatically when Docker isn't running.**
+- `OrderProcessTest`: all eight processes against a real Camunda engine in Docker (Camunda Process Test), with the connectors mocked, including the repairs (incident retry, skipping a step and re-running the AI review by modification) and the heatmap counting a waiting order. **Skipped automatically when Docker isn't running.**
 
 ## Run everything with Docker Compose
 

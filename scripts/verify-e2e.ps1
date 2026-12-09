@@ -855,7 +855,46 @@ if ($old) {
 $log = (Invoke-RestMethod -Uri "$BaseUrl/ops/log?limit=50" -Headers $auth).entries
 Check "the operator log has the repairs, with who did them" (@($log | Where-Object { $_.orderId -eq $rp1 -and $_.action -eq "RETRY_SHIPPING" -and $_.operator -eq "api" }).Count -eq 1)
 
-Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc repairs=$rp1,$rp2,$rp3"
+Write-Host "`n26. Process heatmap (process definition statistics, element instance search)"
+function Get-Heat($processId, $window = "RUNNING") { Invoke-RestMethod -Uri "$BaseUrl/ops/heatmap/$processId`?window=$window" -Headers $auth }
+function Heat-Step($h, $elementId) { $h.steps | Where-Object { $_.elementId -eq $elementId } | Select-Object -First 1 }
+function Get-Waiting($processId, $elementId) {
+  @((Invoke-RestMethod -Uri "$BaseUrl/ops/heatmap/$processId/steps/$elementId`?limit=50" -Headers $auth).instances | ForEach-Object { $_ })
+}
+
+$hm1 = New-Order @{ customerEmail = $email; amount = 5000; items = $item }
+$o = Wait-Order $hm1 { param($o) Has-Step $o "UserTask_ApproveOrder" }
+# The statistics come from the search data, which lags a moment behind the engine
+$deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+do {
+  $waiting = Get-Waiting "order-process" "UserTask_ApproveOrder"
+  # The list holds the 50 longest-waiting: with more than that waiting, the new order can't be in it
+  $found = @($waiting | Where-Object { $_.orderId -eq $hm1 }).Count -eq 1 -or $waiting.Count -ge 50
+  if (-not $found) { Start-Sleep -Seconds 1 }
+} until ($found -or (Get-Date) -gt $deadline)
+$h = Get-Heat "order-process"
+$s = Heat-Step $h "UserTask_ApproveOrder"
+Check "a new order waiting for approval is counted at 'Approve order'" ($s.here -ge 1 -and $s.name -eq "Approve order" -and $s.oldestSince -and $s.onLatest)
+Check "who waits there: the new order is in the list, the longest-waiting first" ($found -and [DateTime]$waiting[0].since -le [DateTime]$waiting[-1].since)
+Check "running instances counted once each, incidents among them" ($h.instances -ge 1 -and $h.withIncident -le $h.instances -and $h.latestVersion -ge 1)
+$d = Get-Heat "order-process" "DAY"
+Check "last 24 hours: orders that went through 'Register order'" ((Heat-Step $d "Task_RegisterOrder").completed -ge 1 -and $d.instances -ge 1)
+
+# Earlier in this run, the outage order ran out of retries at "Ship order" in the shipping child
+$sh = Get-Heat "shipping-process"
+$ship = Heat-Step $sh "Task_ShipOrder"
+Check "shipping-process: 'Ship order' shows its incidents" ($ship.incidents -ge 1 -and $ship.here -ge $ship.incidents -and $sh.withIncident -ge 1)
+$w = Get-Waiting "shipping-process" "Task_ShipOrder"
+Check "waiting shipping instances lead to their order (the parent instance)" (@($w | Where-Object { $_.orderId -and $_.hasIncident }).Count -ge 1)
+
+$xml = (Invoke-WebRequest -Uri "$BaseUrl/ops/heatmap/order-process/diagram" -Headers $auth -UseBasicParsing).Content
+Check "the diagram is the newest version's BPMN with its layout" ($xml -like "*BPMNShape*" -and $xml -like "*UserTask_ApproveOrder*")
+Check "heatmap of an unknown process: 409" ((Get-StatusCode "GET" "$BaseUrl/ops/heatmap/nope") -eq 409)
+Check "unknown window: 400" ((Get-StatusCode "GET" "$BaseUrl/ops/heatmap/order-process?window=WEEK") -eq 400)
+Check "the waiting list is capped: 400" ((Get-StatusCode "GET" "$BaseUrl/ops/heatmap/order-process/steps/UserTask_ApproveOrder?limit=500") -eq 400)
+Approve-Order $hm1 "Checked in the heatmap test" | Out-Null
+
+Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc repairs=$rp1,$rp2,$rp3 heatmap=$hm1"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."
 if ($script:failures -gt 0) { Write-Host "`n$($script:failures) check(s) FAILED" -ForegroundColor Red; exit 1 }
 Write-Host "`nAll checks passed" -ForegroundColor Green

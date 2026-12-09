@@ -51,6 +51,16 @@ class MigrationPlannerTest {
   }
 
   @Test
+  void readsTheStepNames() {
+    String named = bpmn("""
+        <bpmn:serviceTask id="Task_Ship" name="Ship
+            order" />
+        <bpmn:endEvent id="End" />
+        """);
+    assertThat(MigrationPlanner.names(named)).containsExactly(Map.entry("Task_Ship", "Ship order"));
+  }
+
+  @Test
   void mapsWhatKeptItsIdAndType() {
     Map<String, String> v1 = MigrationPlanner.flowNodes(V1);
     Map<String, String> v2 = MigrationPlanner.flowNodes(V2);

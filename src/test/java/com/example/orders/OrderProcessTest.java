@@ -81,6 +81,7 @@ class OrderProcessTest {
   @Autowired private com.example.orders.support.SupportCaseService support;
   @Autowired private com.example.orders.process.SupportProcessService supportProcess;
   @Autowired private com.example.orders.process.OpsProcessService ops;
+  @Autowired private com.example.orders.process.HeatmapService heatmaps;
   @Autowired private com.example.orders.suppliers.QuoteService quotes;
   @Autowired private com.example.orders.suppliers.SupplierPortal supplierPortal;
   @Autowired private com.example.orders.suppliers.SupplierSimulator supplierSimulator;
@@ -246,6 +247,24 @@ class OrderProcessTest {
     assertThat(instance)
         .hasTerminatedElements("UserTask_ApproveOrder")
         .hasActiveElements("UserTask_ApproveOrder"); // the review ran again and opened the approval again
+  }
+
+  @Test
+  void theHeatmapCountsWhereOrdersWait() {
+    ProcessInstanceEvent instance = startOrder("ORD-HM1", 5000.0, "STANDARD", "VISA", "SKU-1");
+    assertThat(instance).hasActiveElements("UserTask_ApproveOrder");
+
+    // Statistics come from the search data, which lags a moment behind the engine
+    var heat = org.awaitility.Awaitility.await().ignoreExceptions()
+        .until(() -> heatmaps.heatmap("order-process", com.example.orders.process.HeatmapService.Window.RUNNING),
+            h -> h.steps().stream().anyMatch(s -> s.elementId().equals("UserTask_ApproveOrder") && s.here() >= 1));
+    var approval = heat.steps().stream().filter(s -> s.elementId().equals("UserTask_ApproveOrder")).findFirst().get();
+    Assertions.assertThat(approval.name()).isEqualTo("Approve order");
+    Assertions.assertThat(approval.oldestSince()).isNotNull();
+    Assertions.assertThat(heat.instances()).isGreaterThanOrEqualTo(1);
+    Assertions.assertThat(heatmaps.waiting("order-process", "UserTask_ApproveOrder", 50))
+        .anyMatch(w -> w.processInstanceKey() == instance.getProcessInstanceKey());
+    Assertions.assertThat(heatmaps.diagram("order-process")).contains("BPMNShape");
   }
 
   // ---------- Delivery address (non-interrupting message event subprocess) ----------

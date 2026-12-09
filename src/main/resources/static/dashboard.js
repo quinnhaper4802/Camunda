@@ -142,6 +142,7 @@ const state = {
   orders: [], stats: null, products: [], returns: [], codes: [], recalls: [], subscriptions: [], giftCards: [], recallSku: null, editingCode: null, view: "orders", filter: "all", search: "",
   selectedId: null, detail: null, returnId: null, returnDetail: null, cases: [], caseId: null, caseDetail: null,
   repair: null, ops: null, opsLog: [], opsResult: null,
+  hmProcess: "order-process", hmWindow: "RUNNING", heat: null, hmDiagram: null, hmStep: null, hmZoom: null,
   config: null, busy: false, editingSku: null, stockReports: null, reportExpanded: false,
 };
 
@@ -286,7 +287,9 @@ function showView(view) {
   $("viewSubscriptions").hidden = view !== "subscriptions";
   $("viewSupport").hidden = view !== "support";
   $("viewOps").hidden = view !== "ops";
+  $("viewHeatmap").hidden = view !== "heatmap";
   if (view === "ops") loadOps();
+  if (view === "heatmap") loadHeatmap(false);
 }
 
 /** "Total paid" only once it was paid (card and/or gift card); an order that ended before that paid nothing. */
@@ -1234,6 +1237,230 @@ function migrateVersion(button, processId, version) {
     .finally(() => { button.disabled = false; button.textContent = original; });
 }
 
+// ---------- Heatmap: where a process's instances are, drawn on its BPMN diagram ----------
+
+const BPMN_NS = "http://www.omg.org/spec/BPMN/20100524/MODEL";
+const BPMNDI_NS = "http://www.omg.org/spec/BPMN/20100524/DI";
+const DC_NS = "http://www.omg.org/spec/DD/20100524/DC";
+const DI_NS = "http://www.omg.org/spec/DD/20100524/DI";
+const HEAT_REFRESH_MS = 15000;
+const HEAT_WINDOW_LABEL = { RUNNING: "running now", DAY: "started in the last 24 hours", ALL: "all time" };
+
+function loadHeatmap(withDiagram) {
+  const processId = state.hmProcess;
+  const diagram = withDiagram || !state.hmDiagram || state.hmDiagram.processId !== processId
+    ? fetch(new URL(`/ops/heatmap/${encodeURIComponent(processId)}/diagram`, location.origin),
+      { headers: { Accept: "application/xml" } })
+      .then((r) => { if (!r.ok) throw new Error(`Diagram: HTTP ${r.status}`); return r.text(); })
+      .then((xml) => ({ processId, model: parseBpmn(xml) }))
+    : Promise.resolve(state.hmDiagram);
+  return Promise.all([api(`/ops/heatmap/${encodeURIComponent(processId)}?window=${state.hmWindow}`), diagram])
+    .then(([heat, d]) => {
+      if (processId !== state.hmProcess) return;
+      state.heat = heat;
+      state.hmDiagram = d;
+      renderHeatmap();
+      if (state.hmStep) loadWaiting(state.hmStep);
+    })
+    .catch((e) => toast(e.message, true));
+}
+
+/** Shapes and edges from the BPMN diagram interchange (the positions the modeler saved). */
+function parseBpmn(xml) {
+  const doc = new DOMParser().parseFromString(xml, "application/xml");
+  const elements = {};
+  for (const el of doc.getElementsByTagNameNS(BPMN_NS, "*")) {
+    const id = el.getAttribute("id");
+    if (id) elements[id] = { type: el.localName, name: (el.getAttribute("name") || "").replace(/\s+/g, " ").trim(), el };
+  }
+  const bounds = (node) => {
+    const b = node && node.getElementsByTagNameNS(DC_NS, "Bounds")[0];
+    return b && { x: +b.getAttribute("x"), y: +b.getAttribute("y"), w: +b.getAttribute("width"), h: +b.getAttribute("height") };
+  };
+  const shapes = [];
+  for (const s of doc.getElementsByTagNameNS(BPMNDI_NS, "BPMNShape")) {
+    const id = s.getAttribute("bpmnElement");
+    const e = elements[id];
+    if (!e) continue;
+    const label = s.getElementsByTagNameNS(BPMNDI_NS, "BPMNLabel")[0];
+    shapes.push({ id, type: e.type, name: e.name, expanded: s.getAttribute("isExpanded") === "true",
+      b: bounds(s), label: label ? bounds(label) : null,
+      multi: !!e.el.getElementsByTagNameNS(BPMN_NS, "multiInstanceLoopCharacteristics")[0],
+      sequential: (e.el.getElementsByTagNameNS(BPMN_NS, "multiInstanceLoopCharacteristics")[0] || { getAttribute: () => null })
+        .getAttribute("isSequential") === "true" });
+  }
+  const edges = [];
+  for (const edge of doc.getElementsByTagNameNS(BPMNDI_NS, "BPMNEdge")) {
+    const points = [...edge.getElementsByTagNameNS(DI_NS, "waypoint")].map((p) => [+p.getAttribute("x"), +p.getAttribute("y")]);
+    const e = elements[edge.getAttribute("bpmnElement")];
+    if (points.length > 1) edges.push({ points, kind: e ? e.type : "", name: e ? e.name : "" });
+  }
+  const xs = [], ys = [];
+  shapes.forEach((s) => { xs.push(s.b.x, s.b.x + s.b.w); ys.push(s.b.y, s.b.y + s.b.h); });
+  edges.forEach((e) => e.points.forEach(([x, y]) => { xs.push(x); ys.push(y); }));
+  const pad = 30;
+  const box = xs.length
+    ? { x: Math.min(...xs) - pad, y: Math.min(...ys) - pad, w: Math.max(...xs) - Math.min(...xs) + 2 * pad, h: Math.max(...ys) - Math.min(...ys) + 2 * pad }
+    : { x: 0, y: 0, w: 100, h: 100 };
+  return { shapes, edges, box };
+}
+
+/** Breaks a step name into lines that fit its box. */
+function wrapLabel(text, maxChars) {
+  const lines = [];
+  let line = "";
+  for (const word of text.split(" ")) {
+    if (line && (line + " " + word).length > maxChars) { lines.push(line); line = word; } else line = line ? line + " " + word : word;
+  }
+  if (line) lines.push(line);
+  return lines.slice(0, 4);
+}
+
+function svgText(lines, cx, cy, cls) {
+  const lh = 13;
+  const top = cy - ((lines.length - 1) * lh) / 2;
+  return `<text class="${cls}" x="${cx}" y="${top}" text-anchor="middle" dominant-baseline="middle">${lines
+    .map((l, i) => `<tspan x="${cx}" y="${top + i * lh}">${escapeHtml(l)}</tspan>`).join("")}</text>`;
+}
+
+function heatLevel(here, max) {
+  if (!here) return 0;
+  return Math.max(1, Math.min(5, Math.ceil((5 * Math.log(1 + here)) / Math.log(1 + Math.max(max, 1)))));
+}
+
+function drawDiagram(model, stepsById, selected) {
+  const max = Math.max(1, ...Object.values(stepsById).map((s) => s.here));
+  const parts = [];
+  const outsideLabels = []; // drawn last, so no neighbouring shape hides them
+  const shape = (s) => {
+    const { x, y, w, h } = s.b;
+    const step = stepsById[s.id];
+    const here = step ? step.here : 0;
+    const incidents = step ? step.incidents : 0;
+    const level = heatLevel(here, max);
+    const cls = ["bpmn-shape", `heat-${level}`, incidents ? "has-incident" : "", s.id === selected ? "selected" : "",
+      step ? "clickable" : ""].filter(Boolean).join(" ");
+    const title = `<title>${escapeHtml(s.name || s.id)}${here ? `: ${here} here` : ""}${incidents ? `, ${incidents} with an incident` : ""}</title>`;
+    let body;
+    const cx = x + w / 2, cy = y + h / 2;
+    if (/Event$/.test(s.type)) {
+      const r = Math.min(w, h) / 2;
+      body = `<circle cx="${cx}" cy="${cy}" r="${r}" class="${s.type === "endEvent" ? "end" : ""}"/>` +
+        (/intermediate|boundary/.test(s.type) ? `<circle cx="${cx}" cy="${cy}" r="${r - 3}" class="inner"/>` : "");
+      const lb = s.label || { x: x - 30, y: y + h + 4, w: w + 60, h: 14 };
+      if (s.name) outsideLabels.push(svgText(wrapLabel(s.name, Math.max(12, Math.round(lb.w / 6))), lb.x + lb.w / 2, lb.y + lb.h / 2, "bpmn-label outside"));
+    } else if (/Gateway$/.test(s.type)) {
+      body = `<polygon points="${cx},${y} ${x + w},${cy} ${cx},${y + h} ${x},${cy}"/>` +
+        `<text class="bpmn-mark" x="${cx}" y="${cy + 1}" text-anchor="middle" dominant-baseline="middle">${
+          { exclusiveGateway: "×", parallelGateway: "+", inclusiveGateway: "○", eventBasedGateway: "⬠" }[s.type] || ""}</text>`;
+      const lb = s.label;
+      if (s.name && lb) outsideLabels.push(svgText(wrapLabel(s.name, Math.max(12, Math.round(lb.w / 6))), lb.x + lb.w / 2, lb.y + lb.h / 2, "bpmn-label outside"));
+    } else if (s.expanded) {
+      body = `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="10" class="container ${s.type === "adHocSubProcess" ? "adhoc" : ""}"/>` +
+        `<text class="bpmn-label container-label" x="${x + 10}" y="${y + 16}">${escapeHtml(s.name || "")}</text>`;
+    } else {
+      body = `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="8" class="${s.type === "callActivity" ? "call" : ""}"/>` +
+        svgText(wrapLabel(s.name || s.id, Math.max(8, Math.round(w / 6.4))), cx, cy, "bpmn-label") +
+        (s.multi ? `<text class="bpmn-mark small" x="${cx}" y="${y + h - 7}" text-anchor="middle">${s.sequential ? "≡" : "|||"}</text>` : "");
+    }
+    let badges = "";
+    if (here) {
+      const label = String(here);
+      const bw = 10 + label.length * 7;
+      badges += `<g class="heat-badge"><rect x="${x + w - bw + 6}" y="${y - 9}" width="${bw}" height="18" rx="9"/>` +
+        `<text x="${x + w - bw / 2 + 6}" y="${y}" text-anchor="middle" dominant-baseline="middle">${label}</text></g>`;
+    }
+    if (incidents) {
+      const label = String(incidents);
+      const bw = 10 + label.length * 7;
+      badges += `<g class="incident-badge"><rect x="${x + w - bw + 6}" y="${y + h - 9}" width="${bw}" height="18" rx="9"/>` +
+        `<text x="${x + w - bw / 2 + 6}" y="${y + h}" text-anchor="middle" dominant-baseline="middle">${label}</text></g>`;
+    }
+    return `<g class="${cls}" data-step="${escapeHtml(s.id)}">${title}${body}${badges}</g>`;
+  };
+  // Containers first, then the flows, then everything on top
+  model.shapes.filter((s) => s.expanded).forEach((s) => parts.push(shape(s)));
+  model.edges.forEach((e) => parts.push(`<polyline class="bpmn-flow ${e.kind === "association" ? "assoc" : ""}" points="${e.points.map((p) => p.join(",")).join(" ")}" marker-end="${e.kind === "association" ? "" : "url(#arrow)"}"/>`));
+  model.shapes.filter((s) => !s.expanded && !/Event$/.test(s.type)).forEach((s) => parts.push(shape(s)));
+  model.shapes.filter((s) => /Event$/.test(s.type)).forEach((s) => parts.push(shape(s))); // boundary events sit on tasks
+  parts.push(...outsideLabels);
+  const { x, y, w, h } = model.box;
+  const zoom = state.hmZoom;
+  // Fit: natural size, shrunk by CSS (max-width) when wider than the page, never blown up
+  const size = `width="${Math.round(w * (zoom || 1))}" height="${Math.round(h * (zoom || 1))}"`;
+  return `<svg class="bpmn ${zoom ? "" : "fit"}" viewBox="${x} ${y} ${w} ${h}" ${size} xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Process diagram">
+    <defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="arrowhead"/></marker></defs>
+    ${parts.join("")}</svg>`;
+}
+
+function renderHeatmap() {
+  const heat = state.heat;
+  if (!heat || !state.hmDiagram) return;
+  const byId = {};
+  heat.steps.forEach((s) => { byId[s.elementId] = s; });
+  $("hmSummary").textContent = `${heat.instances} instance${heat.instances === 1 ? "" : "s"} ${HEAT_WINDOW_LABEL[heat.window]}` +
+    (heat.withIncident ? `, ${heat.withIncident} of them with an open incident` : "") +
+    ` · versions counted: ${heat.versions.length ? heat.versions.map((v) => "v" + v).join(", ") : "none"} · drawn: v${heat.latestVersion}`;
+  $("hmDiagram").innerHTML = drawDiagram(state.hmDiagram.model, byId, state.hmStep);
+  $("hmZoomLabel").textContent = state.hmZoom ? `${Math.round(state.hmZoom * 100)}%` : "Fit";
+
+  const rows = heat.steps.filter((s) => s.here > 0 || (heat.window !== "RUNNING" && (s.completed || s.canceled)))
+    .filter((s) => s.here > 0 || /Task$|callActivity|subProcess|adHocSubProcess/.test(s.type || "task"))
+    .sort((a, b) => b.here - a.here || b.incidents - a.incidents || b.completed - a.completed);
+  $("hmRows").innerHTML = rows.map((s) => `
+    <tr class="clickable ${s.elementId === state.hmStep ? "selected" : ""}" data-step="${escapeHtml(s.elementId)}">
+      <td>${escapeHtml(s.name || s.elementId)}${s.onLatest ? "" : ' <span class="muted small">(older versions only)</span>'}</td>
+      <td class="num">${s.here ? `<strong>${escapeHtml(s.here)}</strong>` : "0"}</td>
+      <td class="num">${s.incidents ? `<span class="bad-text">${escapeHtml(s.incidents)}</span>` : "0"}</td>
+      <td>${s.oldestSince ? `<span title="${escapeHtml(dateTime.format(new Date(s.oldestSince)))}">${escapeHtml(ago(s.oldestSince))}</span>` : ""}</td>
+      <td class="num">${escapeHtml(s.completed)}</td>
+      <td class="num">${escapeHtml(s.canceled)}</td>
+    </tr>`).join("");
+  $("hmEmpty").hidden = rows.length > 0;
+}
+
+function selectStep(elementId) {
+  state.hmStep = elementId;
+  renderHeatmap();
+  loadWaiting(elementId);
+}
+
+function loadWaiting(elementId) {
+  const step = state.heat && state.heat.steps.find((s) => s.elementId === elementId);
+  const processId = state.hmProcess;
+  $("hmStepBox").hidden = false;
+  $("hmStepTitle").textContent = step ? (step.name || step.elementId) : elementId;
+  if (!step || !step.here) {
+    $("hmStepInfo").textContent = "No instance is at this step right now.";
+    $("hmWaiting").innerHTML = "";
+    return;
+  }
+  $("hmStepInfo").textContent = `${step.here} here${step.incidents ? `, ${step.incidents} with an incident` : ""}. The ones waiting longest:`;
+  api(`/ops/heatmap/${encodeURIComponent(processId)}/steps/${encodeURIComponent(elementId)}?limit=10`)
+    .then((res) => {
+      if (state.hmStep !== elementId || state.hmProcess !== processId) return;
+      $("hmWaiting").innerHTML = res.instances.length ? res.instances.map((w) => `
+        <li>
+          ${w.orderId ? `<button type="button" class="link" data-order="${escapeHtml(w.orderId)}">${escapeHtml(w.orderId)}</button>`
+            : `<span class="order-id">${escapeHtml(w.processInstanceKey)}</span>`}
+          ${w.hasIncident ? '<span class="badge bad">Incident</span>' : ""}
+          <span class="when" title="${escapeHtml(w.since)}">waiting since ${escapeHtml(ago(w.since))}</span>
+        </li>`).join("") : `<li class="muted">The search data hasn't caught up yet</li>`;
+    })
+    .catch((e) => toast(e.message, true));
+}
+
+function setZoom(direction) {
+  const steps = [0.5, 0.75, 1, 1.5];
+  if (direction === 0) state.hmZoom = null;
+  else {
+    const current = state.hmZoom || 0.5;
+    const i = steps.indexOf(current);
+    state.hmZoom = steps[Math.max(0, Math.min(steps.length - 1, (i < 0 ? 0 : i) + direction))];
+  }
+  renderHeatmap();
+}
+
 // ---------- Promotions ----------
 
 function renderCodes() {
@@ -1710,6 +1937,34 @@ function init() {
     if (button) runRepair(button, button.dataset.repair);
   });
   $("opsRefresh").addEventListener("click", loadOps);
+  $("hmProcess").addEventListener("change", (e) => {
+    state.hmProcess = e.target.value; state.hmStep = null; state.heat = null;
+    $("hmStepBox").hidden = true;
+    loadHeatmap(true);
+  });
+  $("hmWindows").addEventListener("click", (e) => {
+    const chip = e.target.closest("button[data-window]");
+    if (!chip) return;
+    state.hmWindow = chip.dataset.window;
+    document.querySelectorAll("#hmWindows .chip").forEach((c) => c.classList.toggle("active", c === chip));
+    loadHeatmap(false);
+  });
+  $("hmRefresh").addEventListener("click", () => loadHeatmap(false));
+  $("hmZoomOut").addEventListener("click", () => setZoom(-1));
+  $("hmZoomIn").addEventListener("click", () => setZoom(1));
+  $("hmZoomFit").addEventListener("click", () => setZoom(0));
+  $("hmDiagram").addEventListener("click", (e) => {
+    const g = e.target.closest("g.clickable[data-step]");
+    if (g) selectStep(g.dataset.step);
+  });
+  $("hmRows").addEventListener("click", (e) => {
+    const row = e.target.closest("tr[data-step]");
+    if (row) selectStep(row.dataset.step);
+  });
+  $("hmWaiting").addEventListener("click", (e) => {
+    const orderBtn = e.target.closest("button[data-order]");
+    if (orderBtn) { showView("orders"); select(orderBtn.dataset.order); }
+  });
   $("opsRows").addEventListener("click", (e) => {
     const button = e.target.closest("button[data-migrate]");
     if (button) migrateVersion(button, button.dataset.migrate, button.dataset.version);
@@ -1781,6 +2036,8 @@ function init() {
 
   refresh();
   setInterval(refresh, REFRESH_MS);
+  // The heatmap asks Camunda for statistics of every version: refresh it less often, and only while it's shown
+  setInterval(() => { if (state.view === "heatmap" && !document.hidden) loadHeatmap(false); }, HEAT_REFRESH_MS);
 }
 
 document.addEventListener("DOMContentLoaded", init);
