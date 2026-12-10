@@ -517,3 +517,15 @@ a.button { display: inline-flex; align-items: center; padding: 6px 12px; border:
 .dec-results li { display: grid; grid-template-columns: 90px 40px minmax(0, 1fr); gap: 8px; align-items: center; padding: 2px 0; }
 .dec-results code { overflow-wrap: anywhere; }
 .dec-results progress { width: 90px; height: 7px; }
+
+/* Incidents by cause */
+.inc-groups { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 8px; }
+.inc-group { border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px; }
+.inc-group > summary { cursor: pointer; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+.inc-group > summary .badge { margin-left: 0; }
+.inc-cause { font-weight: 600; overflow-wrap: anywhere; }
+.inc-body { margin-top: 8px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.inc-message { margin: 0; max-height: 220px; overflow: auto; white-space: pre; font-family: ui-monospace, "Cascadia Code", Consolas, monospace; font-size: 12px; background: var(--neutral-bg); padding: 8px 10px; border-radius: 8px; }
+.inc-subjects { margin: 0; padding-left: 18px; columns: 2 260px; font-size: 13px; }
+.inc-subjects li { break-inside: avoid; }
+[data-inc-retry] { white-space: nowrap; }

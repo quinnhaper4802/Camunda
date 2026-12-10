@@ -605,6 +605,10 @@
       </form>
       <div id="findResult" aria-live="polite"></div>
 
+      <h3 class="ops-sub">Incidents by cause <span class="muted small">(Camunda incident search)</span></h3>
+      <p class="muted small">Every open incident in every process, grouped by what went wrong: the process, the step, Camunda's error type and the error message without the parts that differ per instance (ids, keys, numbers of 4 digits or more, the stack trace). Open a cause to see the full message and the instances it stops; the orders among them can be retried in one batch operation.</p>
+      <div id="incBody"><p class="muted small">Loading…</p></div>
+
       <h3 class="ops-sub">Bulk actions <span class="muted small">(Camunda batch operations)</span></h3>
       <p class="muted small">Pick orders, then retry their incidents or move them to the newest version. Each action becomes a batch operation filtered by exactly the instances you picked; Camunda works through them in the background and reports each one.</p>
       <div class="bulk-bar">

@@ -1299,6 +1299,7 @@ function loadOps() {
   loadCluster();
   loadTimers();
   loadSlowSteps();
+  loadIncidents();
   if (!state.ratesDirty) loadRates();
 }
 
@@ -1476,6 +1477,114 @@ function renderSlowSteps(o) {
       <span class="muted small">${escapeHtml(w.processId)} · waiting ${duration(w.ageMs)}, usually ${duration(w.p90Ms)}</span>
       ${w.incident ? '<span class="badge bad">incident</span>' : ""}</li>`).join("")}</ul>` : ""}`;
   $("slowBody").querySelectorAll("[data-slow-order]").forEach((b) => b.addEventListener("click", () => { showView("orders"); select(b.dataset.slowOrder); }));
+}
+
+// ---------- Ops: incidents by cause ----------
+
+const INCIDENT_TYPE = {
+  JOB_NO_RETRIES: { label: "Job out of retries", hint: "The worker failed until no retries were left. Fix what it reports, then retry: the job gets its retries back and the worker tries again." },
+  UNHANDLED_ERROR_EVENT: { label: "Uncaught BPMN error", hint: "A worker threw a BPMN error that no boundary or event sub-process catches. Catch it in the model, or move the instance on (Move to another step)." },
+  IO_MAPPING_ERROR: { label: "Input/output mapping failed", hint: "A mapping refers to a variable that is missing or of the wrong type. Set the variable (Process variables), then retry." },
+  EXTRACT_VALUE_ERROR: { label: "Expression failed", hint: "An expression (a gateway condition, a correlation key, a timer) could not be evaluated. Set the variable it needs, then retry." },
+  CONDITION_ERROR: { label: "No gateway condition matched", hint: "None of the outgoing flows' conditions was true and there is no default flow. Change the variables, then retry." },
+  CALLED_ELEMENT_ERROR: { label: "Called process missing", hint: "The process a call activity starts is not deployed. Deploy it, then retry." },
+  DECISION_EVALUATION_ERROR: { label: "Decision failed", hint: "The DMN decision could not be evaluated with these inputs. Check the inputs or the table, then retry." },
+  CALLED_DECISION_ERROR: { label: "Called decision missing", hint: "The decision a business rule task evaluates is not deployed. Deploy it, then retry." },
+  MESSAGE_SIZE_EXCEEDED: { label: "Variables too large", hint: "The job's variables are too big to hand to a worker. Make them smaller, then retry." },
+  FORM_NOT_FOUND: { label: "Form missing", hint: "The user task's form is not deployed. Deploy it, then retry." },
+  RESOURCE_NOT_FOUND: { label: "Resource missing", hint: "A deployed resource the step needs is missing. Deploy it, then retry." },
+  EXECUTION_LISTENER_NO_RETRIES: { label: "Execution listener out of retries", hint: "An execution listener's worker failed until no retries were left. Fix it, then retry." },
+  TASK_LISTENER_NO_RETRIES: { label: "Task listener out of retries", hint: "A task listener's worker failed until no retries were left. Fix it, then retry." },
+};
+
+function incidentType(t) {
+  return INCIDENT_TYPE[t] || { label: String(t || "Unknown").toLowerCase().replace(/_/g, " "), hint: "" };
+}
+
+function loadIncidents() {
+  return api("/ops/incidents").then(renderIncidents)
+    .catch((e) => { $("incBody").innerHTML = `<p class="small bad-text">${escapeHtml(e.message)}</p>`; });
+}
+
+function incidentSubject(s) {
+  const since = s.created ? ` <span class="muted">${escapeHtml(ago(s.created))}</span>` : "";
+  if (!s.id) return `<li><code>${escapeHtml(s.processInstanceKey)}</code>${since}</li>`;
+  if (s.type === "ORDER" && !s.inApp) return `<li>${escapeHtml(s.id)} <span class="muted">(not in this app's database)</span>${since}</li>`;
+  const id = escapeHtml(s.id);
+  const link = s.type === "ORDER" ? `<button type="button" class="link order-id" data-inc-order="${id}">${id}</button>`
+    : s.type === "RETURN" ? `<button type="button" class="link order-id" data-inc-return="${id}">${id}</button>`
+    : s.type === "CASE" ? `<button type="button" class="link order-id" data-inc-case="${id}">${id}</button>`
+    : `${escapeHtml((s.type || "").toLowerCase())} ${id}`;
+  return `<li>${link}${since}</li>`;
+}
+
+function renderIncidents(o) {
+  state.incidents = o;
+  const open = state.incOpen || (state.incOpen = new Set());
+  if (!o.total) {
+    $("incBody").innerHTML = '<p class="small muted">No open incident in any process.</p>';
+    return;
+  }
+  $("incBody").innerHTML = `
+    <div class="ct-tiles">
+      <div class="ct-tile"><span class="muted small">Open incidents</span><strong class="bad-text">${count.format(o.total)}</strong><span class="muted small">in ${count.format(o.processes)} process${o.processes === 1 ? "" : "es"}</span></div>
+      <div class="ct-tile"><span class="muted small">Causes</span><strong>${count.format(o.groups.length)}</strong></div>
+      <div class="ct-tile"><span class="muted small">New in the last 24 hours</span><strong class="${o.last24h ? "warn-text" : ""}">${count.format(o.last24h)}</strong></div>
+    </div>
+    ${o.truncated ? `<p class="small warn-text">More than ${count.format(o.total)} incidents are open: only the first ${count.format(o.total)} are grouped.</p>` : ""}
+    <ul class="inc-groups">${o.groups.map((g) => {
+      const t = incidentType(g.errorType);
+      const showMessage = g.sampleMessage && g.sampleMessage !== g.cause;
+      return `<li><details class="inc-group" data-inc-group="${escapeHtml(g.id)}" ${open.has(g.id) ? "open" : ""}>
+        <summary>
+          <span class="badge bad">${count.format(g.count)}</span>
+          <span class="inc-cause">${escapeHtml(g.cause)}</span>
+          <span class="muted small">${escapeHtml(g.elementName || g.elementId)} · ${escapeHtml(g.processId)}${g.versions.length ? ` v${g.versions.map(escapeHtml).join(", v")}` : ""} · ${escapeHtml(t.label)}</span>
+          <span class="muted small" title="${escapeHtml(dateTime.format(new Date(g.oldest)))} – ${escapeHtml(dateTime.format(new Date(g.newest)))}">since ${escapeHtml(ago(g.oldest))}${g.count > 1 ? `, latest ${escapeHtml(ago(g.newest))}` : ""}</span>
+          ${g.last24h ? `<span class="badge warn">${count.format(g.last24h)} new today</span>` : ""}
+        </summary>
+        <div class="inc-body">
+          ${t.hint ? `<p class="small">${escapeHtml(t.hint)}</p>` : ""}
+          ${showMessage ? `<div><div class="muted small">The latest message in full (incident <code>${escapeHtml(g.sampleIncidentKey)}</code>${g.sampleJobKey ? `, job <code>${escapeHtml(g.sampleJobKey)}</code>` : ""})</div><pre class="inc-message">${escapeHtml(g.sampleMessage)}</pre></div>` : ""}
+          <div>
+            <div class="muted small">Instances it stops, the longest first${g.moreSubjects ? ` (the first ${count.format(g.subjects.length)} of ${count.format(g.count)})` : ""}:</div>
+            <ul class="inc-subjects">${g.subjects.map(incidentSubject).join("")}</ul>
+          </div>
+          ${g.retryOrderIds.length ? `<div class="row-actions">
+            <button type="button" data-inc-retry="${escapeHtml(g.id)}">Retry the incidents of ${count.format(g.retryOrderIds.length)} order${g.retryOrderIds.length === 1 ? "" : "s"}</button>
+            <span class="muted small">${g.ordersInApp > g.retryOrderIds.length ? `${count.format(g.ordersInApp)} orders of this app have it; a batch takes ${count.format(g.retryOrderIds.length)}, so run it again for the rest. ` : ""}Runs as a bulk action: its progress shows under Bulk actions.</span>
+          </div>` : ""}
+        </div>
+      </details></li>`;
+    }).join("")}</ul>`;
+  const body = $("incBody");
+  body.querySelectorAll("[data-inc-group]").forEach((d) => d.addEventListener("toggle", () => {
+    if (d.open) open.add(d.dataset.incGroup); else open.delete(d.dataset.incGroup);
+  }));
+  body.querySelectorAll("[data-inc-order]").forEach((b) => b.addEventListener("click", () => { showView("orders"); select(b.dataset.incOrder); }));
+  body.querySelectorAll("[data-inc-return]").forEach((b) => b.addEventListener("click", () => selectReturn(b.dataset.incReturn)));
+  body.querySelectorAll("[data-inc-case]").forEach((b) => b.addEventListener("click", () => selectCase(b.dataset.incCase)));
+  body.querySelectorAll("[data-inc-retry]").forEach((b) => b.addEventListener("click", () => retryIncidentGroup(b)));
+}
+
+function retryIncidentGroup(button) {
+  const g = (state.incidents?.groups || []).find((x) => x.id === button.dataset.incRetry);
+  if (!g || !g.retryOrderIds.length) return;
+  const n = g.retryOrderIds.length;
+  if (!confirm(`Retry the incidents of ${n} order${n === 1 ? "" : "s"} failing with "${g.cause}"? Camunda runs it as a batch operation on exactly these orders' instances. A simulated shipping outage is switched off first.`)) return;
+  button.disabled = true;
+  api("/ops/bulk", { method: "POST", body: { action: "RETRY_INCIDENTS", orderIds: g.retryOrderIds } })
+    .then((res) => {
+      state.bulkResult = res;
+      const started = res.batches.reduce((sum, b) => sum + b.total, 0);
+      toast(res.batches.length
+        ? `Retry incidents: ${started} instance${started === 1 ? "" : "s"} in a batch operation` + (res.skipped.length ? `, ${res.skipped.length} order${res.skipped.length === 1 ? "" : "s"} skipped` : "")
+        : `Nothing to do: ${res.skipped.length} order${res.skipped.length === 1 ? "" : "s"} skipped`, res.batches.length === 0);
+      renderBulkResult();
+      loadBulk();
+      setTimeout(loadIncidents, 11000);
+    })
+    .catch((e) => { toast(e.message, true); button.disabled = false; });
 }
 
 // ---------- Ops: find instances by variable ----------

@@ -1497,7 +1497,68 @@ Post-Action $swOrder "delivery-confirmed"
 $done = Wait-Order $swOrder { param($o) $o.order.status -eq "COMPLETED" }
 Check "the test order completes" ($done.order.status -eq "COMPLETED")
 
-Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc repairs=$rp1,$rp2,$rp3 heatmap=$hm1 shipping=$sc1 photos=$phRet bulk=$bk1,$bk2,$bk3 tasks=$tk1 rates=$rtOrder messages=$msgOrder variables=$varOrder path=$pathOrder outbox=$nbOrder find=$fdOrder"
+Write-Host "`n46. Incidents by cause (Camunda incident search)"
+$icOrder = New-Order @{ customerEmail = "incidents-$(Get-Random -Maximum 99999999)@example.com"; amount = 40; items = $item; simulateShippingOutage = $true }
+$deadline = (Get-Date).AddSeconds(120)
+do {
+  $icCand = @(Invoke-RestMethod -Uri "$BaseUrl/ops/bulk/candidates?kind=INCIDENT&limit=50" -Headers $auth | ForEach-Object { $_ } | Where-Object { $_.orderId -eq $icOrder -and $_.incidentIn -eq "shipping-process" })
+  if ($icCand.Count -eq 0) { Start-Sleep -Seconds 2 }
+} until ($icCand.Count -gt 0 -or (Get-Date) -gt $deadline)
+Check "our order with a shipping outage has an incident in shipping-process" ($icCand.Count -eq 1)
+Start-Sleep -Seconds 11   # past the 10-second cache
+function Get-CamundaIncidents($filter) {
+  $f = @{ state = "ACTIVE" }; $filter.Keys | ForEach-Object { $f[$_] = $filter[$_] }
+  (Invoke-RestMethod -Method Post -Uri "$CamundaUrl/v2/incidents/search" -ContentType "application/json" -Body (@{ filter = $f; page = @{ limit = 1 } } | ConvertTo-Json -Depth 4)).page.totalItems
+}
+function Get-CamundaOutages {
+  # Camunda's errorMessage filter doesn't match this message, so the messages are compared here
+  @((Invoke-RestMethod -Method Post -Uri "$CamundaUrl/v2/incidents/search" -ContentType "application/json" -Body (@{ filter = @{ state = "ACTIVE"; processDefinitionId = "shipping-process"; elementId = "Task_ShipOrder"; errorType = "JOB_NO_RETRIES" }; page = @{ limit = 1000 } } | ConvertTo-Json -Depth 4)).items | Where-Object { $_.errorMessage.Trim() -eq "Shipping provider unavailable" }).Count
+}
+$ic = Invoke-RestMethod -Uri "$BaseUrl/ops/incidents" -Headers $auth
+$camTotal = Get-CamundaIncidents @{}
+$icGroups = @($ic.groups)
+$icSum = ($icGroups | ForEach-Object { $_.count } | Measure-Object -Sum).Sum
+$icSum24 = ($icGroups | ForEach-Object { $_.last24h } | Measure-Object -Sum).Sum
+Check "every open incident is counted once, as many as Camunda has open" ($ic.total -eq $icSum -and $ic.last24h -eq $icSum24 -and [math]::Abs($ic.total - $camTotal) -le 1 -and -not $ic.truncated) "app=$($ic.total) groups=$icSum camunda=$camTotal"
+$icSorted = $true; for ($i = 1; $i -lt $icGroups.Count; $i++) { if ($icGroups[$i].count -gt $icGroups[$i - 1].count) { $icSorted = $false } }
+Check "most incidents first; a cause is one line with no ids, keys or stack trace in it" ($icSorted -and @($icGroups | Where-Object { $_.cause -match '\d{4,}' -or $_.cause -match "`n" -or $_.cause -match '\b[A-Z]{2,8}-[0-9A-Z]*\d[0-9A-Z]*\b' }).Count -eq 0 -and @($icGroups | Select-Object -ExpandProperty id -Unique).Count -eq $icGroups.Count)
+$icOut = @($icGroups | Where-Object { $_.processId -eq "shipping-process" -and $_.elementId -eq "Task_ShipOrder" -and $_.errorType -eq "JOB_NO_RETRIES" -and $_.cause -eq "Shipping provider unavailable" })[0]
+$camOut = Get-CamundaOutages
+Check "the shipping outage is one cause, named after its step, with as many incidents as Camunda finds for that message" ($icOut -and $icOut.elementName -eq "Ship order" -and [math]::Abs($icOut.count - $camOut) -le 1 -and $icOut.last24h -ge 1 -and $icOut.versions.Count -ge 1) "app=$($icOut.count) camunda=$camOut"
+$badLists = @($icGroups | Where-Object { $_.subjects.Count -gt 20 -or ($_.subjects.Count + $_.moreSubjects) -ne $_.count -or $_.retryOrderIds.Count -gt 50 -or $_.retryOrderIds.Count -ne [math]::Min(50, $_.ordersInApp) })
+$icOld = @($icOut.subjects | ForEach-Object { [DateTimeOffset]::Parse($_.created) })
+$icOldSorted = $true; for ($i = 1; $i -lt $icOld.Count; $i++) { if ($icOld[$i] -lt $icOld[$i - 1]) { $icOldSorted = $false } }
+Check "each cause lists its oldest 20 instances and counts the rest; at most 50 orders to retry" ($badLists.Count -eq 0 -and $icOldSorted)
+$icRetry = @($icOut.retryOrderIds | Select-Object -First 10)
+$icMissing = @($icRetry | Where-Object { (Get-StatusCode GET "$BaseUrl/orders/$_") -ne 200 })
+$icNamed = @($icOut.subjects | Where-Object { $_.type -eq "ORDER" -and $_.inApp } | Select-Object -First 5)
+$icNamedWrong = @($icNamed | Where-Object { (Get-StatusCode GET "$BaseUrl/orders/$($_.id)") -ne 200 })
+Check "the orders offered for retry are this app's orders" ($icMissing.Count -eq 0 -and $icNamedWrong.Count -eq 0) "missing=$($icMissing -join ',') wrong=$(@($icNamedWrong | ForEach-Object { $_.id }) -join ',')"
+$before = $icOut.count
+$icRes = Invoke-RestMethod -Method Post -Uri "$BaseUrl/ops/bulk" -Headers $auth -ContentType "application/json" -Body (@{ action = "RETRY_INCIDENTS"; orderIds = @($icOrder) } | ConvertTo-Json)
+$icBatch = @($icRes.batches)
+$icDone = $null
+if ($icBatch.Count -eq 1) {
+  $dl = (Get-Date).AddSeconds($TimeoutSeconds)
+  do {
+    try { $icDone = Invoke-RestMethod -Uri "$BaseUrl/ops/bulk/$($icBatch[0].batchOperationKey)" -Headers $auth } catch { }
+    if ($icDone.state -in @("COMPLETED", "PARTIALLY_COMPLETED", "FAILED", "CANCELED")) { break }
+    Start-Sleep -Seconds 1
+  } while ((Get-Date) -lt $dl)
+}
+$icShipped = Wait-Order $icOrder { param($o) $o.order.trackingNumber }
+Check "the retry the panel offers (a bulk action) resolves our order's incident and it ships" ($icBatch.Count -eq 1 -and $icBatch[0].total -eq 1 -and $icDone.state -eq "COMPLETED" -and $icShipped.order.trackingNumber -like "TRK-*")
+Start-Sleep -Seconds 11
+$ic2 = Invoke-RestMethod -Uri "$BaseUrl/ops/incidents" -Headers $auth
+$icOut2 = @($ic2.groups | Where-Object { $_.processId -eq "shipping-process" -and $_.elementId -eq "Task_ShipOrder" -and $_.cause -eq "Shipping provider unavailable" })
+$after = if ($icOut2.Count) { $icOut2[0].count } else { 0 }
+$camOut2 = Get-CamundaOutages
+Check "after the retry the cause has one incident fewer, like Camunda" ($after -eq $before - 1 -and [math]::Abs($after - $camOut2) -le 1) "before=$before after=$after camunda=$camOut2"
+Post-Action $icOrder "delivery-confirmed"
+$icFinal = Wait-Order $icOrder { param($o) $o.order.status -eq "COMPLETED" }
+Check "the test order completes" ($icFinal.order.status -eq "COMPLETED")
+
+Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc repairs=$rp1,$rp2,$rp3 heatmap=$hm1 shipping=$sc1 photos=$phRet bulk=$bk1,$bk2,$bk3 tasks=$tk1 rates=$rtOrder messages=$msgOrder variables=$varOrder path=$pathOrder outbox=$nbOrder find=$fdOrder incidents=$icOrder"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."
 if ($script:failures -gt 0) { Write-Host "`n$($script:failures) check(s) FAILED" -ForegroundColor Red; exit 1 }
 Write-Host "`nAll checks passed" -ForegroundColor Green
