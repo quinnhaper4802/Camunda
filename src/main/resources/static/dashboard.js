@@ -1298,6 +1298,7 @@ function loadOps() {
   loadOutbox();
   loadCluster();
   loadTimers();
+  loadSlowSteps();
   if (!state.ratesDirty) loadRates();
 }
 
@@ -1431,6 +1432,50 @@ function loadOrderTimers() {
         : '<p class="muted small">No timer is waiting in this order\'s instances.</p>';
     })
     .catch((e) => { $("dTimersBody").innerHTML = `<p class="small bad-text">${escapeHtml(e.message)}</p>`; });
+}
+
+// ---------- Ops: waiting longer than usual ----------
+
+function stepTypeLabel(type) {
+  return typeLabel(String(type || "").toLowerCase().replace(/_(.)/g, (m, c) => c.toUpperCase()));
+}
+
+function loadSlowSteps() {
+  return api(`/ops/slow-steps?factor=${encodeURIComponent($("slowFactor").value)}`).then(renderSlowSteps)
+    .catch((e) => { $("slowBody").innerHTML = `<p class="small bad-text">${escapeHtml(e.message)}</p>`; });
+}
+
+function renderSlowSteps(o) {
+  const subject = (w) => !w.subjectId ? `<code>${escapeHtml(w.processInstanceKey)}</code>`
+    : w.subjectType === "ORDER" && !w.inApp ? `${escapeHtml(w.subjectId)} <span class="muted">(not in this app's database)</span>`
+    : w.subjectType === "ORDER" ? `<button type="button" class="link order-id" data-slow-order="${escapeHtml(w.subjectId)}">${escapeHtml(w.subjectId)}</button>`
+    : escapeHtml(w.subjectId);
+  const groups = o.groups.filter((g) => g.slow > 0 || g.thresholdMs == null);
+  $("slowBody").innerHTML = `
+    <div class="ct-tiles">
+      <div class="ct-tile"><span class="muted small">Instances in a step now</span><strong>${count.format(o.active)}</strong></div>
+      <div class="ct-tile"><span class="muted small">Waiting longer than usual</span><strong class="${o.slow ? "warn-text" : ""}">${count.format(o.slow)}</strong><span class="muted small">over ${o.factor} × the step's usual time</span></div>
+      <div class="ct-tile"><span class="muted small">No baseline</span><strong>${count.format(o.withoutBaseline)}</strong><span class="muted small">the step rarely completed</span></div>
+    </div>
+    ${o.truncated ? '<p class="small warn-text">More than 10,000 instances are in steps of one type: only the first 10,000 are looked at.</p>' : ""}
+    <div class="table-wrap"><table class="small"><thead><tr><th>Step</th><th class="num">In it now</th><th class="num">Longer than usual</th><th>Usually (median · 90%)</th><th>Counts after</th><th>Waiting since</th></tr></thead><tbody>
+      ${groups.map((g) => `<tr>
+        <td><strong>${escapeHtml(g.name || g.elementId)}</strong> <span class="muted">${escapeHtml(g.processId)} · ${escapeHtml(stepTypeLabel(g.type))}</span>${g.incidents ? ` <span class="badge bad">${count.format(g.incidents)} incident${g.incidents === 1 ? "" : "s"}</span>` : ""}</td>
+        <td class="num">${count.format(g.active)}</td>
+        <td class="num">${g.thresholdMs == null ? '<span class="muted">—</span>' : `<strong class="warn-text">${count.format(g.slow)}</strong>`}</td>
+        <td>${g.p90Ms == null ? `<span class="muted">no baseline (${count.format(g.measured)} run${g.measured === 1 ? "" : "s"})</span>` : `${duration(g.p50Ms)} · ${duration(g.p90Ms)} <span class="muted">(${count.format(g.measured)} runs)</span>`}</td>
+        <td>${g.thresholdMs == null ? '<span class="muted">—</span>' : duration(g.thresholdMs)}</td>
+        <td><span title="${escapeHtml(dateTime.format(new Date(g.oldestSince)))}">${ago(g.oldestSince)}</span></td>
+      </tr>`).join("") || `<tr><td colspan="6" class="muted">No instance is waiting longer than usual.</td></tr>`}
+    </tbody></table></div>
+    ${o.groups.length > groups.length ? `<p class="muted small">${count.format(o.groups.length - groups.length)} more step${o.groups.length - groups.length === 1 ? "" : "s"} with instances in them, all within the usual time.</p>` : ""}
+    ${o.waiting.length ? `<h4 class="small">Longest waits${o.slow > o.waiting.length ? ` (the ${o.waiting.length} furthest over)` : ""}</h4>
+    <ul class="stock-lines slow-list">${o.waiting.map((w) => `<li class="outbox-item">
+      <span class="badge warn">${w.times >= 1000 ? "1,000+" : count.format(w.times)} ×</span> ${subject(w)}
+      <span class="small">${escapeHtml(w.name || w.elementId)}</span>
+      <span class="muted small">${escapeHtml(w.processId)} · waiting ${duration(w.ageMs)}, usually ${duration(w.p90Ms)}</span>
+      ${w.incident ? '<span class="badge bad">incident</span>' : ""}</li>`).join("")}</ul>` : ""}`;
+  $("slowBody").querySelectorAll("[data-slow-order]").forEach((b) => b.addEventListener("click", () => { showView("orders"); select(b.dataset.slowOrder); }));
 }
 
 // ---------- Ops: find instances by variable ----------
@@ -3290,6 +3335,7 @@ function init() {
   $("dNotifications").addEventListener("toggle", loadOrderNotifications);
   $("dTimers").addEventListener("toggle", loadOrderTimers);
   $("dMove").addEventListener("toggle", () => loadMove());
+  $("slowFactor").addEventListener("change", loadSlowSteps);
   $("dVariablesBody").addEventListener("click", variableClick);
   $("msgForm").addEventListener("submit", sendMessage);
   $("findForm").addEventListener("submit", findInstances);

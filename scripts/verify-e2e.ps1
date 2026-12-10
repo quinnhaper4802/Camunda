@@ -1464,6 +1464,39 @@ Post-Action $mvOrder "delivery-confirmed"
 $done = Wait-Order $mvOrder { param($o) $o.order.status -eq "COMPLETED" }
 Check "the order completes after the move; unknown order 404" ($done.order.status -eq "COMPLETED" -and (Get-StatusCode GET "$BaseUrl/orders/ORD-NOPE0000/modify") -eq 404)
 
+Write-Host "`n45. Waiting longer than usual (element instance search)"
+$swOrder = New-Order @{ customerEmail = "slow-$(Get-Random -Maximum 99999999)@example.com"; amount = 40; items = $item }
+Wait-Order $swOrder { param($o) Has-Step $o "ReceiveTask_AwaitDelivery" } | Out-Null
+Start-Sleep -Seconds 16   # past the 15-second cache, so the order is counted
+$sw = Invoke-RestMethod -Uri "$BaseUrl/ops/slow-steps?factor=2.5" -Headers $auth
+$groups = @($sw.groups)
+$sumActive = ($groups | ForEach-Object { $_.active } | Measure-Object -Sum).Sum
+$sumSlow = ($groups | ForEach-Object { $_.slow } | Measure-Object -Sum).Sum
+$sumNoBase = ($groups | Where-Object { $null -eq $_.thresholdMs } | ForEach-Object { $_.active } | Measure-Object -Sum).Sum
+if ($null -eq $sumNoBase) { $sumNoBase = 0 }
+Check "the groups add up: instances in a step, waiting longer than usual, without baseline" ($sw.factor -eq 2.5 -and $sumActive -eq $sw.active -and $sumSlow -eq $sw.slow -and $sumNoBase -eq $sw.withoutBaseline -and $sw.minWaitMs -eq 60000) "active=$($sw.active)/$sumActive slow=$($sw.slow)/$sumSlow nobase=$($sw.withoutBaseline)/$sumNoBase"
+$badThreshold = @($groups | Where-Object { $null -ne $_.thresholdMs -and $_.thresholdMs -ne [math]::Max(60000, [math]::Round($_.p90Ms * 2.5)) })
+Check "a step's limit is 2.5 x its 90th percentile, and at least a minute; fewer than 5 runs give no baseline" ($badThreshold.Count -eq 0 -and @($groups | Where-Object { $null -eq $_.thresholdMs -and $_.measured -ge 5 }).Count -eq 0) "bad=$($badThreshold | ConvertTo-Json -Compress)"
+$wait = @($groups | Where-Object { $_.processId -eq "shipping-process" -and $_.elementId -eq "ReceiveTask_AwaitDelivery" })[0]
+$camActive = (Invoke-RestMethod -Method Post -Uri "$CamundaUrl/v2/element-instances/search" -ContentType "application/json" -Body (@{ filter = @{ processDefinitionId = "shipping-process"; elementId = "ReceiveTask_AwaitDelivery"; state = "ACTIVE" }; page = @{ limit = 1 } } | ConvertTo-Json -Depth 4)).page.totalItems
+Check "the delivery wait counts our order with the others, as many as Camunda has active there" ($wait -and $wait.active -ge 1 -and [math]::Abs($wait.active - $camActive) -le 2) "app=$($wait.active) camunda=$camActive"
+$since = (Get-Date).ToUniversalTime().AddDays(-30).ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
+$runs = @((Invoke-RestMethod -Method Post -Uri "$CamundaUrl/v2/element-instances/search" -ContentType "application/json" -Body (@{ filter = @{ processDefinitionId = "shipping-process"; elementId = "ReceiveTask_AwaitDelivery"; state = "COMPLETED"; endDate = @{ '$gte' = $since } }; sort = @(@{ field = "endDate"; order = "DESC" }); page = @{ limit = 500 } } | ConvertTo-Json -Depth 5)).items | Where-Object { $_.startDate -and $_.endDate } | ForEach-Object { [long]([DateTimeOffset]::Parse($_.endDate) - [DateTimeOffset]::Parse($_.startDate)).TotalMilliseconds } | Sort-Object)
+$p90 = if ($runs.Count -ge 5) { $runs[[math]::Max(0, [math]::Ceiling(0.9 * $runs.Count) - 1)] } else { $null }
+Check "its usual time is the 90th percentile of the last 500 completed waits (worked out here from Camunda)" ($wait.measured -eq $runs.Count -and $wait.p90Ms -eq $p90) "app=$($wait.measured)/$($wait.p90Ms) here=$($runs.Count)/$p90"
+$list = @($sw.waiting)
+$thresholdOf = @{}; $groups | ForEach-Object { $thresholdOf["$($_.processId)|$($_.elementId)"] = $_.thresholdMs }
+$sorted = $true; for ($i = 1; $i -lt $list.Count; $i++) { if ($list[$i].times -gt $list[$i - 1].times) { $sorted = $false } }
+Check "the longest waits: each over its step's limit, furthest over first, at most 50" ($list.Count -le 50 -and $list.Count -eq [math]::Min(50, $sw.slow) -and $sorted -and @($list | Where-Object { $_.ageMs -le $thresholdOf["$($_.processId)|$($_.elementId)"] }).Count -eq 0)
+$orderRows = @($list | Where-Object { $_.subjectType -eq "ORDER" })
+$wrong = @($orderRows | Where-Object { ((Get-StatusCode GET "$BaseUrl/orders/$($_.subjectId)") -eq 200) -ne [bool]$_.inApp })
+Check "an order's wait names the order, and says whether this app has it" ($wrong.Count -eq 0) "wrong=$(@($wrong | ForEach-Object { $_.subjectId }) -join ',')"
+$sw10 = Invoke-RestMethod -Uri "$BaseUrl/ops/slow-steps?factor=10" -Headers $auth
+Check "a bigger factor never counts more; a factor under 1.5 or over 10 is refused" ($sw10.slow -le $sw.slow -and (Get-StatusCode GET "$BaseUrl/ops/slow-steps?factor=1") -eq 400 -and (Get-StatusCode GET "$BaseUrl/ops/slow-steps?factor=11") -eq 400) "x2.5=$($sw.slow) x10=$($sw10.slow)"
+Post-Action $swOrder "delivery-confirmed"
+$done = Wait-Order $swOrder { param($o) $o.order.status -eq "COMPLETED" }
+Check "the test order completes" ($done.order.status -eq "COMPLETED")
+
 Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc repairs=$rp1,$rp2,$rp3 heatmap=$hm1 shipping=$sc1 photos=$phRet bulk=$bk1,$bk2,$bk3 tasks=$tk1 rates=$rtOrder messages=$msgOrder variables=$varOrder path=$pathOrder outbox=$nbOrder find=$fdOrder"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."
 if ($script:failures -gt 0) { Write-Host "`n$($script:failures) check(s) FAILED" -ForegroundColor Red; exit 1 }

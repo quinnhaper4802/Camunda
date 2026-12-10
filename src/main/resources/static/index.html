@@ -675,6 +675,16 @@
       <p class="muted small">Every timer waiting in a running instance and when it fires. Camunda has no timer search, so the app works them out the way Camunda creates them: the element a timer waits on (the timer event itself, or the activity a boundary timer is attached to), since when that element is active, and the timer's expression with the instance's variables. Camunda evaluates the expression once, when the timer is created: changing the variable later doesn't move the timer.</p>
       <div id="timerBody"><p class="muted small">Loading…</p></div>
 
+      <h3 class="ops-sub">Waiting longer than usual <span class="muted small">(element instance search)</span></h3>
+      <p class="muted small">Instances waiting in a step much longer than that step usually takes. "Usually" is the step's own history: how long it took in the instances that completed it in the last 30 days (90th percentile, from up to 500 runs; at least 5). A wait counts when it is longer than that times the factor, and at least a minute. Steps that never completed often enough have no baseline and are only counted.</p>
+      <div class="row-actions">
+        <label class="inline-label">Much longer means
+          <select id="slowFactor"><option value="1.5">1.5 ×</option><option value="2" selected>2 ×</option><option value="3">3 ×</option><option value="5">5 ×</option><option value="10">10 ×</option></select>
+          the usual time
+        </label>
+      </div>
+      <div id="slowBody"><p class="muted small">Loading…</p></div>
+
       <h3 class="ops-sub">Messages <span class="muted small">(Camunda message subscription search)</span></h3>
       <p class="muted small">A process instance that reaches a catch event or receive task opens a <strong>message subscription</strong>: it waits for that message with the correlation key it computed from its variables (for example <code>=orderId</code>). An event sub-process listens the whole time the instance runs. Per message: the elements that receive it, how many instances wait for it now and how many messages arrived.</p>
       <p class="small" id="msgSummary"></p>

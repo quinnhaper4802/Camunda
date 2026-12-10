@@ -144,6 +144,7 @@ support-case:     (customer complained) → [Tell customer: we're on it]
 | Cycle times: process instances by end date, end events matched to the instance end, step durations per element type (`newProcessInstanceSearchRequest`, `newElementInstanceSearchRequest`) | `process/CycleTimes.java`, `api/CycleTimeController.java` |
 | What changed between versions: two BPMN documents compared element by element, element statistics of the older version (`newProcessDefinitionElementStatisticsRequest`) | `process/BpmnModel.java`, `process/VersionChanges.java`, `api/VersionChangesController.java` |
 | Find instances: the process instance search's variable filter (`ProcessInstanceFilter.variables` with `eq`/`like`), the variable search with a value filter, `processInstanceKey in (...)` | `process/InstanceFinder.java`, `api/FindController.java` |
+| Waiting longer than usual: active element instances per step type, each step's completed runs as its baseline (`newElementInstanceSearchRequest` with state, type, element and end date filters) | `process/SlowSteps.java`, `api/SlowStepsController.java` |
 | Timers: timer definitions from each version's BPMN, the element they wait on from the element instance search, expressions evaluated with the instance's variables | `process/TimerSchedule.java`, `api/TimerController.java` |
 | Cluster: status, topology and usage metrics (`newStatusRequest`, `newTopologyRequest`, `newUsageMetricsRequest`), the client's configuration (`CamundaClient.getConfiguration()`) | `process/ClusterInfo.java`, `api/ClusterController.java` |
 | Customer messages: the job key as deduplication id for "Notify customer" workers (`ActivatedJob.getKey()`), an outbox table with a unique job key | `notifications/Outbox.java`, `api/NotificationController.java`, `workers/NotificationWorker.java` |
@@ -239,6 +240,7 @@ Open **http://localhost:8081/** and log in when the browser asks (`api` / `api-s
 - see **what changed** between two versions of a process (elements, settings, flows) and which running instances a migration couldn't map
 - **find instances** of every process by a variable's value (an e-mail, a tracking number, a SKU) in the Ops tab, running or finished
 - **move an order to another step**: end the active steps and start another one, with variables (process instance modification)
+- see which instances are **waiting longer than usual** in a step, judged by that step's own history (Ops tab)
 - see the **timers** waiting in running instances (Ops tab, and per order) and when each fires
 - check the **cluster** in the Ops tab: status, brokers, partitions and their leaders, usage, and the job worker settings
 - see what each customer was told in **Customer messages** (order details and Ops), sent once per job by the outbox even when Camunda hands a job out again
@@ -616,6 +618,16 @@ The order details have a **Move to another step** box for repairs the fixed butt
 
 The app sends one `newModifyProcessInstanceCommand(key).activateElement(target).withVariables(vars, processId).and().terminateElement(k)...`, and Camunda applies all of it or nothing. Before sending, the app checks the target against that version's BPMN: start events, boundary events, and steps inside a multi-instance or event sub-process can't be started (Camunda can't pick an iteration or the triggering event), and only element instances that are active in that instance can be ended. `orderId` and the other ids stay read-only, as in the variables box. Ending a call activity ends the instance it called. Every move goes to the operator log (`MOVE_TOKEN`) with the steps ended and started.
 
+### Waiting longer than usual
+
+**Waiting longer than usual** in the Ops tab lists the instances waiting in a step much longer than that step usually takes (`GET /ops/slow-steps?factor=2`, kept 15 seconds). It answers "what is stuck?" without a fixed limit per step: a payment call that hangs for 2 minutes is stuck, a parcel that waits 2 days for delivery may not be.
+
+- **Usually** is the step's own history: the 90th percentile of how long the step took in the instances that completed it in the last 30 days (the newest 500 completed element instances of that element, from the element instance search). A step with fewer than 5 completed runs has no baseline and is only counted.
+- A wait counts when it is longer than **factor × the usual time** (1.5 to 10, default 2) and at least a minute, so very quick steps don't flag every short hiccup.
+- Per step: how many instances are in it, how many are over the limit, the median and 90th percentile, the limit, the oldest wait, and how many have an incident. Below, the 50 waits furthest over, with the order, return or case they belong to (an order links to its details; one from an earlier database says so).
+- The steps looked at are the ones where an instance spends time: service, user, receive, send and business rule tasks, and intermediate catch events (up to 10,000 active of each type).
+- The baseline is only as good as the history: if most deliveries in your history were confirmed within seconds (the E2E script does that), every real parcel waiting a day counts as slow.
+
 ### Timers
 
 **Timers** in the Ops tab lists the timers waiting in running instances and when each fires (`GET /ops/timers`, kept 10 seconds); the order details have a **Timers** box for the order's instances (`GET /orders/{id}/timers`). Camunda has no timer search, so the app works them out the way Camunda creates them:
@@ -806,6 +818,7 @@ The first order is placed right away. Requests are messages correlated by `subsc
 | `GET /ops/cycle-times/{processId}?window=WEEK&targetMinutes=` | Cycle times of the instances completed in the window (`DAY`, `WEEK`, `MONTH`): percentiles, distribution, by end event, slowest, running (oldest, older than p90), steps by total time, share within the target (1-43200 minutes) | 200, 400, 404 |
 | `GET /ops/processes/{processId}/changes?from=&to=` | What changed between two versions (default: the newest against the one before): elements added, removed, changed field by field, flows, whether the BPMN is identical, and the running instances of `from` a migration by id couldn't map | 200, 400, 404 |
 | `GET /ops/find?name=&value=&match=EXACT\|CONTAINS&state=&processId=&limit=25` | Process instances of all processes with a variable of this value (any variable without `name`), newest first, with the matching variables and the order, return or case each is about | 200, 400 |
+| `GET /ops/slow-steps?factor=2` | Instances waiting in a step longer than factor × the step's usual time (90th percentile of its completed runs in the last 30 days): per step and the 50 furthest over. 400 for a factor outside 1.5–10 | 200, 400 |
 | `GET /ops/timers` | The timers waiting in running instances: per timer event (count, by status, next due), the next to fire, how many are late | 200 |
 | `GET /orders/{id}/timers` | The timers of the order's instance and the instance it called, with due time and status | 200, 404 |
 | `GET /ops/cluster` | The Camunda cluster: status, latency, brokers, partitions (leader, replicas, health), usage metrics (today, 7 and 30 days), client settings, warnings | 200 |
