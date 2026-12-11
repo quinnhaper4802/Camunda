@@ -16,7 +16,7 @@ import org.springframework.context.annotation.Import;
 
 /** The three fraud checks against an in-memory H2 database. */
 @DataJpaTest
-@Import({OrderService.class, FraudService.class, FraudServiceTest.Config.class})
+@Import({OrderService.class, FraudService.class, Blocklist.class, FraudServiceTest.Config.class})
 class FraudServiceTest {
 
   @TestConfiguration

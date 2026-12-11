@@ -2022,6 +2022,24 @@ Check "a restock adds an order to $($scQ.chosenSupplier) and its $scTotal EUR to
 Check "every supplier is compared; each was asked in every request" (@($sc.suppliers).Count -eq 3 -and @($sc.suppliers | Where-Object { $_.asked -ne $sc.requests -or $_.inTime + $_.late + $_.noAnswer -ne $_.asked }).Count -eq 0)
 Check "0 days is 400" ((Get-StatusCode GET "$BaseUrl/suppliers/scorecard?days=0") -eq 400)
 
+Write-Host "`n68. Fraud blocklist"
+$blDomain = "e2e-$(Get-Random -Maximum 99999999).example"
+function Add-Blocklist($body) { Invoke-RestMethod -Method Post -Uri "$BaseUrl/fraud/blocklist" -Headers $auth -ContentType "application/json" -Body ($body | ConvertTo-Json) }
+$blDom = Add-Blocklist @{ value = "@$($blDomain.ToUpper())"; action = "BLOCK"; reason = "E2E: chargebacks"; days = 1 }
+$blVip = Add-Blocklist @{ value = "boss@$blDomain"; action = "FLAG"; reason = "E2E: real customer, check by hand" }
+Check "a domain and an address at it are on the list, both written in lower case" ($blDom.value -eq $blDomain -and $blDom.expiresAt -and $blVip.value -eq "boss@$blDomain" -and $blVip.kind -eq "ADDRESS")
+$blBlocked = New-Order @{ customerEmail = "someone@$blDomain"; amount = 40; items = $item }
+$blWatched = New-Order @{ customerEmail = "boss@$blDomain"; amount = 40; items = $item }
+$blO = Wait-Order $blBlocked { param($o) $o.order.status -eq "REJECTED" }
+Check "an order from the domain is blocked, with the entry's reason" ($blO.order.status -eq "REJECTED" -and $blO.order.lastNotification -eq "ORDER_BLOCKED" -and "$($blO.order.fraudChecks.reason)" -like "*chargebacks*")
+$blW = Wait-Order $blWatched { param($o) Has-Step $o "UserTask_ApproveOrder" }
+Check "the address wins over its domain: watched, so it waits for approval" ((Has-Step $blW "UserTask_ApproveOrder") -and $blW.order.status -ne "REJECTED")
+Post-Action $blWatched "cancel"
+$blList = @(Invoke-RestMethod -Uri "$BaseUrl/fraud/blocklist" -Headers $auth | ForEach-Object { $_ })
+Check "the entries count what they caught; the configured domain is listed first" ($blList[0].builtIn -and ($blList | Where-Object { $_.entryId -eq $blDom.entryId }).hits -eq 1 -and ($blList | Where-Object { $_.entryId -eq $blDom.entryId }).lastOrderId -eq $blBlocked)
+Check "the same value twice is 409, a wrong value 400; removed once, then 404" ((Get-StatusCode POST "$BaseUrl/fraud/blocklist" (@{ value = $blDomain; action = "FLAG"; reason = "x" } | ConvertTo-Json)) -eq 409 -and (Get-StatusCode POST "$BaseUrl/fraud/blocklist" '{"value":"no domain","action":"BLOCK","reason":"x"}') -eq 400 -and (Get-StatusCode DELETE "$BaseUrl/fraud/blocklist/$($blDom.entryId)") -eq 204 -and (Get-StatusCode DELETE "$BaseUrl/fraud/blocklist/$($blDom.entryId)") -eq 404)
+Get-StatusCode DELETE "$BaseUrl/fraud/blocklist/$($blVip.entryId)" | Out-Null
+
 Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc repairs=$rp1,$rp2,$rp3 heatmap=$hm1 shipping=$sc1 photos=$phRet bulk=$bk1,$bk2,$bk3 tasks=$tk1 rates=$rtOrder messages=$msgOrder variables=$varOrder path=$pathOrder outbox=$nbOrder find=$fdOrder incidents=$icOrder"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."
 if ($script:failures -gt 0) { Write-Host "`n$($script:failures) check(s) FAILED" -ForegroundColor Red; exit 1 }

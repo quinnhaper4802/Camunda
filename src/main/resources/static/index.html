@@ -684,6 +684,18 @@
         <p class="muted small">The app reads these values every half minute and raises an alert while one is above its limit. The number on the Ops tab counts the alerts nobody has marked as seen.</p>
         <div id="alertsBody"><p class="muted small">Loading…</p></div>
       </div>
+      <div class="alerts-box blocklist">
+        <h2 class="panel-title">Fraud blocklist</h2>
+        <p class="muted small">The e-mail check of every new order reads this list. <strong>Block</strong> rejects the order; <strong>watch</strong> is a red flag that sends it to a person for approval. An address wins over its domain. VIP customers skip the e-mail check.</p>
+        <form id="blForm" class="bl-form" novalidate>
+          <input id="blValue" maxlength="200" placeholder="sam@example.com or example.com" aria-label="E-mail address or domain" autocomplete="off" spellcheck="false">
+          <select id="blAction" aria-label="What happens"><option value="BLOCK">Block</option><option value="FLAG">Watch</option></select>
+          <input id="blReason" maxlength="200" placeholder="Why" aria-label="Why">
+          <select id="blDays" aria-label="For how long"><option value="">until removed</option><option value="7">for 7 days</option><option value="30">for 30 days</option><option value="90">for 90 days</option></select>
+          <button type="submit">Add</button>
+        </form>
+        <div id="blBody"></div>
+      </div>
       <div class="panel-head">
         <div>
           <h2 class="panel-title">Process versions</h2>

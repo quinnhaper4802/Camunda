@@ -148,6 +148,7 @@ support-case:     (customer complained) → [Tell customer: we're on it]
 | Incidents by cause: every open incident (`newIncidentSearchRequest` with state ACTIVE, paged with the `after` cursor), grouped by process, step, error type and the message without ids and stack trace; each version's BPMN for the step names | `process/IncidentGroups.java`, `api/IncidentController.java` |
 | Started and finished per hour or day: only the totals of process instance searches with `startDate` and `endDate` ranges; what was in progress is worked out back from now | `process/Throughput.java`, `api/ThroughputController.java` |
 | Deployed resources: every process and decision model version (`newProcessDefinitionSearchRequest`, `newDecisionRequirementsSearchRequest`) and its XML, forms through the user tasks that show them (`newUserTaskGetFormRequest`), compared with the files in the app | `process/DeployedResources.java`, `api/DeployedController.java` |
+| Fraud blocklist: addresses and domains that block an order or flag it, changed at run time and read by the e-mail check | `fraud/Blocklist.java`, `fraud/FraudService.java` |
 | Supplier scorecard: answers in time, time to answer, price against the lowest quote, orders won | `suppliers/SupplierScorecard.java` |
 | Returns report: share of delivered orders that came back, by reason and product | `returns/ReturnsReport.java`, `api/ReturnsReportController.java` |
 | Sales report: orders and revenue per day, tier, country and source, compared with the days before | `order/SalesReport.java`, `api/SalesReportController.java` |
@@ -266,6 +267,7 @@ Open **http://localhost:8081/** and log in when the browser asks (`api` / `api-s
 - **export orders as CSV** for a spreadsheet, filtered like the order list but over every order in the database (Orders tab)
 - open **one customer**: everything they ordered, spent, returned and asked, where their running orders are now, and the messages they got (click an e-mail address, or **Customers…** in the Orders tab)
 - see **what is deployed** in Camunda, whether it is still the file this app ships, and read or download any version (Ops tab)
+- keep a **fraud blocklist** of addresses and domains that block an order or send it to approval, without a deployment (Ops tab)
 - **compare the suppliers**: who answers in time, how fast, at what price, and who gets the orders (Inventory tab)
 - see **why orders come back**: the share returned, by reason and by product, what was paid back and how long a decision takes (Returns tab)
 - see the **sales report**: orders and revenue per day, compared with the days before, by customer tier, country and source, with the best customers
@@ -476,6 +478,16 @@ Before the approval decision, every order goes through the **Fraud checks** sub-
 3. A **blocklisted** address ends in a **terminate end event**. Inside an embedded sub-process, it cancels only that sub-process's other tokens (the checks still running) and the sub-process completes. The order process goes on.
 4. Each check returns its result as its own variable (`emailCheck`, `velocityCheck`, `giftCardCheck`). The sub-process sets them to `null` in its **input mappings** and sums them up in an **output mapping** (FEEL): `fraudCheck = {signals: [...], blocked: ...}`.
 5. **Blocked?** A blocklisted address or two red flags block the order: compensation undoes the stock and promo code, the customer is told, and the order ends as Rejected. One red flag goes to the approval DMN, whose new first rule sends the order to manual approval, **even for a VIP or a 20 EUR order**. The approval box shows the red flags.
+
+### Fraud blocklist
+
+The **Ops** tab has a list that the fraud team changes while the app runs (`GET`, `POST /fraud/blocklist`, `DELETE /fraud/blocklist/{id}`). An entry is an address (`sam@example.com`) or a whole domain (`example.com`), and it either **blocks** the order or puts it on **watch**: a red flag, which sends the order to a person for approval. An entry can end by itself after 7, 30 or 90 days.
+
+- The **E-mail address** check reads the list for every order it checks. An entry for the address wins over one for its domain, so a known good customer at a suspicious domain can be let through.
+- Orders that are past the check when the list changes are not affected, and **VIP customers skip the e-mail check**: the inclusive gateway doesn't start it for them.
+- The domains in `APP_FRAUD_BLOCKED_DOMAINS` still block. They are shown at the top and can only be changed in the configuration.
+- Each entry counts the orders it caught, once per order also when Camunda retries the job.
+- The list is data in the app, not in the process model or a DMN table: changing it needs no deployment, and the BPMN stays the same.
 
 Try it in the dashboard with the **Suspicious e-mail** (approval) and **Blocked customer** (blocked) scenarios. Each order's details list the checks that ran and their results (`fraudChecks` in the API).
 
@@ -1009,6 +1021,9 @@ The first order is placed right away. Requests are messages correlated by `subsc
 | `GET /reports/sales?days=30&zone=UTC` | Orders and revenue per day and by tier, country, source and customer, with the period before | 200, 400 |
 | `GET /reports/returns?days=30&limit=10` | Returns of the orders delivered in this time, by reason and product | 200, 400 |
 | `GET /suppliers/scorecard?days=30` | Suppliers compared: answers in time, time to answer, price against the lowest, orders won | 200, 400 |
+| `GET /fraud/blocklist` | The blocklist, with the configured domains first | 200 |
+| `POST /fraud/blocklist` | Add an entry: `{"value": "example.com", "action": "BLOCK", "reason": "chargebacks", "days": 30}` (`FLAG` puts it on watch; no `days`: until removed) | 201, 400, 409 if it is there |
+| `DELETE /fraud/blocklist/{id}` | Remove an entry | 204, 404 |
 | `GET /ops/resources` | What is deployed in Camunda: processes, decision models and forms, with versions, what uses what, and whether the newest version is this app's file | 200 |
 | `GET /ops/resources/{type}/{key}` | One version as a file. `type`: PROCESS, DECISION, FORM; `key`: its key in Camunda | 200, 400, 404 |
 | `GET /customers?q=&limit=25` | Customers whose e-mail address contains `q`, the latest to order first (limit 1-100) | 200, 400 |

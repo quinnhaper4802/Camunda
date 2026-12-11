@@ -676,3 +676,8 @@ a.button { display: inline-flex; align-items: center; padding: 6px 12px; border:
 .dec-head label { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
 .dec-head label select { width: auto; }
 .score-head { margin-top: 14px; }
+.bl-form { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+.bl-form #blValue { flex: 2 1 200px; }
+.bl-form #blReason { flex: 3 1 200px; }
+.bl-form select { width: auto; }
+.blocklist td { white-space: normal; overflow-wrap: anywhere; vertical-align: top; cursor: default; }

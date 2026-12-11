@@ -1735,6 +1735,7 @@ function loadOps() {
     .then(([processes, log]) => { state.ops = processes; state.opsLog = log.entries; renderOps(); fillFindProcesses(); })
     .catch((e) => toast(e.message, true));
   loadAlerts();
+  loadBlocklist();
   loadBulk();
   loadJobs();
   loadMessages();
@@ -1874,6 +1875,48 @@ function renderComparison(c) {
       <tbody>${c.differences.map((d) => `<tr><td>${escapeHtml(d.what)}</td><td>${value(d.left)}</td><td>${value(d.right)}</td></tr>`).join("")}</tbody></table></div>` : ""}
     <div class="table-wrap"><table class="compare"><thead><tr><th>Step</th><th>${head(c.left)}</th><th>${head(c.right)}</th></tr></thead>
       <tbody>${c.rows.map((r) => `<tr class="${r.left && r.right ? "" : "one-side"}"><td>${escapeHtml(r.name)}${r.times > 1 ? ` <span class="muted">(${count.format(r.times)}.)</span>` : ""}</td><td>${cell(r.left)}</td><td>${cell(r.right)}</td></tr>`).join("")}</tbody></table></div>`;
+}
+
+// ---------- Ops: fraud blocklist ----------
+
+function loadBlocklist() {
+  api("/fraud/blocklist").then(renderBlocklist)
+    .catch((e) => { $("blBody").innerHTML = `<p class="small bad-text">${escapeHtml(e.message)}</p>`; });
+}
+
+function renderBlocklist(entries) {
+  $("blBody").innerHTML = `<div class="table-wrap"><table class="small">
+    <thead><tr><th>Address or domain</th><th>Does</th><th>Why</th><th class="num">Orders caught</th><th>Until</th><th></th></tr></thead>
+    <tbody>${entries.map((e) => `<tr>
+      <td><code>${escapeHtml(e.value)}</code></td>
+      <td>${e.action === "BLOCK" ? '<span class="badge bad">block</span>' : '<span class="badge warn">watch</span>'}</td>
+      <td>${escapeHtml(e.reason)}${e.addedBy ? `<span class="sub">${escapeHtml(e.addedBy)}, ${escapeHtml(ago(e.createdAt))}</span>` : ""}</td>
+      <td class="num">${e.builtIn ? "–" : count.format(e.hits)}${e.lastOrderId ? `<span class="sub"><button type="button" class="link" data-bl-order="${escapeHtml(e.lastOrderId)}">${escapeHtml(e.lastOrderId)}</button></span>` : ""}</td>
+      <td>${e.builtIn ? "set in the configuration" : e.expiresAt ? escapeHtml(dateTime.format(new Date(e.expiresAt))) : "removed"}</td>
+      <td>${e.builtIn ? "" : `<button type="button" class="link" data-bl-remove="${escapeHtml(e.entryId)}">Remove</button>`}</td></tr>`).join("")}</tbody></table></div>`;
+}
+
+function addBlocklistEntry(event) {
+  event.preventDefault();
+  const value = $("blValue").value.trim(), reason = $("blReason").value.trim();
+  if (!value) { $("blValue").focus(); return; }
+  if (!reason) { $("blReason").focus(); return; }
+  const days = $("blDays").value;
+  api("/fraud/blocklist", { method: "POST", body: { value, action: $("blAction").value, reason, days: days ? Number(days) : null } })
+    .then((e) => { $("blValue").value = ""; $("blReason").value = ""; toast(`${e.value} is on the blocklist`); loadBlocklist(); })
+    .catch((e) => toast(e.data && e.data.errors ? Object.values(e.data.errors).join("; ") : e.message, true));
+}
+
+function blocklistClick(e) {
+  const remove = e.target.closest("[data-bl-remove]");
+  if (remove) {
+    if (!confirm("Remove this entry? New orders are no longer checked against it.")) return;
+    remove.disabled = true;
+    api(`/fraud/blocklist/${encodeURIComponent(remove.dataset.blRemove)}`, { method: "DELETE" })
+      .then(loadBlocklist).catch((err) => { remove.disabled = false; toast(err.message, true); });
+  }
+  const order = e.target.closest("[data-bl-order]");
+  if (order) { showView("orders"); select(order.dataset.blOrder); }
 }
 
 // ---------- Ops: alerts ----------
@@ -4604,6 +4647,8 @@ function init() {
   $("scoreDays").addEventListener("change", loadScorecard);
   $("retDays").addEventListener("change", loadReturnsReport);
   $("alertsBody").addEventListener("click", alertClick);
+  $("blForm").addEventListener("submit", addBlocklistEntry);
+  $("blBody").addEventListener("click", blocklistClick);
   $("apDays").addEventListener("change", loadApprovals);
   $("apBody").addEventListener("click", (e) => {
     const b = e.target.closest("[data-ap-order]");

@@ -25,18 +25,25 @@ public class FraudService {
 
   private final OrderService orders;
   private final AppProperties properties;
+  private final Blocklist blocklist;
 
-  public FraudService(OrderService orders, AppProperties properties) {
+  public FraudService(OrderService orders, AppProperties properties, Blocklist blocklist) {
     this.orders = orders;
     this.properties = properties;
+    this.blocklist = blocklist;
   }
 
-  /** Blocklisted domain: blocks the order. Disposable mailbox: a red flag. */
+  /**
+   * On the blocklist: blocks the order or is a red flag, as its entry says (the configured domains block).
+   * Otherwise a disposable mailbox is a red flag.
+   */
   public FraudCheck checkEmail(String orderId, String email) {
     String domain = domainOf(email);
+    var listed = blocklist.check(email, orderId);
     FraudCheck result;
-    if (properties.fraud().blockedDomains().stream().map(d -> d.trim().toLowerCase(Locale.ROOT)).anyMatch(domain::equals)) {
-      result = new FraudCheck(EMAIL, true, true, "Blocked e-mail domain " + domain);
+    if (listed.isPresent()) {
+      boolean block = Blocklist.BLOCK.equals(listed.get().action());
+      result = new FraudCheck(EMAIL, true, block, listed.get().reason());
     } else if (DISPOSABLE_DOMAINS.contains(domain)) {
       result = new FraudCheck(EMAIL, true, false, "Disposable e-mail address (" + domain + ")");
     } else {
