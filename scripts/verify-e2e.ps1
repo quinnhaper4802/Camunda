@@ -1875,6 +1875,25 @@ Check "one still runs, the other ended" ($cm.left.running -and -not $cm.right.ru
 Check "the same order twice: 409; unknown order: 404" ((Get-StatusCode GET "$BaseUrl/orders/$cmShort/compare/$cmShort") -eq 409 -and (Get-StatusCode GET "$BaseUrl/orders/$cmShort/compare/ORD-NOPE") -eq 404)
 Post-Action $cmShort "delivery-confirmed"
 
+Write-Host "`n60. Delivery forecast"
+function Get-Forecast($id) { Invoke-RestMethod -Uri "$BaseUrl/orders/$id/forecast" -Headers $auth }
+# Five orders delivered moments after they shipped, so there is something to compare with
+$fcPast = @(1..5 | ForEach-Object { New-Order @{ customerEmail = "forecast-$(Get-Random -Maximum 99999999)@example.com"; customerTier = "VIP"; amount = 20; items = $item } })
+foreach ($id in $fcPast) { Wait-Order $id { param($o) Has-Step $o "ReceiveTask_AwaitDelivery" } | Out-Null }
+$fcOrder = New-Order @{ customerEmail = "forecast-$(Get-Random -Maximum 99999999)@example.com"; customerTier = "VIP"; amount = 20; items = $item }
+Start-Sleep -Seconds 3
+foreach ($id in $fcPast) { Post-Action $id "delivery-confirmed" }
+foreach ($id in $fcPast) { Wait-Order $id { param($o) $o.order.status -eq "COMPLETED" } | Out-Null }
+Wait-Order $fcOrder { param($o) Has-Step $o "ReceiveTask_AwaitDelivery" } | Out-Null
+$fcDeadline = (Get-Date).AddSeconds(20)
+do { Start-Sleep -Milliseconds 500; $fc = Get-Forecast $fcOrder } until ($fc.elementId -eq "ReceiveTask_AwaitDelivery" -or (Get-Date) -gt $fcDeadline)
+Check "a shipped order is compared with those that waited for delivery before it" ($fc.elementId -eq "ReceiveTask_AwaitDelivery" -and ($fc.available -or $fc.message))
+Check "delivered are some of those, likely before late, neither in the past" ((-not $fc.available) -or ($fc.delivered -le $fc.basedOn -and $fc.basedOn -ge 5 -and ((-not $fc.likelyAt) -or ([datetime]$fc.likelyAt -le [datetime]$fc.lateAt -and [datetime]$fc.likelyAt -ge [datetime]$fc.since)))) "$($fc | ConvertTo-Json -Compress)"
+$fcDone = Get-Forecast $fcPast[0]
+Check "a delivered order has none" (-not $fcDone.available -and $fcDone.message -like "*ended*" -and -not $fcDone.likelyAt)
+Check "unknown order: 404" ((Get-StatusCode GET "$BaseUrl/orders/ORD-NOPE/forecast") -eq 404)
+Post-Action $fcOrder "delivery-confirmed"
+
 Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc repairs=$rp1,$rp2,$rp3 heatmap=$hm1 shipping=$sc1 photos=$phRet bulk=$bk1,$bk2,$bk3 tasks=$tk1 rates=$rtOrder messages=$msgOrder variables=$varOrder path=$pathOrder outbox=$nbOrder find=$fdOrder incidents=$icOrder"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."
 if ($script:failures -gt 0) { Write-Host "`n$($script:failures) check(s) FAILED" -ForegroundColor Red; exit 1 }

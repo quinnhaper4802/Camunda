@@ -946,6 +946,7 @@ function renderDetail() {
 
   renderOrderReturns(order);
   renderOrderSupport(order);
+  loadForecast(order);
   renderAddress(order);
   loadShipWhy(order);
 
@@ -1571,6 +1572,34 @@ function renderDemand(r) {
     ${r.more ? `<p class="muted small">and ${count.format(r.more)} more products, less asked for</p>` : ""}`;
   // Set from script: the content security policy ignores style attributes in markup
   $("demandBody").querySelectorAll("[data-width]").forEach((i) => { i.style.width = `${i.dataset.width}%`; });
+}
+
+// ---------- Order details: delivery forecast ----------
+
+// Asks Camunda for the history of hundreds of orders: once per change of the order, and every 30 seconds while it waits
+function loadForecast(order) {
+  const key = `${order.orderId}|${order.updatedAt}|${(state.detail.process.activeSteps || []).map((s) => s.elementId).join()}|${Math.floor(Date.now() / 30000)}`;
+  if (state.forecastKey === key) return;
+  state.forecastKey = key;
+  const line = $("dForecast");
+  if (line.dataset.order !== order.orderId) line.hidden = true;
+  if (FINAL.has(order.status)) { line.hidden = true; return; }
+  api(`/orders/${encodeURIComponent(order.orderId)}/forecast`).then((f) => {
+    if (state.selectedId !== order.orderId) return;
+    line.dataset.order = order.orderId;
+    line.hidden = !f.step;
+    if (f.step) line.innerHTML = forecastText(f);
+  }).catch(() => { if (state.selectedId === order.orderId) line.hidden = true; });
+}
+
+function forecastText(f) {
+  if (!f.available) return `<strong>No delivery forecast.</strong> <span class="muted">${escapeHtml(f.message)}</span>`;
+  const basis = `<span class="muted">Of ${count.format(f.basedOn)} earlier orders that were at "${escapeHtml(f.step)}" this long, ${count.format(f.delivered)} were delivered.</span>`;
+  const stopped = f.incident ? ` <span class="bad-text">It stands still until its incident is resolved.</span>` : "";
+  if (!f.likelyAt) return `<strong>Delivery is unlikely.</strong> ${basis}${stopped}`;
+  // Seconds are no use to a reader; a moment from now is
+  const when = (at) => (new Date(at) - Date.now() < 60000 ? "within a minute" : new Date(at) - Date.now() < 86400000 ? ago(at) : dateTime.format(new Date(at)));
+  return `<strong>Likely delivered ${escapeHtml(when(f.likelyAt))}</strong>${when(f.lateAt) === when(f.likelyAt) ? "" : `, nine in ten ${escapeHtml(when(f.lateAt))}`}. ${basis}${stopped}`;
 }
 
 // ---------- Order details: compare with another order ----------
