@@ -2119,6 +2119,20 @@ $trDone = Invoke-RestMethod -Uri "$BaseUrl/track/$trOrder`?t=$($trLink.token)"
 Check "delivered: stage 3 of 3, with the carrier and the messages the customer got" ($trDone.stage -eq 3 -and $trDone.ended -and $trDone.label -eq "Delivered" -and $trDone.deliveredAt -and $trDone.carrier -and @($trDone.updates | Where-Object { $_.text -like "*was delivered*" }).Count -eq 1)
 Check "a wrong token, or the token of another order, is 404; the page needs no login, the staff link does" ((Get-Anon "$BaseUrl/track/$trOrder`?t=AAAAAAAAAAAAAAAA").code -eq 404 -and (Get-Anon "$BaseUrl/track/ORD-NOPE`?t=$($trLink.token)").code -eq 404 -and (Get-Anon "$BaseUrl/track.html").code -eq 200 -and (Get-Anon "$BaseUrl/track.js").code -eq 200 -and (Get-Anon "$BaseUrl/orders/$trOrder/tracking-link").code -eq 401)
 
+Write-Host "`n74. Possible duplicate orders"
+$dupEmail = "dup-$(Get-Random)@example.com"
+$dup1 = New-Order @{ customerEmail = $dupEmail; amount = 33; items = $item }
+$dup2 = New-Order @{ customerEmail = $dupEmail.ToUpper(); amount = 33; items = $item }
+$dupOther = New-Order @{ customerEmail = $dupEmail; amount = 34; items = $item }
+Wait-Order $dup2 { param($o) $o.order.status -ne "RECEIVED" } | Out-Null
+$dupR = Invoke-RestMethod -Uri "$BaseUrl/orders/duplicates?days=1&withinMinutes=10" -Headers $auth
+$dupG = @($dupR.groups | Where-Object { $_.customerEmail -eq $dupEmail })
+Check "the same customer and amount minutes apart is one group, the other amount isn't in it" ($dupG.Count -eq 1 -and (@($dupG[0].orders.orderId) -join ",") -eq "$dup1,$dup2" -and $dupG[0].sameItems -and @($dupR.groups.orders.orderId) -notcontains $dupOther)
+Post-Action $dup2 "cancel"
+$dupO = Wait-Order $dup2 { param($o) $o.order.status -eq "CANCELLED" }
+Check "the extra order can be cancelled; bad periods are 400" ($dupO.order.status -eq "CANCELLED" -and (Get-StatusCode GET "$BaseUrl/orders/duplicates?days=0") -eq 400 -and (Get-StatusCode GET "$BaseUrl/orders/duplicates?withinMinutes=2000") -eq 400)
+foreach ($id in @($dup1, $dupOther)) { Wait-Order $id { param($o) Has-Step $o "ReceiveTask_AwaitDelivery" } | Out-Null; Post-Action $id "delivery-confirmed" }
+
 Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc repairs=$rp1,$rp2,$rp3 heatmap=$hm1 shipping=$sc1 photos=$phRet bulk=$bk1,$bk2,$bk3 tasks=$tk1 rates=$rtOrder messages=$msgOrder variables=$varOrder path=$pathOrder outbox=$nbOrder find=$fdOrder incidents=$icOrder"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."
 if ($script:failures -gt 0) { Write-Host "`n$($script:failures) check(s) FAILED" -ForegroundColor Red; exit 1 }

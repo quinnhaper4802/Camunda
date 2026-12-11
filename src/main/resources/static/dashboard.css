@@ -723,3 +723,7 @@ a.button { display: inline-flex; align-items: center; padding: 6px 12px; border:
 .model-check td { white-space: normal; overflow-wrap: anywhere; vertical-align: top; cursor: default; }
 .model-check .table-wrap { max-height: 360px; overflow: auto; }
 .theme-button { min-width: 36px; padding-left: 8px; padding-right: 8px; font-size: 15px; line-height: 1; }
+.dups .dialog-head select { width: auto; }
+.dup-group { border-top: 1px solid var(--border); padding: 10px 0 4px; }
+.dup-group table { width: 100%; }
+.dup-group td { padding: 4px 8px 4px 0; cursor: default; }

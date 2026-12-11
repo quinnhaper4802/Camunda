@@ -64,6 +64,7 @@
           <select id="tagFilter" aria-label="Only orders with this tag" hidden></select>
           <button type="button" id="openCustomers" title="Find a customer: their orders, returns, cases, subscriptions and messages">Customers…</button>
           <button type="button" id="openSales" title="Orders and revenue per day, country and customer tier">Sales…</button>
+          <button type="button" id="openDuplicates" title="Orders that look like the same order placed twice">Duplicates…</button>
           <button type="button" id="importOrders" title="Place many orders at once from a CSV file">Import…</button>
           <button type="button" id="exportOrders" title="Download orders as a CSV file for a spreadsheet">Export…</button>
         </div>
@@ -1139,6 +1140,27 @@
         <button type="button" class="icon" id="closeStock" aria-label="Close">×</button>
       </div>
       <div id="stockBody" aria-live="polite"></div>
+    </div>
+  </dialog>
+
+  <dialog id="dupDialog" class="wide" aria-labelledby="dupDialogTitle">
+    <div class="sales dups">
+      <div class="dialog-head">
+        <h2 id="dupDialogTitle">Possible duplicate orders</h2>
+        <select id="dupWithin" aria-label="How far apart">
+          <option value="2">within 2 minutes</option>
+          <option value="10" selected>within 10 minutes</option>
+          <option value="60">within an hour</option>
+        </select>
+        <select id="dupDays" aria-label="Period">
+          <option value="1">Last day</option>
+          <option value="7" selected>Last 7 days</option>
+          <option value="30">Last 30 days</option>
+        </select>
+        <button type="button" class="icon" id="closeDuplicates" aria-label="Close">×</button>
+      </div>
+      <p class="muted small">The same customer and the same amount, each order placed shortly after the one before: a double click, a request sent again. "Same items" means the orders reserved the same products in the same numbers. Subscription orders repeat on purpose and are left out.</p>
+      <div id="dupBody" aria-live="polite"></div>
     </div>
   </dialog>
 

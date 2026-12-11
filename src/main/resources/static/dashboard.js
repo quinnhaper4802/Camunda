@@ -729,6 +729,50 @@ function openFromCustomer(event) {
   else showView("subscriptions");
 }
 
+// ---------- Possible duplicate orders ----------
+
+function openDuplicates() {
+  $("dupDialog").showModal();
+  loadDuplicates();
+}
+
+function loadDuplicates() {
+  const key = `${$("dupDays").value}/${$("dupWithin").value}`;
+  api(`/orders/duplicates?days=${$("dupDays").value}&withinMinutes=${$("dupWithin").value}`)
+    .then((r) => { if (`${$("dupDays").value}/${$("dupWithin").value}` === key) renderDuplicates(r); })
+    .catch((e) => { $("dupBody").innerHTML = `<p class="small bad-text">${escapeHtml(e.message)}</p>`; });
+}
+
+function renderDuplicates(r) {
+  const n = (v) => count.format(v);
+  if (!r.groups.length) {
+    $("dupBody").innerHTML = `<p class="small">None among the ${n(r.ordersChecked)} orders of this time.</p>`;
+    return;
+  }
+  $("dupBody").innerHTML = `<p class="small">${n(r.groups.length)} group${r.groups.length === 1 ? "" : "s"} among ${n(r.ordersChecked)} orders${r.running ? `; <strong>${n(r.running)}</strong> later order${r.running === 1 ? " is" : "s are"} still running and can be cancelled` : ""}.</p>
+    ${r.groups.map((g) => `<div class="dup-group">
+      <p class="small"><strong>${escapeHtml(g.customerEmail)}</strong> · ${eur.format(g.amount)} · ${n(g.orders.length)} orders ${g.spanSeconds < 1 ? "within a second" : `in ${duration(g.spanSeconds * 1000)}`}
+        ${g.sameItems ? '<span class="badge warn">same items</span>' : '<span class="badge">other items</span>'}</p>
+      <table class="small"><tbody>${g.orders.map((o, i) => `<tr>
+        <td><button type="button" class="link order-id" data-dup-order="${escapeHtml(o.orderId)}">${escapeHtml(o.orderId)}</button></td>
+        <td>${badge(o.status)}</td><td>${escapeHtml(o.source || "")}</td><td>${escapeHtml(dateTime.format(new Date(o.createdAt)))}</td>
+        <td>${i > 0 && o.running ? `<button type="button" class="link" data-dup-cancel="${escapeHtml(o.orderId)}">Cancel</button>` : i === 0 ? '<span class="muted">first</span>' : ""}</td></tr>`).join("")}</tbody></table>
+    </div>`).join("")}`;
+}
+
+function duplicatesClick(e) {
+  const open = e.target.closest("[data-dup-order]");
+  if (open) { $("dupDialog").close(); showView("orders"); select(open.dataset.dupOrder); return; }
+  const cancel = e.target.closest("[data-dup-cancel]");
+  if (!cancel) return;
+  const id = cancel.dataset.dupCancel;
+  if (!confirm(`Cancel order ${id}? If the card was already charged, it is refunded.`)) return;
+  cancel.disabled = true;
+  api(`/orders/${encodeURIComponent(id)}/cancel`, { method: "POST" })
+    .then(() => { toast(`Cancel sent for ${id}`); setTimeout(loadDuplicates, 2500); })
+    .catch((err) => { cancel.disabled = false; toast(err.message, true); });
+}
+
 // ---------- Sales report ----------
 
 function openSales() {
@@ -4944,6 +4988,11 @@ function init() {
     if (li) openHit(state.quickHits[Number(li.dataset.quick)]);
   });
   $("openSales").addEventListener("click", openSales);
+  $("openDuplicates").addEventListener("click", openDuplicates);
+  $("dupDays").addEventListener("change", loadDuplicates);
+  $("dupWithin").addEventListener("change", loadDuplicates);
+  $("dupBody").addEventListener("click", duplicatesClick);
+  $("closeDuplicates").addEventListener("click", () => $("dupDialog").close());
   $("salesDays").addEventListener("change", loadSales);
   $("closeSales").addEventListener("click", () => $("salesDialog").close());
   $("salesBody").addEventListener("click", (e) => { if (e.target.closest("[data-customer]")) $("salesDialog").close(); });

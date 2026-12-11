@@ -152,6 +152,7 @@ feedback-process: (message OrderDelivered, key orderId) → (timer: askAfter) �
 | Customer feedback: a message start event whose correlation key allows one instance per order, a receive task with a boundary timer, a DMN result that picks the way, one process starting another through the app | `feedback-process.bpmn`, `feedback-followup.dmn`, `workers/FeedbackWorker.java` |
 | Model check: the app's BPMN and DMN read as XML and checked against its own job workers (found by classpath scanning for `@JobWorker`) | `process/ModelCheck.java` |
 | Customer tracking page: a public page whose link is signed with an HMAC of the order id, so it needs no login and no account | `tracking/OrderTracking.java`, `static/track.html` |
+| Possible duplicate orders: the same customer and amount minutes apart, compared item by item from the stock reservations | `order/DuplicateOrders.java` |
 | Repair a running instance: process instance modification (terminate one element, activate another, from your own app), incident retry (set a variable, update the job's retries, resolve the incident) | `process/OpsProcessService.java` (`skipShipping`, `rerunAiReview`, `retryShipping`), `ops/RepairService.java` |
 | Process instance migration: mapping instructions built from both versions' BPMN (same id and type), one instance at a time, Camunda's refusal shown as the reason | `process/OpsProcessService.java` (`migrateVersion`, `migrateToLatest`), `process/MigrationPlanner.java` |
 | Bulk actions: batch operations (`newCreateBatchOperationCommand`: `resolveIncident`, `migrateProcessInstance` with mapping instructions) filtered by an exact list of instance keys, progress and per-instance results (`newBatchOperationGetRequest`, `newBatchOperationItemsSearchRequest`) | `process/BatchOperations.java`, `ops/BulkActionService.java`, `api/BulkController.java` |
@@ -283,6 +284,7 @@ Open **http://localhost:8081/** and log in when the browser asks (`api` / `api-s
 - **export orders as CSV** for a spreadsheet, filtered like the order list but over every order in the database (Orders tab)
 - open **one customer**: everything they ordered, spent, returned and asked, where their running orders are now, and the messages they got (click an e-mail address, or **Customers…** in the Orders tab)
 - see **what is deployed** in Camunda, whether it is still the file this app ships, and read or download any version (Ops tab)
+- find **orders placed twice** (a double click, a request sent again) and cancel the extra ones: **Duplicates…** in the Orders tab
 - give the customer a **tracking page** that opens without a login: **Tracking link** in an order's details
 - switch the dashboard between a **light and a dark theme**, or let it follow the system (the button next to Search; kept in the browser)
 - **check the BPMN and DMN files** for job types without a worker, messages without a key, gateways that can't decide (Ops tab)
@@ -609,6 +611,16 @@ After every delivered order the customer is asked how it went. This is **feedbac
 5. An apology creates a single-use code `SORRY-<order>` for 10% off, valid 60 days. A case opens a support case for the order, which starts **support-case**: the agent sees it in the Support tab. If the order already has an open case, that one is used.
 
 The Support tab shows the stars given, the answer rate and the follow-ups. A rating can be given once (409 after that, or when the time is over).
+
+## Possible duplicate orders
+
+**Duplicates…** in the Orders tab (`GET /orders/duplicates?days=7&withinMinutes=10`) lists orders that look like one order placed twice: the same customer (upper or lower case doesn't matter) and the same amount, each placed at most `withinMinutes` after the one before. A double click or a request sent again by a client after a timeout looks like this.
+
+- **Same items** marks a group whose orders reserved the same products in the same numbers (from the stock reservations); **other items** is the same amount by chance, or a changed mind.
+- Later orders of a group that are still running can be **cancelled** right there: that publishes `CancelOrder`, as the Cancel button of an order does, and a card that was charged is refunded.
+- Subscription orders repeat on purpose and are left out.
+
+`POST /orders` itself can't tell a duplicate from a second order: each call gets a new order id. That's why the list is for a person to judge.
 
 ## Customer tracking page
 
@@ -1106,6 +1118,7 @@ The first order is placed right away. Requests are messages correlated by `subsc
 | `GET /fraud/blocklist` | The blocklist, with the configured domains first | 200 |
 | `POST /fraud/blocklist` | Add an entry: `{"value": "example.com", "action": "BLOCK", "reason": "chargebacks", "days": 30}` (`FLAG` puts it on watch; no `days`: until removed) | 201, 400, 409 if it is there |
 | `DELETE /fraud/blocklist/{id}` | Remove an entry | 204, 404 |
+| `GET /orders/duplicates?days=7&withinMinutes=10` | Orders that look like the same order placed twice: groups by customer and amount, with "same items" | 200, 400 |
 | `GET /orders/{id}/tracking-link` | The customer's tracking link: `{"orderId", "token", "path"}` | 200, 404 |
 | `GET /track/{id}?t=` | **No login**: the tracking data of the order, if `t` is the right signature | 200, 404 |
 | `GET /ops/resources` | What is deployed in Camunda: processes, decision models and forms, with versions, what uses what, and whether the newest version is this app's file | 200 |
