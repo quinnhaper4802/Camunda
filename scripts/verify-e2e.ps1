@@ -1763,6 +1763,24 @@ $rcBad = New-Order @{ customerEmail = "receipt-$(Get-Random -Maximum 99999999)@e
 $rcO = Wait-Order $rcBad { param($o) $o.order.status -eq "PAYMENT_FAILED" }
 Check "an order that wasn't paid has none (409); unknown order 404, unknown time zone 400" ($rcO.order.status -eq "PAYMENT_FAILED" -and (Get-StatusCode GET "$BaseUrl/orders/$rcBad/receipt") -eq 409 -and (Get-StatusCode GET "$BaseUrl/orders/ORD-NOPE/receipt.html") -eq 404 -and (Get-StatusCode GET "$BaseUrl/orders/$rcOrder/receipt.html?zone=Mars") -eq 400)
 
+Write-Host "`n55. Product demand (sold, missed, returned, how long the stock lasts)"
+$pdSku = "E2E-PD-$(Get-Random -Maximum 99999999)"
+Invoke-RestMethod -Method Put -Uri "$BaseUrl/inventory/$pdSku" -Headers $auth -ContentType "application/json" -Body (@{ name = "E2E product (demand)"; stock = 100; reorderLevel = 0; reorderQuantity = 0 } | ConvertTo-Json) | Out-Null
+$pdOrder = New-Order @{ customerEmail = "demand-$(Get-Random -Maximum 99999999)@example.com"; amount = 40; items = @(@{ sku = $pdSku; quantity = 60 }) }
+Wait-Order $pdOrder { param($o) Has-Step $o "ReceiveTask_AwaitDelivery" } | Out-Null
+$pdMiss = New-Order @{ customerEmail = "demand-$(Get-Random -Maximum 99999999)@example.com"; amount = 40; items = @(@{ sku = $pdSku; quantity = 70 }) }
+Wait-Order $pdMiss { param($o) $o.order.status -eq "CANCELLED_NO_STOCK" } | Out-Null
+function Get-Demand($query) { Invoke-RestMethod -Uri "$BaseUrl/inventory/demand?$query" -Headers $auth }
+$pd = Get-Demand "days=1&limit=200"
+$pdRow = @($pd.products | Where-Object { $_.sku -eq $pdSku })[0]
+Check "60 sold and 70 missed for lack of stock, in two orders" ($pdRow.sold -eq 60 -and $pdRow.missed -eq 70 -and $pdRow.orders -eq 2 -and $pdRow.stock -eq 40) "sold $($pdRow.sold) missed $($pdRow.missed) stock $($pdRow.stock)"
+Check "the 40 left last 40/60 of a day" ($pdRow.perDay -eq 60 -and $pdRow.daysLeft -eq 0.7)
+$pdAsked = @($pd.products | ForEach-Object { $_.sold + $_.open + $_.missed })
+$pdSorted = $true; for ($i = 1; $i -lt $pdAsked.Count; $i++) { if ($pdAsked[$i] -gt $pdAsked[$i - 1]) { $pdSorted = $false } }
+Check "most asked for first; a longer window never counts less" ($pdSorted -and (Get-Demand "days=30&limit=1").sold -ge $pd.sold -and @((Get-Demand "days=30&limit=1").products).Count -eq 1)
+Check "days or limit out of range: 400" ((Get-StatusCode GET "$BaseUrl/inventory/demand?days=0") -eq 400 -and (Get-StatusCode GET "$BaseUrl/inventory/demand?limit=201") -eq 400)
+Post-Action $pdOrder "delivery-confirmed"
+
 Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc repairs=$rp1,$rp2,$rp3 heatmap=$hm1 shipping=$sc1 photos=$phRet bulk=$bk1,$bk2,$bk3 tasks=$tk1 rates=$rtOrder messages=$msgOrder variables=$varOrder path=$pathOrder outbox=$nbOrder find=$fdOrder incidents=$icOrder"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."
 if ($script:failures -gt 0) { Write-Host "`n$($script:failures) check(s) FAILED" -ForegroundColor Red; exit 1 }

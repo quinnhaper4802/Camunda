@@ -258,6 +258,15 @@
           <p class="muted small" id="stockReportHistory"></p>
         </div>
       </div>
+      <div class="deals demand">
+        <div class="stock-report-head">
+          <h3>Product demand <span class="muted">(what the orders asked for, counted from the stock reservations)</span></h3>
+          <label class="inline-label">Orders of the last
+            <select id="demandDays"><option value="7">7 days</option><option value="30" selected>30 days</option><option value="90">90 days</option></select>
+          </label>
+        </div>
+        <div id="demandBody"><p class="muted small">Loading…</p></div>
+      </div>
       <div class="deals recalls quotes">
         <h3>Supplier quotes <span class="muted">(each restock asks all suppliers at once and takes the best answer that comes in time)</span></h3>
         <p class="muted small" id="quotesEmpty">No restock yet. A restock asks ACME, Bolt and Cargo for a quote, stops waiting after 2 answers or the deadline, then picks the cheapest, or the fastest when customers are waiting.</p>

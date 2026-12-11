@@ -148,6 +148,7 @@ support-case:     (customer complained) → [Tell customer: we're on it]
 | Incidents by cause: every open incident (`newIncidentSearchRequest` with state ACTIVE, paged with the `after` cursor), grouped by process, step, error type and the message without ids and stack trace; each version's BPMN for the step names | `process/IncidentGroups.java`, `api/IncidentController.java` |
 | Started and finished per hour or day: only the totals of process instance searches with `startDate` and `endDate` ranges; what was in progress is worked out back from now | `process/Throughput.java`, `api/ThroughputController.java` |
 | Deployed resources: every process and decision model version (`newProcessDefinitionSearchRequest`, `newDecisionRequirementsSearchRequest`) and its XML, forms through the user tasks that show them (`newUserTaskGetFormRequest`), compared with the files in the app | `process/DeployedResources.java`, `api/DeployedController.java` |
+| Product demand: every order line the "Reserve stock" job recorded, also those it couldn't serve, grouped by product; how long the stock lasts at that rate | `inventory/ProductDemand.java`, `api/DemandController.java` |
 | Receipt of a paid order: a page rendered by the app from the order, its stock lines, returns and support refunds, with its own print style | `receipt/Receipts.java`, `api/ReceiptController.java`, `static/receipt.css` |
 | Team notes on orders: kept in the app's database, not in process variables, so no worker or customer message can see them and they outlive the instance | `notes/OrderNotes.java`, `api/NoteController.java` |
 | Quick search: ids, numbers, addresses and codes in the app's tables; a process instance key is followed up to the instance that called it (`newProcessInstanceGetRequest`, `getParentProcessInstanceKey`) | `search/QuickSearch.java`, `api/SearchController.java` |
@@ -253,6 +254,7 @@ Open **http://localhost:8081/** and log in when the browser asks (`api` / `api-s
 - **export orders as CSV** for a spreadsheet, filtered like the order list but over every order in the database (Orders tab)
 - open **one customer**: everything they ordered, spent, returned and asked, where their running orders are now, and the messages they got (click an e-mail address, or **Customers…** in the Orders tab)
 - see **what is deployed** in Camunda, whether it is still the file this app ships, and read or download any version (Ops tab)
+- see the **demand per product** in the **Inventory** tab: units shipped, missed for lack of stock and returned, and how long today's stock lasts
 - open the **receipt** of a paid order, to print or save as PDF: discounts, how it was paid, and every refund since (order details)
 - leave **team notes** on an order: who called, what was promised (order details; the list marks orders that have notes)
 - **find anything** with **Ctrl+K**: an order, return, case, recall or subscription id, a tracking or payment number, an e-mail, a product, a code, or a process instance key from Operate
@@ -320,6 +322,14 @@ Stock lives in the app's database (`products` and `stock_reservations` tables). 
 - **Retries are safe:** every step is idempotent. Retried jobs don't reserve, release or add stock twice.
 
 In the dashboard, the **Inventory** tab lists stock, reserved units and status (In stock, Low, Out of stock, Restocking, Discontinued, Recalled, with the quarantined units). You can start a restock, edit stock and reorder settings, add products, or recall a product. Below the products, **Stock report** shows the latest report (see [Stock report](#stock-report)), and **Supplier quotes** shows each restock's quotes and which supplier won, and why. Each order's details show its stock lines (Reserved, Shipped, Released or Unavailable).
+
+### Product demand
+
+**Product demand** in the Inventory tab (`GET /inventory/demand`) shows what customers wanted in the last 7, 30 or 90 days, the product most asked for first: units shipped, still reserved for running orders, **missed** because there wasn't enough stock, and returned.
+
+- It counts the stock reservations: the "Reserve stock" job records every order line, also the ones it can't serve. Orders have no price per item, so this is about units, not money.
+- **Stock lasts** divides what is on the shelf by the units shipped or reserved per day. The rate uses the days since the first order in the window (at least one), so a young shop isn't averaged over days when it didn't exist. It knows nothing about seasons, or about restocks on their way.
+- Units missed are not in the rate: they say how much more could have been sold.
 
 ## Stock report
 
@@ -846,6 +856,7 @@ The first order is placed right away. Requests are messages correlated by `subsc
 | `POST /orders/notes/count` | How many notes these orders have (`orderIds`, up to 200; orders without notes are left out) | 200, 400 |
 | `GET /orders/{id}/receipt` | The receipt of a paid order: items, discounts, payments, refunds | 200, 404, 409 if it wasn't paid |
 | `GET /orders/{id}/receipt.html?zone=UTC` | The same as a page to print | 200, 400, 404, 409 |
+| `GET /inventory/demand?days=30&limit=15` | Units shipped, reserved, missed and returned per product for orders of the last `days` (1-365), and how long the stock lasts | 200, 400 |
 | `GET /ops/resources` | What is deployed in Camunda: processes, decision models and forms, with versions, what uses what, and whether the newest version is this app's file | 200 |
 | `GET /ops/resources/{type}/{key}` | One version as a file. `type`: PROCESS, DECISION, FORM; `key`: its key in Camunda | 200, 400, 404 |
 | `GET /customers?q=&limit=25` | Customers whose e-mail address contains `q`, the latest to order first (limit 1-100) | 200, 400 |

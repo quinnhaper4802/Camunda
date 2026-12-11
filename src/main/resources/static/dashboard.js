@@ -293,6 +293,7 @@ function showView(view) {
   $("viewDecisions").hidden = view !== "decisions";
   if (view === "ops") loadOps();
   if (view === "tasks") loadTasks();
+  if (view === "inventory") loadDemand();
   if (view === "heatmap") loadHeatmap(false);
   if (view === "decisions") loadDecisions();
 }
@@ -1530,6 +1531,42 @@ function loadOps() {
   loadIncidents();
   loadResources();
   if (!state.ratesDirty) loadRates();
+}
+
+// ---------- Inventory: product demand ----------
+
+function loadDemand() {
+  const days = $("demandDays").value;
+  api(`/inventory/demand?days=${days}`).then((r) => { if ($("demandDays").value === days) renderDemand(r); })
+    .catch((e) => { $("demandBody").innerHTML = `<p class="small bad-text">${escapeHtml(e.message)}</p>`; });
+}
+
+function stockRange(p) {
+  if (p.recalled) return `<span class="badge bad">recalled</span>`;
+  if (p.daysLeft == null) return `<span class="muted">–</span>`;
+  if (p.stock === 0) return `<span class="badge bad">none left</span>`;
+  const text = p.daysLeft < 1 ? "under a day" : p.daysLeft > 365 ? "over a year" : `${count.format(p.daysLeft)} days`;
+  return p.daysLeft < 7 ? `<span class="badge warn">${text}</span>` : text;
+}
+
+function renderDemand(r) {
+  if (!r.products.length) { $("demandBody").innerHTML = `<p class="muted small">No orders in this time.</p>`; return; }
+  const most = Math.max(1, ...r.products.map((p) => p.sold + p.open + p.missed));
+  const bar = (units, css) => (units ? `<i class="${css}" data-width="${(units / most) * 100}"></i>` : "");
+  $("demandBody").innerHTML = `
+    <p class="small">${count.format(r.sold)} units shipped, ${count.format(r.missed)} missed for lack of stock, ${count.format(r.returned)} of the shipped ones came back. Rates are per day over ${count.format(r.days)} day${r.days === 1 ? "" : "s"}.</p>
+    <p class="small tp-legend"><span><i class="tp-started"></i>shipped or reserved</span><span><i class="tp-cancelled"></i>missed for lack of stock</span></p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Product</th><th>Units asked for</th><th class="num">Shipped</th><th class="num">Reserved</th><th class="num">Missed</th><th class="num">Returned</th><th class="num">Per day</th><th class="num">In stock</th><th>Stock lasts</th></tr></thead>
+      <tbody>${r.products.map((p) => `
+        <tr><td>${escapeHtml(p.name)}<span class="sub">${escapeHtml(p.sku)} · ${count.format(p.orders)} order${p.orders === 1 ? "" : "s"}</span></td>
+          <td class="bar-cell"><div class="bar" aria-hidden="true">${bar(p.sold + p.open, "sold")}${bar(p.missed, "missed")}</div></td>
+          <td class="num">${count.format(p.sold)}</td><td class="num">${count.format(p.open)}</td><td class="num">${count.format(p.missed)}</td>
+          <td class="num">${count.format(p.returned)}</td><td class="num">${count.format(p.perDay)}</td><td class="num">${count.format(p.stock)}</td>
+          <td>${stockRange(p)}</td></tr>`).join("")}</tbody></table></div>
+    ${r.more ? `<p class="muted small">and ${count.format(r.more)} more products, less asked for</p>` : ""}`;
+  // Set from script: the content security policy ignores style attributes in markup
+  $("demandBody").querySelectorAll("[data-width]").forEach((i) => { i.style.width = `${i.dataset.width}%`; });
 }
 
 // ---------- Ops: deployed resources ----------
@@ -4023,6 +4060,7 @@ function init() {
     if (button) runRepair(button, button.dataset.repair);
   });
   $("opsRefresh").addEventListener("click", loadOps);
+  $("demandDays").addEventListener("change", loadDemand);
   $("resBody").addEventListener("click", (e) => {
     const button = e.target.closest("[data-res]");
     if (button) fetchResource(button);

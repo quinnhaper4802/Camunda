@@ -555,6 +555,16 @@ a.button { display: inline-flex; align-items: center; padding: 6px 12px; border:
 #noteList li { display: block; }
 #noteList .note-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .note-mark { margin-left: 6px; font-size: 11px; color: var(--muted); white-space: nowrap; }
+.demand .table-wrap { max-height: 480px; }
+.demand th, .demand td { vertical-align: middle; padding-left: 8px; padding-right: 8px; }
+.demand td:first-child { white-space: normal; min-width: 150px; }
+.demand td:first-child .sub { white-space: normal; }
+.demand .bar-cell { min-width: 110px; }
+.demand .bar { display: flex; height: 12px; gap: 2px; }
+.demand .bar i { display: block; border-radius: 3px; min-width: 2px; }
+.demand .bar .sold { background: var(--tp-started); }
+.demand .bar .missed { background: var(--tp-cancelled); }
+.demand .tp-legend { margin: 8px 0; }
 .res-file { margin-top: 12px; border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }
 .res-file .row-actions { justify-content: space-between; align-items: center; }
 .res-file pre { margin: 8px 0 0; max-height: 420px; overflow: auto; white-space: pre; font-family: ui-monospace, "Cascadia Code", Consolas, monospace; font-size: 12px; background: var(--neutral-bg); padding: 8px 10px; border-radius: 8px; }
@@ -582,8 +592,9 @@ a.button { display: inline-flex; align-items: center; padding: 6px 12px; border:
 .dec-table tr.trial-hit td { background: var(--ok-bg); }
 
 /* Started and finished per hour or day: colors checked for color blindness on both themes' panels */
-#tpBody { --tp-started: #257de0; --tp-completed: #00b894; --tp-cancelled: #f47230; --tp-run: #6a4ce2; transition: opacity 0.15s; }
-@media (prefers-color-scheme: dark) { #tpBody { --tp-started: #338ced; --tp-completed: #00a888; --tp-cancelled: #e76624; --tp-run: #9887ef; } }
+#tpBody, .demand { --tp-started: #257de0; --tp-completed: #00b894; --tp-cancelled: #f47230; --tp-run: #6a4ce2; }
+#tpBody { transition: opacity 0.15s; }
+@media (prefers-color-scheme: dark) { #tpBody, .demand { --tp-started: #338ced; --tp-completed: #00a888; --tp-cancelled: #e76624; --tp-run: #9887ef; } }
 #tpBody.tp-loading { opacity: 0.55; }
 .tp-charts { position: relative; margin-top: 12px; border-radius: 8px; }
 .tp-title { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 10px 0 2px; }
