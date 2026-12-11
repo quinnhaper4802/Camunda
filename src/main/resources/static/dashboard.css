@@ -529,3 +529,14 @@ a.button { display: inline-flex; align-items: center; padding: 6px 12px; border:
 .inc-subjects { margin: 0; padding-left: 18px; columns: 2 260px; font-size: 13px; }
 .inc-subjects li { break-inside: avoid; }
 [data-inc-retry] { white-space: nowrap; }
+
+/* Try a decision */
+.dec-trial { margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--border); display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.dec-trial h3, .dec-trial p { margin: 0; }
+.dec-trial .row-actions { flex-wrap: wrap; justify-content: flex-start; align-items: center; gap: 8px 14px; }
+.trial-values textarea { width: 100%; font-family: ui-monospace, "Cascadia Code", Consolas, monospace; font-size: 12.5px; }
+.trial-vars { margin: 0; padding-left: 18px; }
+.trial-runs { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr)); gap: 12px; margin-top: 8px; }
+.trial-run { min-width: 0; border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px; }
+.trial-run h4 { margin: 0 0 6px; }
+.dec-table tr.trial-hit td { background: var(--ok-bg); }

@@ -462,7 +462,26 @@
       </div>
       <div class="dec-layout">
         <ul class="dec-list" id="decList"><li class="muted small">Loading…</li></ul>
-        <div class="dec-detail" id="decDetail"><p class="muted">Pick a decision.</p></div>
+        <div class="dec-detail">
+          <div id="decDetail"><p class="muted">Pick a decision.</p></div>
+          <form class="dec-trial" id="decTrial" novalidate hidden>
+            <h3>Try it <span class="muted small">(evaluates the decision without a process)</span></h3>
+            <p class="muted small" id="trialIntro"></p>
+            <div class="row-actions">
+              <label class="inline-label">Version <select id="trialVersion"></select></label>
+              <label class="inline-label">compared with <select id="trialCompare"></select></label>
+              <label class="inline-label">Values of order <input type="text" id="trialOrder" placeholder="ORD-…" maxlength="64" autocomplete="off"></label>
+              <button type="button" id="trialFill">Fill in</button>
+            </div>
+            <label class="trial-values">Variables (JSON)
+              <textarea id="trialValues" rows="8" spellcheck="false" maxlength="20000"></textarea>
+            </label>
+            <ul class="muted small trial-vars" id="trialVars"></ul>
+            <div class="row-actions"><button type="submit" class="primary" id="trialRun">Evaluate</button>
+              <span class="muted small">Each run is an evaluation like any other: it shows in the counts above.</span></div>
+            <div id="trialResult" aria-live="polite"></div>
+          </form>
+        </div>
       </div>
     </section>
 

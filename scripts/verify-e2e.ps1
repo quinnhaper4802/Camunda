@@ -1589,6 +1589,32 @@ Post-Action $ex2 "delivery-confirmed"
 $exFinal = Wait-Order $ex2 { param($o) $o.order.status -eq "COMPLETED" }
 Check "the test orders complete" ($exFinal.order.status -eq "COMPLETED")
 
+Write-Host "`n48. Try a decision (evaluated without a process, any version)"
+function Invoke-Trial($id, $body) { Invoke-RestMethod -Method Post -Uri "$BaseUrl/ops/decisions/$id/try" -Headers $auth -ContentType "application/json" -Body ($body | ConvertTo-Json -Depth 8) }
+$trOrder = New-Order @{ customerEmail = "trial-$(Get-Random -Maximum 99999999)@example.com"; amount = 40; items = $item; shippingCountry = "FR"; expressShipping = $true }
+$trO = Wait-Order $trOrder { param($o) Has-Step $o "ReceiveTask_AwaitDelivery" }
+$trForm = $null; $deadline = (Get-Date).AddSeconds(30)
+do { try { $trForm = Invoke-RestMethod -Uri "$BaseUrl/ops/decisions/shipping-carrier/try?orderId=$trOrder" -Headers $auth } catch { Start-Sleep -Seconds 1 } } until ($trForm -or (Get-Date) -gt $deadline)
+$trNames = @($trForm.variables | ForEach-Object { $_.name } | Sort-Object)
+Check "the carrier graph asks for the variables its decisions read, not for their results" (($trNames -join ",") -eq "expressShipping,items,shippingCountry") "$($trNames -join ',')"
+Check "the form starts with the order's own values" ($trForm.example.shippingCountry -eq "FR" -and $trForm.example.expressShipping -eq $true -and @($trForm.example.items).Count -ge 1 -and $trForm.versions[0] -ge $trForm.fromVersion) "$($trForm.example | ConvertTo-Json -Compress -Depth 5)"
+$tr = Invoke-Trial "shipping-carrier" @{ variables = $trForm.example; version = $trForm.fromVersion }
+$trOut = $tr.runs[0].output | ConvertFrom-Json
+Check "the same values on the same version decide what the process decided" ($trOut.carrier -eq $trO.order.shipping.carrier -and [decimal]$trOut.cost -eq [decimal]$trO.order.shipping.cost -and $tr.runs[0].decisions.Count -eq 3 -and $null -eq $tr.same) "trial=$($trOut.carrier)/$($trOut.cost) order=$($trO.order.shipping.carrier)/$($trO.order.shipping.cost)"
+$trDe = Invoke-Trial "shipping-carrier" @{ variables = @{ shippingCountry = "DE"; expressShipping = $false; items = @(@{ sku = "X"; quantity = 1 }) } }
+$trZone = @($trDe.runs[0].decisions | Where-Object { $_.decisionId -eq "shippingZone" })[0]
+Check "other values match other rules, through the required decisions" ($trZone.output -eq '"DOMESTIC"' -and $trZone.rules[0].index -eq 1 -and $trDe.runs[0].version -eq $trForm.versions[0])
+$trCmp = Invoke-Trial "shipping-carrier" @{ variables = $trForm.example; version = $trForm.versions[0]; compareWith = $trForm.versions[-1] }
+$trA = ($trCmp.runs[0].output | ConvertFrom-Json | ConvertTo-Json -Compress); $trB = ($trCmp.runs[1].output | ConvertFrom-Json | ConvertTo-Json -Compress)
+Check "two versions are compared with the same values" ($trCmp.runs.Count -eq 2 -and $trCmp.runs[1].version -eq $trForm.versions[-1] -and $trCmp.same -eq ($trA -eq $trB)) "same=$($trCmp.same) $trA $trB"
+$trAp = Invoke-Trial "order-approval" @{ variables = @{ amount = 5000; customerTier = "STANDARD" } }
+$trVip = Invoke-Trial "order-approval" @{ variables = @{ amount = 5000; customerTier = "VIP" } }
+Check "what if this customer were a VIP: approval needed or not" ($trAp.runs[0].output -eq "true" -and $trVip.runs[0].output -eq "false")
+Check "an unknown decision, version or order, and an order that never came to the decision, give 404" ((Get-StatusCode GET "$BaseUrl/ops/decisions/nope/try") -eq 404 -and (Get-StatusCode POST "$BaseUrl/ops/decisions/order-approval/try" '{"variables":{},"version":99999}') -eq 404 -and (Get-StatusCode GET "$BaseUrl/ops/decisions/order-approval/try?orderId=ORD-NOPE") -eq 404 -and (Get-StatusCode GET "$BaseUrl/ops/decisions/supplier-choice/try?orderId=$trOrder") -eq 404)
+Post-Action $trOrder "delivery-confirmed"
+$trFinal = Wait-Order $trOrder { param($o) $o.order.status -eq "COMPLETED" }
+Check "the test order completes" ($trFinal.order.status -eq "COMPLETED")
+
 Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc repairs=$rp1,$rp2,$rp3 heatmap=$hm1 shipping=$sc1 photos=$phRet bulk=$bk1,$bk2,$bk3 tasks=$tk1 rates=$rtOrder messages=$msgOrder variables=$varOrder path=$pathOrder outbox=$nbOrder find=$fdOrder incidents=$icOrder"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."
 if ($script:failures -gt 0) { Write-Host "`n$($script:failures) check(s) FAILED" -ForegroundColor Red; exit 1 }

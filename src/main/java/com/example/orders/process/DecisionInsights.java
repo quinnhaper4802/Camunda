@@ -231,6 +231,33 @@ public class DecisionInsights {
     throw new IllegalStateException("The DRD has no decision " + decisionId);
   }
 
+  /** What one decision of a DRD reads: its input (or literal) expressions, and the decisions it requires. */
+  record Expressions(List<String> expressions, List<String> outputs, List<String> requires) {}
+
+  /** The decisions of a DRD by id. */
+  static Map<String, Expressions> expressions(String xml) {
+    Map<String, Expressions> result = new LinkedHashMap<>();
+    NodeList decisions = parse(xml).getElementsByTagNameNS(DMN_NS, "decision");
+    for (int i = 0; i < decisions.getLength(); i++) {
+      Element decision = (Element) decisions.item(i);
+      List<String> read = new ArrayList<>();
+      List<String> outputs = new ArrayList<>();
+      for (Element table : children(decision, "decisionTable")) {
+        children(table, "input").forEach(e -> read.add(text(children(e, "inputExpression"))));
+        // A cell can read variables too, e.g. an output "cost * 2"
+        children(table, "rule").forEach(rule -> children(rule, "outputEntry").forEach(e -> read.add(text(List.of(e)))));
+        children(table, "output").forEach(e -> outputs.add(e.getAttribute("name")));
+      }
+      children(decision, "literalExpression").forEach(e -> read.add(text(List.of(e))));
+      children(decision, "variable").forEach(e -> outputs.add(e.getAttribute("name")));
+      List<String> requires = children(decision, "informationRequirement").stream()
+          .flatMap(r -> children(r, "requiredDecision").stream())
+          .map(r -> r.getAttribute("href").replaceFirst("^#", "")).toList();
+      result.put(decision.getAttribute("id"), new Expressions(read, outputs, requires));
+    }
+    return result;
+  }
+
   private static String text(List<Element> holders) {
     if (holders.isEmpty()) {
       return "";

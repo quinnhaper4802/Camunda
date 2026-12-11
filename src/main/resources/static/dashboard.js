@@ -555,7 +555,7 @@ function countExport() {
 function downloadExport(event) {
   event.preventDefault();
   const link = document.createElement("a");
-  link.href = `/orders/export.csv?${exportParams()}`;
+  link.href = new URL(`/orders/export.csv?${exportParams()}`, location.origin).href;
   link.download = "";
   document.body.append(link);
   link.click();
@@ -2097,6 +2097,79 @@ function loadDecision() {
   api(`/ops/decisions/${encodeURIComponent(id)}?sample=${$("decSample").value}`)
     .then((d) => { if (state.decisionId === id) renderDecision(d); })
     .catch((e) => { $("decDetail").innerHTML = `<p class="bad-text">${escapeHtml(e.message)}</p>`; });
+  if (state.trialId !== id) loadTrial(id);
+}
+
+// ---------- Decisions: try one with your own inputs ----------
+
+/** The versions and variables of a decision, filled with the values of its latest evaluation or of an order's. */
+function loadTrial(id, orderId) {
+  return api(`/ops/decisions/${encodeURIComponent(id)}/try${orderId ? `?orderId=${encodeURIComponent(orderId)}` : ""}`).then((f) => {
+    if (state.decisionId !== id) return;
+    const fresh = state.trialId !== id;
+    state.trialId = id;
+    $("decTrial").hidden = false;
+    if (fresh) {
+      const options = f.versions.map((v, i) => `<option value="${v}">v${v}${i === 0 ? " (newest)" : ""}</option>`).join("");
+      $("trialVersion").innerHTML = options;
+      $("trialCompare").innerHTML = `<option value="">nothing</option>${options}`;
+      $("trialOrder").value = "";
+    }
+    $("trialIntro").textContent = f.from == null
+      ? "No process evaluated this decision yet: fill in the values yourself."
+      : `The values are those of ${orderId ? orderId : "the process instance that evaluated it last"} (instance ${f.from}, on v${f.fromVersion}). Change them, or pick another version to see what it would decide.`;
+    $("trialValues").value = JSON.stringify(f.example, null, 2);
+    $("trialVars").innerHTML = f.variables.map((v) => `<li><code>${escapeHtml(v.name)}</code> is read by ${v.usedIn.map((e) => `<code>${escapeHtml(e)}</code>`).join(", ")}</li>`).join("");
+    $("trialResult").innerHTML = "";
+    markTrialRules([]);
+  }).catch((e) => {
+    if (orderId) { toast(e.message, true); return; }
+    $("decTrial").hidden = true;
+  });
+}
+
+function runTrial(event) {
+  event.preventDefault();
+  let variables;
+  try {
+    variables = JSON.parse($("trialValues").value || "{}");
+    if (variables === null || typeof variables !== "object" || Array.isArray(variables)) throw new Error("it must be an object: { \"name\": value }");
+  } catch (e) {
+    $("trialResult").innerHTML = `<p class="small bad-text">The variables aren't valid JSON: ${escapeHtml(e.message)}</p>`;
+    return;
+  }
+  const id = state.trialId;
+  const body = { version: Number($("trialVersion").value), variables };
+  if ($("trialCompare").value) body.compareWith = Number($("trialCompare").value);
+  $("trialRun").disabled = true;
+  api(`/ops/decisions/${encodeURIComponent(id)}/try`, { method: "POST", body })
+    .then((r) => { if (state.decisionId === id) renderTrial(r); })
+    .catch((e) => { $("trialResult").innerHTML = `<p class="small bad-text">${escapeHtml(e.message)}</p>`; })
+    .finally(() => { $("trialRun").disabled = false; });
+}
+
+function renderTrial(r) {
+  const pretty = (value) => { try { return JSON.stringify(JSON.parse(value), null, 2); } catch { return String(value); } };
+  const step = (d) => `<li><strong>${escapeHtml(d.name || d.decisionId)}</strong>
+      <div class="small">${d.inputs.map((i) => `${escapeHtml(i.name)} = <code>${escapeHtml(i.value)}</code>`).join(" · ")}</div>
+      <div class="small">${d.rules.length
+        ? `rule ${d.rules.map((x) => `<strong>${x.index}</strong>`).join(", ")} matched → <code>${escapeHtml(d.output)}</code>`
+        : `<span class="warn-text">no rule matched</span> → <code>${escapeHtml(d.output)}</code>`}</div></li>`;
+  $("trialResult").innerHTML = `
+    ${r.same == null ? "" : r.same ? '<p class="callout ok">Both versions decide the same.</p>' : '<p class="callout info">The versions decide differently.</p>'}
+    <div class="trial-runs">${r.runs.map((run) => `<div class="trial-run">
+      <h4 class="small">v${run.version}</h4>
+      ${run.failure ? `<p class="small bad-text">Failed in <code>${escapeHtml(run.failedDecisionId)}</code>: ${escapeHtml(run.failure)}</p>` : `<pre class="inc-message">${escapeHtml(pretty(run.output))}</pre>`}
+      <ol class="decision-chain">${run.decisions.map(step).join("")}</ol></div>`).join("")}</div>`;
+  const newest = r.runs.find((run) => String(run.version) === $("trialVersion").options[0].value);
+  const decided = newest?.decisions.find((d) => d.decisionId === r.decisionId);
+  markTrialRules(decided ? decided.rules.map((x) => x.ruleId) : []);
+}
+
+/** The rules the trial matched, marked in the table above (which shows the newest version). */
+function markTrialRules(ruleIds) {
+  state.trialRules = new Set(ruleIds);
+  document.querySelectorAll("#decDetail [data-rule]").forEach((tr) => tr.classList.toggle("trial-hit", state.trialRules.has(tr.dataset.rule)));
 }
 
 function renderDecision(d) {
@@ -2116,7 +2189,7 @@ function renderDecision(d) {
         <thead><tr><th class="num">#</th>${d.inputLabels.map((l) => `<th class="in">${escapeHtml(l)}</th>`).join("")}${d.outputLabels.map((l) => `<th class="out">${escapeHtml(l)}</th>`).join("")}<th>Matched</th></tr></thead>
         <tbody>
           ${d.rules.map((r) => `
-          <tr class="${r.hits === 0 && evaluated ? "never" : ""}" title="${escapeHtml(r.description || r.ruleId)}">
+          <tr data-rule="${escapeHtml(r.ruleId)}" class="${r.hits === 0 && evaluated ? "never" : ""}${state.trialRules?.has(r.ruleId) ? " trial-hit" : ""}" title="${escapeHtml(r.description || r.ruleId)}">
             <td class="num muted">${r.index}</td>
             ${r.inputs.map((t) => `<td class="in"><code>${escapeHtml(t)}</code></td>`).join("")}
             ${r.outputs.map((t) => `<td class="out"><code>${escapeHtml(t)}</code></td>`).join("")}
@@ -3569,6 +3642,12 @@ function init() {
     const orderBtn = e.target.closest("button[data-order]");
     if (orderBtn) { showView("orders"); select(orderBtn.dataset.order); }
   });
+  $("decTrial").addEventListener("submit", runTrial);
+  $("trialFill").addEventListener("click", () => {
+    const order = $("trialOrder").value.trim();
+    if (order) loadTrial(state.decisionId, order); else $("trialOrder").focus();
+  });
+  $("trialOrder").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); $("trialFill").click(); } });
   $("exportOrders").addEventListener("click", openExport);
   $("closeExport").addEventListener("click", () => $("exportDialog").close());
   $("cancelExport").addEventListener("click", () => $("exportDialog").close());

@@ -146,6 +146,7 @@ support-case:     (customer complained) → [Tell customer: we're on it]
 | Find instances: the process instance search's variable filter (`ProcessInstanceFilter.variables` with `eq`/`like`), the variable search with a value filter, `processInstanceKey in (...)` | `process/InstanceFinder.java`, `api/FindController.java` |
 | Waiting longer than usual: active element instances per step type, each step's completed runs as its baseline (`newElementInstanceSearchRequest` with state, type, element and end date filters) | `process/SlowSteps.java`, `api/SlowStepsController.java` |
 | Incidents by cause: every open incident (`newIncidentSearchRequest` with state ACTIVE, paged with the `after` cursor), grouped by process, step, error type and the message without ids and stack trace; each version's BPMN for the step names | `process/IncidentGroups.java`, `api/IncidentController.java` |
+| Try a decision: any version evaluated with your own inputs, or two versions compared (`newEvaluateDecisionCommand().decisionKey(...)`); the variables it needs read from the DMN, example values from the instance that evaluated it last | `process/DecisionTrial.java`, `api/DecisionController.java` |
 | Timers: timer definitions from each version's BPMN, the element they wait on from the element instance search, expressions evaluated with the instance's variables | `process/TimerSchedule.java`, `api/TimerController.java` |
 | Cluster: status, topology and usage metrics (`newStatusRequest`, `newTopologyRequest`, `newUsageMetricsRequest`), the client's configuration (`CamundaClient.getConfiguration()`) | `process/ClusterInfo.java`, `api/ClusterController.java` |
 | Customer messages: the job key as deduplication id for "Notify customer" workers (`ActivatedJob.getKey()`), an outbox table with a unique job key | `notifications/Outbox.java`, `api/NotificationController.java`, `workers/NotificationWorker.java` |
@@ -244,6 +245,7 @@ Open **http://localhost:8081/** and log in when the browser asks (`api` / `api-s
 - see which instances are **waiting longer than usual** in a step, judged by that step's own history (Ops tab)
 - group every open **incident by its cause**, see the instances each one stops and retry the orders among them in one go (Ops tab)
 - **export orders as CSV** for a spreadsheet, filtered like the order list but over every order in the database (Orders tab)
+- **try a decision** with inputs of your own, on any version, or compare what two versions decide (Decisions tab)
 - see the **timers** waiting in running instances (Ops tab, and per order) and when each fires
 - check the **cluster** in the Ops tab: status, brokers, partitions and their leaders, usage, and the job worker settings
 - see what each customer was told in **Customer messages** (order details and Ops), sent once per job by the outbox even when Camunda hands a job out again
@@ -686,6 +688,17 @@ Pick a decision (`GET /ops/decisions/{id}?sample=200`) to see its newest **table
 
 The decision instance search doesn't return the matched rules, so the app gets the latest evaluations one by one (`newDecisionInstanceGetRequest`, in parallel) and keeps the result for 30 seconds. That's why the sample is limited to 300.
 
+### Try a decision
+
+Under the table of a decision, **Try it** evaluates it with values you type, without starting a process (`POST /ops/decisions/{decisionId}/try`, `newEvaluateDecisionCommand` in `process/DecisionTrial.java`):
+
+- **The form knows what the decision needs.** The app reads the variables from the DMN: the ones its input expressions use, and those of the decisions it requires, without the results these hand over. "Carrier and cost" reads `shippingZone` and `parcelSize`, but what it needs from you is `shippingCountry`, `items` and `expressShipping`.
+- **It starts with real values**: the variables of the process instance that evaluated the decision last, or of an order you name (its own instance or its shipping instance). Change one and see what would have happened.
+- **Any version, or two at once**: "compared with" evaluates a second version with the same values and says whether both decide the same. Use it after changing the shipping rates: what would this order have cost before?
+- The result shows every decision of the graph with its inputs and the rules that matched, and marks the newest version's matched rules in the table above.
+
+A trial changes nothing in the app, but Camunda records it like any evaluation, so it counts in the statistics above.
+
 ## Process heatmap
 
 The **Heatmap** tab answers "where are my orders, and where do they get stuck?" for each of the app's processes:
@@ -826,6 +839,8 @@ The first order is placed right away. Requests are messages correlated by `subsc
 | `GET /orders/{id}/timeline` | Every step of the order's process instance and the instances it called: state, start, end, `durationMs`, incident; the instances; the 3 `slowest` steps. Also `GET /returns/{id}/timeline` and `GET /support-cases/{id}/timeline` | 200, 404 |
 | `GET /ops/decisions` | Every DMN decision's newest version with its evaluations, failed evaluations and last evaluation | 200 |
 | `GET /ops/decisions/{decisionId}?sample=200` | The newest table (inputs, outputs, rules) with each rule's matches in the latest evaluations (sample 1-300), `noMatch`, results by frequency, failed evaluations, versions in the sample | 200, 400, 404 |
+| `GET /ops/decisions/{decisionId}/try?orderId=` | What to fill in to try a decision: its versions, the variables it needs (and the expressions that read them), and their values in the process instance that evaluated it last, or in the order's | 200, 400, 404 |
+| `POST /ops/decisions/{decisionId}/try` | Evaluates the decision: `{"variables": {...}, "version": 5, "compareWith": 4}` (the newest without `version`). Each run has the output or the failure, and for every decision of the graph its inputs and matched rules | 200, 400, 404 |
 | `GET /shipping/rates` | The rows of the newest shipping-carrier table: `version`, and per rule its conditions (zone, size, express) and results (carrier, service, cost, days) | 200 |
 | `PUT /shipping/rates` | Body `{"baseVersion": 3, "note": "...", "rules": [{"ruleId": "Rule_DomesticSmall", "cost": 5.25}]}`: deploys the DMN with those results changed as a new version | 200, 400, 409 |
 | `GET /shipping/rates/versions?limit=10` | The decision's versions, newest first, with who changed what (from the editor) | 200, 400 |
