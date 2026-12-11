@@ -299,6 +299,7 @@ function showView(view) {
   if (view === "ops") loadOps();
   if (view === "tasks") { loadTasks(); loadApprovals(); }
   if (view === "inventory") loadDemand();
+  if (view === "returns") loadReturnsReport();
   if (view === "heatmap") loadHeatmap(false);
   if (view === "decisions") loadDecisions();
 }
@@ -1249,6 +1250,35 @@ function renderReturns() {
       <td>${badge(r.status, RETURN_STATUS)}</td>
       <td title="${escapeHtml(r.createdAt)}">${escapeHtml(ago(r.createdAt))}</td>
     </tr>`).join("");
+}
+
+function loadReturnsReport() {
+  const days = $("retDays").value;
+  api(`/reports/returns?days=${days}`).then((r) => { if ($("retDays").value === days) renderReturnsReport(r); })
+    .catch((e) => { $("retBody").innerHTML = `<p class="small bad-text">${escapeHtml(e.message)}</p>`; });
+}
+
+function renderReturnsReport(r) {
+  if (!r.delivered) { $("retBody").innerHTML = `<p class="muted small">No order was delivered in this time.</p>`; return; }
+  const n = (v) => count.format(v);
+  const most = Math.max(1, ...r.reasons.map((x) => x.returns));
+  const conditions = Object.entries(r.conditions).map(([c, v]) => `${n(v)} ${(CONDITIONS[c] || c).toLowerCase()}`).join(", ");
+  $("retBody").innerHTML = `
+    <div class="ct-tiles">
+      <div class="ct-tile"><span class="muted small">Returned and refunded</span><strong>${n(r.rate)}%</strong><span class="muted small">${n(r.refunded)} of ${n(r.delivered)} orders delivered</span></div>
+      <div class="ct-tile"><span class="muted small">Paid back</span><strong>${eur.format(r.money)}</strong></div>
+      <div class="ct-tile"><span class="muted small">From request to decision</span><strong>${r.medianSeconds == null ? "–" : duration(r.medianSeconds * 1000)}</strong><span class="muted small">half took no longer</span></div>
+      <div class="ct-tile"><span class="muted small">Back on the shelf</span><strong>${n(r.restocked)}</strong><span class="muted small">${conditions ? `arrived ${conditions}` : "nothing inspected yet"}</span></div>
+    </div>
+    ${r.reasons.length ? `<div class="table-wrap"><table>
+      <thead><tr><th>Reason</th><th>Returns</th><th class="num"></th><th class="num">Refunded</th><th class="num">Rejected</th><th class="num">Expired</th><th class="num">Open</th><th class="num">Paid back</th></tr></thead>
+      <tbody>${r.reasons.map((x) => `<tr><td>${escapeHtml(REASONS[x.reason] || x.reason)}</td>
+        <td class="bar-cell"><div class="bar" aria-hidden="true"><i class="sold" data-width="${x.returns / most * 100}"></i></div></td><td class="num">${n(x.returns)}</td>
+        <td class="num">${n(x.refunded)}</td><td class="num">${n(x.rejected)}</td><td class="num">${n(x.expired)}</td><td class="num">${n(x.open)}</td><td class="num">${eur.format(x.money)}</td></tr>`).join("")}</tbody></table></div>` : `<p class="muted small">Nothing came back.</p>`}
+    ${r.products.length ? `<div class="table-wrap"><table>
+      <thead><tr><th>Product</th><th class="num">Units delivered</th><th class="num">Came back</th><th class="num">Share</th><th>Most often because</th></tr></thead>
+      <tbody>${r.products.map((p) => `<tr><td>${escapeHtml(p.name)}<span class="sub">${escapeHtml(p.sku)}</span></td><td class="num">${n(p.delivered)}</td><td class="num">${n(p.returned)}</td><td class="num">${n(p.rate)}%</td><td>${escapeHtml(REASONS[p.topReason] || p.topReason)}</td></tr>`).join("")}</tbody></table></div>` : ""}`;
+  $("retBody").querySelectorAll("[data-width]").forEach((i) => { i.style.width = `${i.dataset.width}%`; });
 }
 
 function selectReturn(returnId) {
@@ -4552,6 +4582,7 @@ function init() {
   });
   $("opsRefresh").addEventListener("click", loadOps);
   $("demandDays").addEventListener("change", loadDemand);
+  $("retDays").addEventListener("change", loadReturnsReport);
   $("alertsBody").addEventListener("click", alertClick);
   $("apDays").addEventListener("change", loadApprovals);
   $("apBody").addEventListener("click", (e) => {

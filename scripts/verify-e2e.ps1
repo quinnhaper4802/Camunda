@@ -1987,6 +1987,25 @@ $slSum = ($sl2.days | ForEach-Object { [double]$_.revenue } | Measure-Object -Su
 Check "the days add up to the total, and so do the tiers" (@($sl2.days).Count -eq 2 -and [math]::Abs($slSum - [double]$sl2.now.revenue) -lt 0.01 -and [math]::Abs((($sl2.tiers | ForEach-Object { [double]$_.revenue } | Measure-Object -Sum).Sum) - [double]$sl2.now.revenue) -lt 0.01)
 Check "0 days and an unknown time zone are 400" ((Get-StatusCode GET "$BaseUrl/reports/sales?days=0") -eq 400 -and (Get-StatusCode GET "$BaseUrl/reports/sales?zone=Mars") -eq 400)
 
+Write-Host "`n66. Why orders come back"
+$rrSku = "E2E-RR-$(Get-Random -Maximum 99999999)"
+Invoke-RestMethod -Method Put -Uri "$BaseUrl/inventory/$rrSku" -Headers $auth -ContentType "application/json" -Body '{"name":"E2E product (returns)","stock":20,"reorderLevel":0,"reorderQuantity":0}' | Out-Null
+function Get-ReturnsReport { Invoke-RestMethod -Uri "$BaseUrl/reports/returns?days=1&limit=100" -Headers $auth }
+$rr0 = Get-ReturnsReport
+$rrIds = 1..2 | ForEach-Object { New-Order @{ customerEmail = "returns-$(Get-Random -Maximum 99999999)@example.com"; customerTier = "VIP"; amount = 30; items = @(@{ sku = $rrSku; quantity = 3 }) } }
+foreach ($id in $rrIds) { Wait-Order $id { param($o) Has-Step $o "ReceiveTask_AwaitDelivery" } | Out-Null; Post-Action $id "delivery-confirmed" }
+foreach ($id in $rrIds) { Wait-Order $id { param($o) $o.order.status -eq "COMPLETED" } | Out-Null }
+$rrRet = (Invoke-RestMethod -Method Post -Uri "$BaseUrl/orders/$($rrIds[0])/returns" -Headers $auth -ContentType "application/json" -Body '{"reason":"NOT_AS_DESCRIBED"}').returnId
+$rrBy = (Get-Date).AddSeconds(60)
+do { Start-Sleep -Milliseconds 1000; $rrCode = Get-StatusCode POST "$BaseUrl/returns/$rrRet/item-received" } while ($rrCode -ge 400 -and (Get-Date) -lt $rrBy)
+$rr1 = Get-ReturnsReport
+$rrOpen = $rr1.reasons | Where-Object { $_.reason -eq "NOT_AS_DESCRIBED" }
+Check "an open return is listed, but doesn't count against the product yet" ($rr1.delivered -ge $rr0.delivered + 2 -and $rrOpen.open -ge 1 -and @($rr1.products | Where-Object { $_.sku -eq $rrSku }).Count -eq 0)
+do { Start-Sleep -Milliseconds 1000; $rrCode = Get-StatusCode POST "$BaseUrl/returns/$rrRet/inspection" '{"accepted":true,"condition":"AS_NEW"}' } while ($rrCode -ge 400 -and (Get-Date) -lt $rrBy)
+do { Start-Sleep -Milliseconds 1000; $rr2 = Get-ReturnsReport; $rrP = $rr2.products | Where-Object { $_.sku -eq $rrSku } } while (-not $rrP -and (Get-Date) -lt $rrBy)
+Check "once refunded: 3 of 6 units came back (50%), with the reason" ($rrP.delivered -eq 6 -and $rrP.returned -eq 3 -and [double]$rrP.rate -eq 50 -and $rrP.topReason -eq "NOT_AS_DESCRIBED" -and $rr2.refunded -eq $rr1.refunded + 1)
+Check "0 days is 400" ((Get-StatusCode GET "$BaseUrl/reports/returns?days=0") -eq 400)
+
 Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc repairs=$rp1,$rp2,$rp3 heatmap=$hm1 shipping=$sc1 photos=$phRet bulk=$bk1,$bk2,$bk3 tasks=$tk1 rates=$rtOrder messages=$msgOrder variables=$varOrder path=$pathOrder outbox=$nbOrder find=$fdOrder incidents=$icOrder"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."
 if ($script:failures -gt 0) { Write-Host "`n$($script:failures) check(s) FAILED" -ForegroundColor Red; exit 1 }

@@ -672,3 +672,6 @@ a.button { display: inline-flex; align-items: center; padding: 6px 12px; border:
 .movements td { white-space: normal; vertical-align: top; }
 .movements button.link { padding: 0; font: inherit; }
 #stockBody .table-wrap { max-height: 60vh; }
+.dec-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 14px; }
+.dec-head label { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
+.dec-head label select { width: auto; }

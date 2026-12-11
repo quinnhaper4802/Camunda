@@ -148,6 +148,7 @@ support-case:     (customer complained) → [Tell customer: we're on it]
 | Incidents by cause: every open incident (`newIncidentSearchRequest` with state ACTIVE, paged with the `after` cursor), grouped by process, step, error type and the message without ids and stack trace; each version's BPMN for the step names | `process/IncidentGroups.java`, `api/IncidentController.java` |
 | Started and finished per hour or day: only the totals of process instance searches with `startDate` and `endDate` ranges; what was in progress is worked out back from now | `process/Throughput.java`, `api/ThroughputController.java` |
 | Deployed resources: every process and decision model version (`newProcessDefinitionSearchRequest`, `newDecisionRequirementsSearchRequest`) and its XML, forms through the user tasks that show them (`newUserTaskGetFormRequest`), compared with the files in the app | `process/DeployedResources.java`, `api/DeployedController.java` |
+| Returns report: share of delivered orders that came back, by reason and product | `returns/ReturnsReport.java`, `api/ReturnsReportController.java` |
 | Sales report: orders and revenue per day, tier, country and source, compared with the days before | `order/SalesReport.java`, `api/SalesReportController.java` |
 | Import of orders from a CSV file: a check first, all or nothing, and sending the same file twice places nothing twice (the order id is a hash of file and row) | `orderimport/OrderImport.java`, `process/OrderPlacement.java` |
 | Tags on orders, and a list of every order with a tag; kept in the app, not in the process | `tags/OrderTags.java`, `api/TagController.java` |
@@ -264,6 +265,7 @@ Open **http://localhost:8081/** and log in when the browser asks (`api` / `api-s
 - **export orders as CSV** for a spreadsheet, filtered like the order list but over every order in the database (Orders tab)
 - open **one customer**: everything they ordered, spent, returned and asked, where their running orders are now, and the messages they got (click an e-mail address, or **Customers…** in the Orders tab)
 - see **what is deployed** in Camunda, whether it is still the file this app ships, and read or download any version (Ops tab)
+- see **why orders come back**: the share returned, by reason and by product, what was paid back and how long a decision takes (Returns tab)
 - see the **sales report**: orders and revenue per day, compared with the days before, by customer tier, country and source, with the best customers
 - **import orders** from a CSV file: every line is checked first, then one process instance starts per line
 - put **tags** on orders ("call-back", "vip-event") and list every order that has one
@@ -577,6 +579,14 @@ A delivered (completed) order can be returned within the **return window** (14 d
 2. **Wait for the parcel or the deadline** (event-based gateway): whichever comes first wins. When the warehouse records that the parcel arrived (the `ReturnItemReceived` message, correlated by return id), the process moves on. If nothing arrives before the shipping deadline (14 days by default), the return expires and the customer is told. An expired return can be requested again while the window is still open.
 3. **Inspect returned item** (user task with the `inspect-return` form, in Tasklist or the dashboard): the warehouse picks the condition (as new, used, damaged), accepts or rejects, and can add a note.
 4. **Accepted:** the order amount is refunded. Items in sellable condition go back in stock; damaged items don't. **Rejected:** no refund, and the customer gets the note.
+
+### Why orders come back
+
+Under the list in the **Returns** tab (`GET /reports/returns?days=30`): which share of the delivered orders came back, for which reasons, what became of those returns, and which products they were about.
+
+- It takes the orders **delivered** in the period and looks at the returns of exactly these orders. Dividing this month's returns by this month's orders would mix two groups, because a return comes days after its order.
+- Only **refunded** returns count against a product. A return is of the whole order in this demo, so every item of the order counts as returned; for an order with several products that says nothing about which one was the problem.
+- The time from request to decision includes the parcel's way back. The process heatmap shows how much of it is the inspection.
 
 ### Photos
 
@@ -987,6 +997,7 @@ The first order is placed right away. Requests are messages correlated by `subsc
 | `POST /orders/import/check` | What a CSV file (`text/csv` body) would place, line by line. Places nothing | 200, 400, 413 |
 | `POST /orders/import` | Place its orders; the same file again places nothing twice | 200, 400, 413, 422 if a line is wrong, 503 if Camunda stopped answering |
 | `GET /reports/sales?days=30&zone=UTC` | Orders and revenue per day and by tier, country, source and customer, with the period before | 200, 400 |
+| `GET /reports/returns?days=30&limit=10` | Returns of the orders delivered in this time, by reason and product | 200, 400 |
 | `GET /ops/resources` | What is deployed in Camunda: processes, decision models and forms, with versions, what uses what, and whether the newest version is this app's file | 200 |
 | `GET /ops/resources/{type}/{key}` | One version as a file. `type`: PROCESS, DECISION, FORM; `key`: its key in Camunda | 200, 400, 404 |
 | `GET /customers?q=&limit=25` | Customers whose e-mail address contains `q`, the latest to order first (limit 1-100) | 200, 400 |
