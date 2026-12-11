@@ -152,6 +152,7 @@ feedback-process: (message OrderDelivered, key orderId) → (timer: askAfter) �
 | Customer feedback: a message start event whose correlation key allows one instance per order, a receive task with a boundary timer, a DMN result that picks the way, one process starting another through the app | `feedback-process.bpmn`, `feedback-followup.dmn`, `workers/FeedbackWorker.java` |
 | Model check: the app's BPMN and DMN read as XML and checked against its own job workers (found by classpath scanning for `@JobWorker`) | `process/ModelCheck.java` |
 | Customer tracking page: a public page whose link is signed with an HMAC of the order id, so it needs no login and no account | `tracking/OrderTracking.java`, `static/track.html` |
+| Customer segments (RFM): recency, frequency and spend scored in fifths of the customers | `customers/CustomerSegments.java` |
 | Possible duplicate orders: the same customer and amount minutes apart, compared item by item from the stock reservations | `order/DuplicateOrders.java` |
 | Repair a running instance: process instance modification (terminate one element, activate another, from your own app), incident retry (set a variable, update the job's retries, resolve the incident) | `process/OpsProcessService.java` (`skipShipping`, `rerunAiReview`, `retryShipping`), `ops/RepairService.java` |
 | Process instance migration: mapping instructions built from both versions' BPMN (same id and type), one instance at a time, Camunda's refusal shown as the reason | `process/OpsProcessService.java` (`migrateVersion`, `migrateToLatest`), `process/MigrationPlanner.java` |
@@ -284,6 +285,7 @@ Open **http://localhost:8081/** and log in when the browser asks (`api` / `api-s
 - **export orders as CSV** for a spreadsheet, filtered like the order list but over every order in the database (Orders tab)
 - open **one customer**: everything they ordered, spent, returned and asked, where their running orders are now, and the messages they got (click an e-mail address, or **Customers…** in the Orders tab)
 - see **what is deployed** in Camunda, whether it is still the file this app ships, and read or download any version (Ops tab)
+- sort customers into **segments** (Champions, Loyal, New, At risk, Lost, …) by when, how often and how much they bought: **Customers…** in the Orders tab
 - find **orders placed twice** (a double click, a request sent again) and cancel the extra ones: **Duplicates…** in the Orders tab
 - give the customer a **tracking page** that opens without a login: **Tracking link** in an order's details
 - switch the dashboard between a **light and a dark theme**, or let it follow the system (the button next to Search; kept in the browser)
@@ -611,6 +613,22 @@ After every delivered order the customer is asked how it went. This is **feedbac
 5. An apology creates a single-use code `SORRY-<order>` for 10% off, valid 60 days. A case opens a support case for the order, which starts **support-case**: the agent sees it in the Support tab. If the order already has an open case, that one is used.
 
 The Support tab shows the stars given, the answer rate and the follow-ups. A rating can be given once (409 after that, or when the time is over).
+
+## Customer segments
+
+**Customers…** in the Orders tab shows, above the customer list, how many customers are in each segment and what they spent (`GET /customers/segments?days=365&members=10`). Click a segment for its customers, those who spent the most first.
+
+Each customer with a completed order in the period gets three scores from 1 to 5, the fifth of the customers they're in (upper and lower case in the address don't matter):
+
+| Score | Counts |
+|---|---|
+| **R**ecency | how long ago the last completed order was (5: the most recent fifth) |
+| **F**requency | how many completed orders |
+| **M**oney | how much they paid for them |
+
+The first segment that fits wins: **Champions** (R, F and M at least 4), **Loyal** (F at least 4, R at least 3), **New** (R at least 4, one order), **Promising** (R at least 4), **At risk** (R at most 2, F at least 3), **Lost** (R at most 2), **Needs attention** (the rest). Customers whose orders all failed or still run aren't scored; the report counts them as `noPurchase`.
+
+Scores compare customers with each other, so they say who is better than whom, not whether anyone is good: in a shop where everybody ordered once, frequency is 1 for all.
 
 ## Possible duplicate orders
 
@@ -1118,6 +1136,7 @@ The first order is placed right away. Requests are messages correlated by `subsc
 | `GET /fraud/blocklist` | The blocklist, with the configured domains first | 200 |
 | `POST /fraud/blocklist` | Add an entry: `{"value": "example.com", "action": "BLOCK", "reason": "chargebacks", "days": 30}` (`FLAG` puts it on watch; no `days`: until removed) | 201, 400, 409 if it is there |
 | `DELETE /fraud/blocklist/{id}` | Remove an entry | 204, 404 |
+| `GET /customers/segments?days=365&members=10` | Customers by recency, frequency and spend: per segment the count, spend, share and the customers who spent the most | 200, 400 |
 | `GET /orders/duplicates?days=7&withinMinutes=10` | Orders that look like the same order placed twice: groups by customer and amount, with "same items" | 200, 400 |
 | `GET /orders/{id}/tracking-link` | The customer's tracking link: `{"orderId", "token", "path"}` | 200, 404 |
 | `GET /track/{id}?t=` | **No login**: the tracking data of the order, if `t` is the right signature | 200, 404 |

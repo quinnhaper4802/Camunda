@@ -2133,6 +2133,18 @@ $dupO = Wait-Order $dup2 { param($o) $o.order.status -eq "CANCELLED" }
 Check "the extra order can be cancelled; bad periods are 400" ($dupO.order.status -eq "CANCELLED" -and (Get-StatusCode GET "$BaseUrl/orders/duplicates?days=0") -eq 400 -and (Get-StatusCode GET "$BaseUrl/orders/duplicates?withinMinutes=2000") -eq 400)
 foreach ($id in @($dup1, $dupOther)) { Wait-Order $id { param($o) Has-Step $o "ReceiveTask_AwaitDelivery" } | Out-Null; Post-Action $id "delivery-confirmed" }
 
+Write-Host "`n75. Customer segments"
+$segEmail = "seg-$(Get-Random)@example.com"
+$segOrder = New-Order @{ customerEmail = $segEmail; amount = 21; items = $item }
+Wait-Order $segOrder { param($o) Has-Step $o "ReceiveTask_AwaitDelivery" } | Out-Null
+Post-Action $segOrder "delivery-confirmed"
+Wait-Order $segOrder { param($o) $o.order.status -eq "COMPLETED" } | Out-Null
+$segR = Invoke-RestMethod -Uri "$BaseUrl/customers/segments?members=500" -Headers $auth
+$segMe = @($segR.segments | ForEach-Object { $s = $_.segment; $_.members | Where-Object { $_.email -eq $segEmail } | ForEach-Object { [pscustomobject]@{ segment = $s; m = $_ } } })
+Check "a customer who just bought once is scored, most recent fifth, in one segment" ($segMe.Count -eq 1 -and $segMe[0].m.orders -eq 1 -and $segMe[0].m.r -eq 5 -and $segMe[0].m.daysSince -eq 0 -and @("NEW", "PROMISING", "CHAMPIONS") -contains $segMe[0].segment)
+$segSum = ($segR.segments | Measure-Object -Property customers -Sum).Sum
+Check "every customer is in exactly one of the seven segments; bad periods are 400" ($segR.segments.Count -eq 7 -and $segSum -eq $segR.customers -and (Get-StatusCode GET "$BaseUrl/customers/segments?days=1") -eq 400 -and (Get-StatusCode GET "$BaseUrl/customers/segments?members=999") -eq 400)
+
 Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc repairs=$rp1,$rp2,$rp3 heatmap=$hm1 shipping=$sc1 photos=$phRet bulk=$bk1,$bk2,$bk3 tasks=$tk1 rates=$rtOrder messages=$msgOrder variables=$varOrder path=$pathOrder outbox=$nbOrder find=$fdOrder incidents=$icOrder"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."
 if ($script:failures -gt 0) { Write-Host "`n$($script:failures) check(s) FAILED" -ForegroundColor Red; exit 1 }

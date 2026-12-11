@@ -646,13 +646,16 @@ async function searchCustomers() {
   const ask = state.customerAsk = {}; // an older answer must not replace a newer one
   $("customerDialogTitle").textContent = "Customers";
   try {
-    const found = await api(`/customers?limit=25&q=${encodeURIComponent($("customerSearch").value.trim())}`);
+    const q = $("customerSearch").value.trim();
+    const [found, segments] = await Promise.all([api(`/customers?limit=25&q=${encodeURIComponent(q)}`),
+      q ? null : api("/customers/segments?members=25").catch(() => null)]);
     if (state.customerAsk !== ask) return;
-    $("customerBody").innerHTML = found.length === 0 ? `<p class="muted">No customer has that in their address.</p>` : `
+    state.segments = segments;
+    $("customerBody").innerHTML = (segments ? segmentCards(segments) : "") + (found.length === 0 ? `<p class="muted">No customer has that in their address.</p>` : `
       <h3>${$("customerSearch").value.trim() ? "Found" : "Latest to order"}${found.length === 25 ? " (first 25)" : ""}</h3>
       <ul class="cust-list">${found.map((c) => `
         <li><span>${customerLink(c.email)}</span>
-          <span class="muted small">${count.format(c.orders)} order${c.orders === 1 ? "" : "s"}${c.running ? `, ${count.format(c.running)} in progress` : ""} · ${eur.format(c.spent)} spent · ${escapeHtml(ago(c.lastOrderAt))}</span></li>`).join("")}</ul>`;
+          <span class="muted small">${count.format(c.orders)} order${c.orders === 1 ? "" : "s"}${c.running ? `, ${count.format(c.running)} in progress` : ""} · ${eur.format(c.spent)} spent · ${escapeHtml(ago(c.lastOrderAt))}</span></li>`).join("")}</ul>`);
   } catch (e) {
     if (state.customerAsk === ask) $("customerBody").innerHTML = `<p class="muted">${escapeHtml(e.message)}</p>`;
   }
@@ -717,7 +720,34 @@ function customerEvent(e) {
 }
 
 /** The order, return, case or subscription behind a link in the dialog. */
+/** The segment cards above the customer list: how many customers and how much of the spend each has. */
+function segmentCards(r) {
+  if (!r.customers) return "";
+  return `<h3>Segments</h3>
+    <p class="muted small">By completed orders of the last ${count.format(r.days)} days: ${count.format(r.customers)} customers${r.noPurchase ? `; ${count.format(r.noPurchase)} more ordered without buying` : ""}.</p>
+    <div class="seg-grid">${r.segments.map((g) => `<button type="button" class="seg-card" data-segment="${g.segment}" ${g.customers ? "" : "disabled"} title="${escapeHtml(g.description)}">
+      <span class="seg-name">${escapeHtml(g.label)}</span>
+      <span class="seg-count">${count.format(g.customers)}</span>
+      <span class="muted small">${count.format(g.share)}% · ${eur.format(g.spent)}</span></button>`).join("")}</div>`;
+}
+
+function showSegment(key) {
+  const g = state.segments && state.segments.segments.find((s) => s.segment === key);
+  if (!g) return;
+  state.customerAsk = {};
+  $("customerDialogTitle").textContent = `Customers: ${g.label}`;
+  $("customerBody").innerHTML = `<p><button type="button" class="link" data-segment-back>← All customers</button></p>
+    <p class="muted small">${escapeHtml(g.description)}. ${count.format(g.customers)} customer${g.customers === 1 ? "" : "s"}, ${eur.format(g.spent)} spent${g.customers > g.members.length ? `; the ${count.format(g.members.length)} who spent the most:` : ":"}</p>
+    <ul class="cust-list">${g.members.map((m) => `
+      <li><span>${customerLink(m.email)}</span>
+        <span class="muted small">${count.format(m.orders)} order${m.orders === 1 ? "" : "s"} · ${eur.format(m.spent)} · last ${m.daysSince === 0 ? "today" : `${count.format(m.daysSince)} day${m.daysSince === 1 ? "" : "s"} ago`}
+          <span class="badge info" title="Recency, frequency, spend: 1 (lowest fifth of the customers) to 5 (highest)">R${m.r} F${m.f} M${m.m}</span></span></li>`).join("")}</ul>`;
+}
+
 function openFromCustomer(event) {
+  const seg = event.target.closest("[data-segment]");
+  if (seg) { showSegment(seg.dataset.segment); return; }
+  if (event.target.closest("[data-segment-back]")) { searchCustomers(); return; }
   const button = event.target.closest("[data-cust-open]");
   if (!button) return;
   const at = button.dataset.custOpen.indexOf(":");

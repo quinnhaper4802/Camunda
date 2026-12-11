@@ -727,3 +727,8 @@ a.button { display: inline-flex; align-items: center; padding: 6px 12px; border:
 .dup-group { border-top: 1px solid var(--border); padding: 10px 0 4px; }
 .dup-group table { width: 100%; }
 .dup-group td { padding: 4px 8px 4px 0; cursor: default; }
+.seg-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; margin-bottom: 8px; }
+.seg-card { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 8px 10px; text-align: left; font-weight: normal; }
+.seg-card:disabled { opacity: .55; }
+.seg-name { font-weight: 600; }
+.seg-count { font-size: 20px; font-variant-numeric: tabular-nums; }
