@@ -1521,6 +1521,7 @@ function loadOps() {
   Promise.all([api("/ops/processes"), api("/ops/log?limit=30")])
     .then(([processes, log]) => { state.ops = processes; state.opsLog = log.entries; renderOps(); fillFindProcesses(); })
     .catch((e) => toast(e.message, true));
+  loadAlerts();
   loadBulk();
   loadJobs();
   loadMessages();
@@ -1567,6 +1568,68 @@ function renderDemand(r) {
     ${r.more ? `<p class="muted small">and ${count.format(r.more)} more products, less asked for</p>` : ""}`;
   // Set from script: the content security policy ignores style attributes in markup
   $("demandBody").querySelectorAll("[data-width]").forEach((i) => { i.style.width = `${i.dataset.width}%`; });
+}
+
+// ---------- Ops: alerts ----------
+
+function loadAlerts() {
+  // Not while somebody types a limit: drawing the table again would throw the number away
+  if (document.activeElement && document.activeElement.closest("#alertsBody .alert-rules")) return;
+  api("/ops/alerts").then(renderAlerts)
+    .catch((e) => { $("alertsBody").innerHTML = `<p class="small bad-text">${escapeHtml(e.message)}</p>`; });
+}
+
+function loadAlertCount() {
+  api("/ops/alerts/unseen").then((r) => showAlertCount(r.count)).catch(() => {});
+}
+
+function showAlertCount(unseen) {
+  $("alertCount").hidden = !unseen;
+  $("alertCount").textContent = unseen ? count.format(unseen) : "";
+  $("alertCount").title = unseen ? `${unseen} new alert${unseen === 1 ? "" : "s"}` : "";
+}
+
+function renderAlerts(o) {
+  const n = (v) => count.format(v);
+  showAlertCount(o.active.filter((a) => !a.seenAt).length);
+  const open = $("alertsBody").querySelector("details[open]") != null;
+  const rulesOpen = $("alertsBody").querySelector(".alert-rules[open]") != null;
+  const value = (a, v) => (a.rule === "CAMUNDA_UNREACHABLE" ? "" : `${n(v)} ${escapeHtml(a.unit)}, limit ${n(a.limit)}`);
+  $("alertsBody").innerHTML = `
+    ${o.active.length ? `<ul class="alert-list">${o.active.map((a) => `
+      <li class="${a.seenAt ? "seen" : ""}"><div><strong>${escapeHtml(a.label)}</strong> <span>${value(a, a.value)}</span>
+        <span class="sub">since ${escapeHtml(ago(a.raisedAt))}${a.peak > a.value ? `, was up to ${n(a.peak)}` : ""}${a.seenAt ? ` · seen by ${escapeHtml(a.seenBy)}` : ""}</span></div>
+        ${a.seenAt ? "" : `<button type="button" data-alert-seen="${escapeHtml(a.alertId)}">Mark as seen</button>`}</li>`).join("")}</ul>`
+    : `<p class="small"><span class="badge ok">All quiet</span> No value is above its limit.</p>`}
+    <details class="tp-table alert-rules"${rulesOpen ? " open" : ""}><summary>Limits</summary>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Alert when</th><th class="num">Now</th><th>Above</th><th>On</th><th></th></tr></thead>
+        <tbody>${o.rules.map((r) => `
+          <tr data-alert-rule="${r.rule}"><td>${escapeHtml(r.label)}${r.problem ? `<span class="sub bad-text">could not be read: ${escapeHtml(r.problem)}</span>` : r.changedBy ? `<span class="sub">changed by ${escapeHtml(r.changedBy)} ${escapeHtml(ago(r.changedAt))}</span>` : ""}</td>
+            <td class="num">${r.rule === "CAMUNDA_UNREACHABLE" ? (r.value == null ? "–" : r.value ? "no answer" : "answers") : r.value == null ? "–" : n(r.value)}</td>
+            <td>${r.rule === "CAMUNDA_UNREACHABLE" ? "" : `<input type="number" min="0" max="1000000" step="1" value="${r.limit}" aria-label="Limit for: ${escapeHtml(r.label)}">`}</td>
+            <td><input type="checkbox" ${r.enabled ? "checked" : ""} aria-label="On: ${escapeHtml(r.label)}"></td>
+            <td><button type="button" data-alert-save>Save</button></td></tr>`).join("")}</tbody></table></div></details>
+    <details class="tp-table alert-past"${open && !rulesOpen ? " open" : ""}><summary>Earlier alerts (${n(o.ended.length)})</summary>
+      ${o.ended.length ? `<ul class="stock-lines">${o.ended.map((a) => `<li><strong>${escapeHtml(a.label)}</strong>${a.rule === "CAMUNDA_UNREACHABLE" ? "" : `: up to ${n(a.peak)} ${escapeHtml(a.unit)}, limit ${n(a.limit)}`}
+        <span class="sub">${escapeHtml(dateTime.format(new Date(a.raisedAt)))}, for ${duration(new Date(a.endedAt) - new Date(a.raisedAt))}. ${escapeHtml(a.endedBecause)}.</span></li>`).join("")}</ul>` : `<p class="muted small">None yet.</p>`}</details>`;
+}
+
+function alertClick(e) {
+  const seen = e.target.closest("[data-alert-seen]");
+  const save = e.target.closest("[data-alert-save]");
+  if (seen) {
+    seen.disabled = true;
+    api(`/ops/alerts/${encodeURIComponent(seen.dataset.alertSeen)}/seen`, { method: "POST" })
+      .then(() => api("/ops/alerts")).then(renderAlerts).catch((err) => { seen.disabled = false; toast(err.message, true); });
+  } else if (save) {
+    const row = save.closest("tr");
+    const limit = row.querySelector("input[type=number]");
+    if (limit && (!limit.checkValidity() || limit.value === "")) { limit.reportValidity(); return; }
+    save.disabled = true;
+    api(`/ops/alerts/rules/${row.dataset.alertRule}`, { method: "PUT", body: { limit: limit ? Number(limit.value) : 0, enabled: row.querySelector("input[type=checkbox]").checked } })
+      .then((o) => { renderAlerts(o); toast("Limit saved."); }).catch((err) => { save.disabled = false; toast(err.message, true); });
+  }
 }
 
 // ---------- Tasks: approvals report ----------
@@ -4127,6 +4190,7 @@ function init() {
   });
   $("opsRefresh").addEventListener("click", loadOps);
   $("demandDays").addEventListener("change", loadDemand);
+  $("alertsBody").addEventListener("click", alertClick);
   $("apDays").addEventListener("change", loadApprovals);
   $("apBody").addEventListener("click", (e) => {
     const b = e.target.closest("[data-ap-order]");
@@ -4328,6 +4392,8 @@ function init() {
 
   refresh();
   setInterval(refresh, REFRESH_MS);
+  loadAlertCount();
+  setInterval(() => { if (!document.hidden) { if (state.view === "ops") loadAlerts(); else loadAlertCount(); } }, 15000);
   // The heatmap asks Camunda for statistics of every version: refresh it less often, and only while it's shown
   setInterval(() => { if (state.view === "heatmap" && !document.hidden) loadHeatmap(false); }, HEAT_REFRESH_MS);
   setInterval(() => { if (state.view === "tasks" && !document.hidden && !document.activeElement.closest("#taskRows")) loadTasks(); }, 10000);

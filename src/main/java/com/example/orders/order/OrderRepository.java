@@ -16,6 +16,10 @@ public interface OrderRepository extends JpaRepository<OrderEntity, String> {
   List<OrderEntity> findByOrderIdStartingWithOrderByCreatedAtAsc(String prefix);
 
   /** The order a process instance belongs to (e.g. to log a migration against it). */
+  long countByStatusIn(java.util.Collection<OrderStatus> statuses);
+
+  long countByStatusInAndUpdatedAtAfter(java.util.Collection<OrderStatus> statuses, java.time.Instant after);
+
   List<OrderEntity> findByProcessInstanceKeyIn(java.util.Collection<Long> keys);
 
   @Query("select o.orderId from OrderEntity o where o.processInstanceKey = :key")

@@ -27,7 +27,7 @@
       <button type="button" class="view-tab" data-view="tasks" role="tab" aria-selected="false">Tasks</button>
       <button type="button" class="view-tab" data-view="heatmap" role="tab" aria-selected="false">Heatmap</button>
       <button type="button" class="view-tab" data-view="decisions" role="tab" aria-selected="false">Decisions</button>
-      <button type="button" class="view-tab" data-view="ops" role="tab" aria-selected="false">Ops</button>
+      <button type="button" class="view-tab" data-view="ops" role="tab" aria-selected="false">Ops<span class="tab-count" id="alertCount" hidden></span></button>
     </div>
     <nav class="toplinks">
       <span class="live" id="live" title="Refreshes every 3 seconds"><span class="dot"></span><span id="liveText">Connecting…</span></span>
@@ -638,6 +638,11 @@
     </section>
 
     <section class="panel ops" id="viewOps" aria-label="Operations" hidden>
+      <div class="alerts-box">
+        <h2 class="panel-title">Alerts</h2>
+        <p class="muted small">The app reads these values every half minute and raises an alert while one is above its limit. The number on the Ops tab counts the alerts nobody has marked as seen.</p>
+        <div id="alertsBody"><p class="muted small">Loading…</p></div>
+      </div>
       <div class="panel-head">
         <div>
           <h2 class="panel-title">Process versions</h2>

@@ -1824,6 +1824,38 @@ Check "days out of range: 400" ((Get-StatusCode GET "$BaseUrl/ops/approvals?days
 Wait-Order $arYes { param($o) Has-Step $o "ReceiveTask_AwaitDelivery" } | Out-Null
 Post-Action $arYes "delivery-confirmed"
 
+Write-Host "`n58. Alerts"
+function Set-Rule($rule, $limit, $enabled) {
+  Invoke-RestMethod -Method Put -Uri "$BaseUrl/ops/alerts/rules/$rule" -Headers $auth -ContentType "application/json" -Body (@{ limit = $limit; enabled = $enabled } | ConvertTo-Json)
+}
+function Test-Alerts { Invoke-RestMethod -Method Post -Uri "$BaseUrl/ops/alerts/check" -Headers $auth }
+function Set-AlertProduct($stock) {
+  Invoke-RestMethod -Method Put -Uri "$BaseUrl/inventory/$alSku" -Headers $auth -ContentType "application/json" -Body (@{ name = "E2E product (alerts)"; stock = $stock; reorderLevel = 5; reorderQuantity = 10 } | ConvertTo-Json) | Out-Null
+}
+$alSku = "E2E-AL-$(Get-Random -Maximum 99999999)"
+Set-AlertProduct 50
+$al = Test-Alerts
+$alRule = @($al.rules | Where-Object { $_.rule -eq "PRODUCTS_LOW" })[0]
+Check "six rules, all values read, Camunda answers" (@($al.rules).Count -eq 6 -and @($al.rules | Where-Object { $_.enabled -and $null -eq $_.value }).Count -eq 0 -and @($al.rules | Where-Object { $_.rule -eq "CAMUNDA_UNREACHABLE" })[0].value -eq 0)
+try {
+  $alBase = if ($null -ne $alRule.value) { $alRule.value } else { @((Set-Rule "PRODUCTS_LOW" 1000000 $true).rules | Where-Object { $_.rule -eq "PRODUCTS_LOW" })[0].value }
+  $al = Set-Rule "PRODUCTS_LOW" $alBase $true
+  $alQuiet = @($al.active | Where-Object { $_.rule -eq "PRODUCTS_LOW" }).Count -eq 0
+  Set-AlertProduct 3
+  $al = Test-Alerts
+  $alOne = @($al.active | Where-Object { $_.rule -eq "PRODUCTS_LOW" })[0]
+  Check "at the limit quiet, one product more raises an alert" ($alQuiet -and $alOne.value -eq $alBase + 1 -and $alOne.limit -eq $alBase) "base $alBase value $($alOne.value)"
+  $alNew = (Invoke-RestMethod -Uri "$BaseUrl/ops/alerts/unseen" -Headers $auth).count
+  $alSeen = Invoke-RestMethod -Method Post -Uri "$BaseUrl/ops/alerts/$($alOne.alertId)/seen" -Headers $auth
+  Check "seen: still active, one fewer is new" ($alSeen.seenBy -eq "api" -and (Invoke-RestMethod -Uri "$BaseUrl/ops/alerts/unseen" -Headers $auth).count -eq $alNew - 1 -and @((Invoke-RestMethod -Uri "$BaseUrl/ops/alerts" -Headers $auth).active | Where-Object { $_.alertId -eq $alOne.alertId }).Count -eq 1)
+  Set-AlertProduct 50
+  $al = Test-Alerts
+  Check "back within the limit: it ended, with its highest value" (@($al.active | Where-Object { $_.rule -eq "PRODUCTS_LOW" }).Count -eq 0 -and @($al.ended | Where-Object { $_.alertId -eq $alOne.alertId })[0].peak -eq $alBase + 1)
+} finally {
+  Set-Rule "PRODUCTS_LOW" $alRule.limit $alRule.enabled | Out-Null
+}
+Check "unknown rule or negative limit: 400; unknown alert: 404" ((Get-StatusCode PUT "$BaseUrl/ops/alerts/rules/NOPE" '{"limit": 1, "enabled": true}') -eq 400 -and (Get-StatusCode PUT "$BaseUrl/ops/alerts/rules/PRODUCTS_LOW" '{"limit": -1, "enabled": true}') -eq 400 -and (Get-StatusCode POST "$BaseUrl/ops/alerts/ALERT-NOPE/seen") -eq 404)
+
 Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc repairs=$rp1,$rp2,$rp3 heatmap=$hm1 shipping=$sc1 photos=$phRet bulk=$bk1,$bk2,$bk3 tasks=$tk1 rates=$rtOrder messages=$msgOrder variables=$varOrder path=$pathOrder outbox=$nbOrder find=$fdOrder incidents=$icOrder"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."
 if ($script:failures -gt 0) { Write-Host "`n$($script:failures) check(s) FAILED" -ForegroundColor Red; exit 1 }

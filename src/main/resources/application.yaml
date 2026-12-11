@@ -84,6 +84,9 @@ app:
     slow-after: ${APP_STOCK_REPORT_SLOW_AFTER:1h}
     # How many reports to keep
     keep: ${APP_STOCK_REPORT_KEEP:20}
+  alerts:
+    # How often the values behind the alerts are read (Ops tab)
+    every: ${APP_ALERTS_EVERY:30s}
   ui:
     # Links shown in the web dashboard (http://localhost:8081/)
     operate-url: ${APP_OPERATE_URL:http://localhost:8080/operate}

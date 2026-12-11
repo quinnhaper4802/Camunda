@@ -148,6 +148,7 @@ support-case:     (customer complained) → [Tell customer: we're on it]
 | Incidents by cause: every open incident (`newIncidentSearchRequest` with state ACTIVE, paged with the `after` cursor), grouped by process, step, error type and the message without ids and stack trace; each version's BPMN for the step names | `process/IncidentGroups.java`, `api/IncidentController.java` |
 | Started and finished per hour or day: only the totals of process instance searches with `startDate` and `endDate` ranges; what was in progress is worked out back from now | `process/Throughput.java`, `api/ThroughputController.java` |
 | Deployed resources: every process and decision model version (`newProcessDefinitionSearchRequest`, `newDecisionRequirementsSearchRequest`) and its XML, forms through the user tasks that show them (`newUserTaskGetFormRequest`), compared with the files in the app | `process/DeployedResources.java`, `api/DeployedController.java` |
+| Alerts: a scheduled check reads a few values and keeps one alert per rule while the value is above its limit | `alerts/Alerts.java`, `alerts/AlertValues.java`, `api/AlertController.java` |
 | Approvals report: completed user tasks with their dates and assignees, the decision from a process variable, the amount from the order | `process/ApprovalReport.java`, `api/ApprovalReportController.java` |
 | A process in words, worked out from its BPMN: steps in the order of the flow, job types, timers, errors, conditions, undo | `process/Handbook.java`, `api/HandbookController.java` |
 | Product demand: every order line the "Reserve stock" job recorded, also those it couldn't serve, grouped by product; how long the stock lasts at that rate | `inventory/ProductDemand.java`, `api/DemandController.java` |
@@ -256,6 +257,7 @@ Open **http://localhost:8081/** and log in when the browser asks (`api` / `api-s
 - **export orders as CSV** for a spreadsheet, filtered like the order list but over every order in the database (Orders tab)
 - open **one customer**: everything they ordered, spent, returned and asked, where their running orders are now, and the messages they got (click an e-mail address, or **Customers…** in the Orders tab)
 - see **what is deployed** in Camunda, whether it is still the file this app ships, and read or download any version (Ops tab)
+- get an **alert** on the **Ops** tab when there are too many open incidents, overdue approvals, failed orders or low products, or when Camunda doesn't answer
 - see **how approvals go** under the task inbox: approved and rejected, by whom, how long it took, and how many were late
 - read any process as a **handbook** in the **Heatmap** tab, or download all of them as one Markdown document
 - see the **demand per product** in the **Inventory** tab: units shipped, missed for lack of stock and returned, and how long today's stock lasts
@@ -608,6 +610,14 @@ For many orders at once, the **Ops** tab lists running orders **with an incident
 - **Without a name**, every variable is searched (`newVariableSearchRequest` with only a value filter), then the instances of the first 500 variables found. When more variables match, the result says so: give a name to narrow it down.
 - Each instance shows its process and version, state, incident, whether another instance called it (shipping-process), the matching variables (and whether they live in a sub-scope), and what it's about: the order, return or support case, read from the instance's (or its parent's) `orderId`, `returnId`, `caseId` variable, with a link to it.
 
+### Alerts
+
+The app reads six values every 30 seconds (`app.alerts.every`) and raises an alert while one is **above its limit**: open incidents, approvals past their due date, orders in progress, orders that didn't complete in the last hour, products at or below their reorder level, and Camunda not answering. The Ops tab shows how many alerts are new; **Mark as seen** takes one off that number, but it stays in the list until the value comes back.
+
+- There is one alert per rule at a time, with the highest value it reached. **Limits** changes a limit or turns a rule off, which counts at once and is remembered in the database.
+- A value that can't be read changes nothing: with Camunda away, an incident alert neither ends nor starts, and "Camunda doesn't answer" is raised instead.
+- The check is a plain `@Scheduled` method, not a BPMN timer. It isn't part of any process, and it has to work when Camunda doesn't. Alerts are shown in the dashboard only, the app sends no e-mail.
+
 ## Timeline
 
 The order details have a **Timeline**: the history Operate shows for an instance, in the dashboard and through the API (`GET /orders/{id}/timeline`, also for returns and support cases).
@@ -880,6 +890,9 @@ The first order is placed right away. Requests are messages correlated by `subsc
 | `GET /ops/handbook/{processId}` | The newest version of one of the app's processes in words, step by step | 200, 404 |
 | `GET /ops/handbook/{processId}.md`, `GET /ops/handbook.md` | One process, or all of them, as a Markdown file | 200, 404 |
 | `GET /ops/approvals?days=7` | Approval decisions of the last `days` (1-90): totals, times, per approver, slowest and latest | 200, 400 |
+| `GET /ops/alerts`, `GET /ops/alerts/unseen` | Active and earlier alerts with the rules and their values now; how many are new | 200 |
+| `PUT /ops/alerts/rules/{rule}` | Set a rule's limit or turn it off: `{"limit": 10, "enabled": true}` | 200, 400 |
+| `POST /ops/alerts/{alertId}/seen`, `POST /ops/alerts/check` | Mark an alert as seen; check every rule now | 200, 404 |
 | `GET /ops/resources` | What is deployed in Camunda: processes, decision models and forms, with versions, what uses what, and whether the newest version is this app's file | 200 |
 | `GET /ops/resources/{type}/{key}` | One version as a file. `type`: PROCESS, DECISION, FORM; `key`: its key in Camunda | 200, 400, 404 |
 | `GET /customers?q=&limit=25` | Customers whose e-mail address contains `q`, the latest to order first (limit 1-100) | 200, 400 |

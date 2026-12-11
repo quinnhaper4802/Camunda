@@ -354,6 +354,9 @@ button.link.customer-link { padding: 0; font: inherit; text-align: left; overflo
 .repair-log li, #opsLog li { flex-wrap: wrap; font-size: 13px; }
 .repair-log .when, #opsLog .when { color: var(--muted); font-size: 12px; margin-left: auto; }
 .ops-sub { margin-top: 22px; }
+/* Tables reach the panel's edge; everything else keeps the distance its head has */
+.ops > :not(.panel-head, .table-wrap), .heatmap > :not(.panel-head, .table-wrap), .tasks > :not(.panel-head, .table-wrap) { margin-left: 14px; margin-right: 14px; }
+.ops, .heatmap, .tasks { padding-bottom: 14px; }
 #opsResult ul { margin: 8px 0 0; padding-left: 18px; font-size: 13px; }
 #opsResult li { margin-top: 4px; }
 .ops .version-latest { color: var(--muted); font-size: 12px; }
@@ -632,3 +635,11 @@ a.button { display: inline-flex; align-items: center; padding: 6px 12px; border:
 #hbBody ul li { margin-bottom: 2px; }
 .hb-kind { color: var(--muted); font-size: 12px; margin-left: 4px; }
 .hb-doc { border-left: 3px solid var(--border); padding-left: 10px; margin: 5px 0; color: var(--muted); }
+.tab-count { display: inline-block; min-width: 18px; margin-left: 6px; padding: 0 5px; border-radius: 9px; background: var(--bad-bg); color: var(--bad); font-size: 11.5px; line-height: 18px; text-align: center; }
+.tab-count[hidden] { display: none; }
+.alerts-box { padding: 12px 0 14px; }
+.alert-list { list-style: none; margin: 10px 0; padding: 0; display: grid; gap: 8px; }
+.alert-list li { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 9px 12px; border: 1px solid var(--border); border-left: 4px solid var(--bad); border-radius: 8px; font-size: 14px; }
+.alert-list li.seen { border-left-color: var(--border); }
+.alert-list .sub, .alert-past .sub { display: block; color: var(--muted); font-size: 12.5px; }
+.alert-rules input[type=number] { width: 100px; }
