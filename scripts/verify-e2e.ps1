@@ -416,7 +416,8 @@ Check "400 for a subscription to a recalled product" ((Get-StatusCode POST "$Bas
 Check "404 for an unknown subscription" ((Get-StatusCode GET "$BaseUrl/subscriptions/SUB-NOPE-$suffix") -eq 404)
 
 $subA = (Post-Json "/subscriptions" $subBody).subscriptionId
-$s = Wait-Sub $subA { param($s) $s.ordersPlaced -eq 1 }
+# counted a moment before "Register order" has saved the order: wait for both
+$s = Wait-Sub $subA { param($s) $s.ordersPlaced -eq 1 -and @($s.orders).Count -eq 1 }
 Check "subscription $subA placed its first order right away ($subA-1)" ($s.status -eq "ACTIVE" -and @($s.orders).Count -eq 1 -and $s.orders[0].orderId -eq "$subA-1")
 $o = Get-Order "$subA-1"
 Check "the order came from the subscription (source=subscription)" ($o.order.source -eq "subscription")
