@@ -292,7 +292,7 @@ function showView(view) {
   $("viewHeatmap").hidden = view !== "heatmap";
   $("viewDecisions").hidden = view !== "decisions";
   if (view === "ops") loadOps();
-  if (view === "tasks") loadTasks();
+  if (view === "tasks") { loadTasks(); loadApprovals(); }
   if (view === "inventory") loadDemand();
   if (view === "heatmap") loadHeatmap(false);
   if (view === "decisions") loadDecisions();
@@ -1567,6 +1567,40 @@ function renderDemand(r) {
     ${r.more ? `<p class="muted small">and ${count.format(r.more)} more products, less asked for</p>` : ""}`;
   // Set from script: the content security policy ignores style attributes in markup
   $("demandBody").querySelectorAll("[data-width]").forEach((i) => { i.style.width = `${i.dataset.width}%`; });
+}
+
+// ---------- Tasks: approvals report ----------
+
+function loadApprovals() {
+  const days = $("apDays").value;
+  api(`/ops/approvals?days=${days}`).then((r) => { if ($("apDays").value === days) renderApprovals(r); })
+    .catch((e) => { $("apBody").innerHTML = `<p class="small bad-text">${escapeHtml(e.message)}</p>`; });
+}
+
+function renderApprovals(r) {
+  const n = (v) => count.format(v);
+  const now = `<strong>${n(r.open)}</strong> waiting now${r.overdue ? `, <span class="bad-text">${n(r.overdue)} past the due date</span>` : ""}`;
+  if (!r.decided) { $("apBody").innerHTML = `<p class="small">Nothing decided in this time. ${now}.</p>`; return; }
+  const share = (part) => `${n(Math.round((part / r.decided) * 100))}%`;
+  const decisions = (list) => `<div class="table-wrap"><table>
+    <thead><tr><th>Order</th><th>Decision</th><th>By</th><th class="num">Amount</th><th class="num">Took</th><th>Decided</th></tr></thead>
+    <tbody>${list.map((d) => `
+      <tr><td>${d.orderId ? `<button type="button" class="link" data-ap-order="${escapeHtml(d.orderId)}">${escapeHtml(d.orderId)}</button>` : escapeHtml(d.processInstanceKey)}${d.round > 1 ? ` <span class="muted">round ${n(d.round)}</span>` : ""}</td>
+        <td>${d.approved == null ? `<span class="muted">unknown</span>` : d.approved ? `<span class="badge ok">Approved</span>` : `<span class="badge bad">Rejected</span>`}</td>
+        <td>${d.approver ? escapeHtml(d.approver) : `<span class="muted">no name given</span>`}</td>
+        <td class="num">${d.amount == null ? "–" : eur.format(d.amount)}</td>
+        <td class="num">${duration(d.tookMs)}${d.late ? `<span class="sub">${d.handedOver ? "late, handed over" : "late"}</span>` : ""}</td>
+        <td>${escapeHtml(ago(d.decidedAt))}</td></tr>`).join("")}</tbody></table></div>`;
+  $("apBody").innerHTML = `
+    <p class="small"><strong>${n(r.decided)}</strong> decisions: ${n(r.approved)} approved (${share(r.approved)}), ${n(r.rejected)} rejected (${share(r.rejected)}). Half were made within <strong>${duration(r.medianMs)}</strong>, nine in ten within ${duration(r.p90Ms)}; ${n(r.late)} came after the due date and ${n(r.handedOver)} after the hand-over to the managers. ${n(r.fourEyes)} order${r.fourEyes === 1 ? "" : "s"} had a second approver. ${n(r.withdrawn)} task${r.withdrawn === 1 ? "" : "s"} ended without a decision. ${now}.</p>
+    ${r.more ? `<p class="muted small">Only the latest ${n(r.decided)} decisions were read.</p>` : ""}
+    <div class="table-wrap"><table>
+      <thead><tr><th>Approver</th><th class="num">Decided</th><th class="num">Approved</th><th class="num">Rejected</th><th class="num">Late</th><th class="num">Typical time</th><th class="num">Value approved</th></tr></thead>
+      <tbody>${r.approvers.map((a) => `
+        <tr><td>${a.approver ? escapeHtml(a.approver) : `<span class="muted">no name given</span>`}</td><td class="num">${n(a.decided)}</td><td class="num">${n(a.approved)}</td>
+          <td class="num">${n(a.rejected)}</td><td class="num">${n(a.late)}</td><td class="num">${duration(a.medianMs)}</td><td class="num">${eur.format(a.approvedAmount)}</td></tr>`).join("")}</tbody></table></div>
+    <details class="tp-table"><summary>Took longest</summary>${decisions(r.slowest)}</details>
+    <details class="tp-table"><summary>Latest decisions</summary>${decisions(r.latest)}</details>`;
 }
 
 // ---------- Heatmap: handbook ----------
@@ -4093,6 +4127,11 @@ function init() {
   });
   $("opsRefresh").addEventListener("click", loadOps);
   $("demandDays").addEventListener("change", loadDemand);
+  $("apDays").addEventListener("change", loadApprovals);
+  $("apBody").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-ap-order]");
+    if (b) { showView("orders"); select(b.dataset.apOrder); }
+  });
   $("hbBox").addEventListener("toggle", loadHandbook);
   $("resBody").addEventListener("click", (e) => {
     const button = e.target.closest("[data-res]");

@@ -148,6 +148,7 @@ support-case:     (customer complained) → [Tell customer: we're on it]
 | Incidents by cause: every open incident (`newIncidentSearchRequest` with state ACTIVE, paged with the `after` cursor), grouped by process, step, error type and the message without ids and stack trace; each version's BPMN for the step names | `process/IncidentGroups.java`, `api/IncidentController.java` |
 | Started and finished per hour or day: only the totals of process instance searches with `startDate` and `endDate` ranges; what was in progress is worked out back from now | `process/Throughput.java`, `api/ThroughputController.java` |
 | Deployed resources: every process and decision model version (`newProcessDefinitionSearchRequest`, `newDecisionRequirementsSearchRequest`) and its XML, forms through the user tasks that show them (`newUserTaskGetFormRequest`), compared with the files in the app | `process/DeployedResources.java`, `api/DeployedController.java` |
+| Approvals report: completed user tasks with their dates and assignees, the decision from a process variable, the amount from the order | `process/ApprovalReport.java`, `api/ApprovalReportController.java` |
 | A process in words, worked out from its BPMN: steps in the order of the flow, job types, timers, errors, conditions, undo | `process/Handbook.java`, `api/HandbookController.java` |
 | Product demand: every order line the "Reserve stock" job recorded, also those it couldn't serve, grouped by product; how long the stock lasts at that rate | `inventory/ProductDemand.java`, `api/DemandController.java` |
 | Receipt of a paid order: a page rendered by the app from the order, its stock lines, returns and support refunds, with its own print style | `receipt/Receipts.java`, `api/ReceiptController.java`, `static/receipt.css` |
@@ -255,6 +256,7 @@ Open **http://localhost:8081/** and log in when the browser asks (`api` / `api-s
 - **export orders as CSV** for a spreadsheet, filtered like the order list but over every order in the database (Orders tab)
 - open **one customer**: everything they ordered, spent, returned and asked, where their running orders are now, and the messages they got (click an e-mail address, or **Customers…** in the Orders tab)
 - see **what is deployed** in Camunda, whether it is still the file this app ships, and read or download any version (Ops tab)
+- see **how approvals go** under the task inbox: approved and rejected, by whom, how long it took, and how many were late
 - read any process as a **handbook** in the **Heatmap** tab, or download all of them as one Markdown document
 - see the **demand per product** in the **Inventory** tab: units shipped, missed for lack of stock and returned, and how long today's stock lasts
 - open the **receipt** of a paid order, to print or save as PDF: discounts, how it was paid, and every refund since (order details)
@@ -732,6 +734,14 @@ At the bottom of the **Ops** tab, **Cluster** shows what the app runs against (`
 
 Warnings point out what needs attention: a partition without a leader, an unhealthy replica, a broker that doesn't answer, brokers on different versions (a rolling update), or a client on another minor version than the cluster. On Camunda 8 Run (one broker, one partition, replication factor 1) only an info about replication shows. When Camunda doesn't answer at all, the panel says so instead of failing.
 
+### Approvals report
+
+Below the task inbox, **Approvals** (`GET /ops/approvals`) shows the decisions of the last 24 hours, 7 or 30 days: how many orders were approved and rejected, how long a decision took (typical and nine in ten), how many came after the due date or after the hand-over to the managers, and the same per approver.
+
+- The times are those of Camunda's user task (created to completed), also for tasks completed in Tasklist. The approver is the task's assignee; below the four-eyes amount a decision needs no name, and those are counted together.
+- A process instance keeps one value of `approved`, that of the last round. An earlier round of a four-eyes approval must have been a yes, because a no ends the rounds.
+- Tasks that ended without a decision (the customer cancelled, a recall) are counted separately, not as rejections.
+
 ## Decision insights
 
 The **Decisions** tab shows how the app's DMN decisions are used (`GET /ops/decisions`): every decision's newest version, how often Camunda evaluated it, how many evaluations failed and when it last ran (counts from `newDecisionInstanceSearchRequest`).
@@ -869,6 +879,7 @@ The first order is placed right away. Requests are messages correlated by `subsc
 | `GET /inventory/demand?days=30&limit=15` | Units shipped, reserved, missed and returned per product for orders of the last `days` (1-365), and how long the stock lasts | 200, 400 |
 | `GET /ops/handbook/{processId}` | The newest version of one of the app's processes in words, step by step | 200, 404 |
 | `GET /ops/handbook/{processId}.md`, `GET /ops/handbook.md` | One process, or all of them, as a Markdown file | 200, 404 |
+| `GET /ops/approvals?days=7` | Approval decisions of the last `days` (1-90): totals, times, per approver, slowest and latest | 200, 400 |
 | `GET /ops/resources` | What is deployed in Camunda: processes, decision models and forms, with versions, what uses what, and whether the newest version is this app's file | 200 |
 | `GET /ops/resources/{type}/{key}` | One version as a file. `type`: PROCESS, DECISION, FORM; `key`: its key in Camunda | 200, 400, 404 |
 | `GET /customers?q=&limit=25` | Customers whose e-mail address contains `q`, the latest to order first (limit 1-100) | 200, 400 |

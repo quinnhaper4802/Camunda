@@ -1793,6 +1793,37 @@ $hbMissing = @("order-process", "shipping-process", "restock-process", "return-p
 Check "one Markdown file with all eight processes" ("$($hbFile.Headers['Content-Disposition'])" -like "*process-handbook.md*" -and $hbMissing.Count -eq 0) "missing: $hbMissing"
 Check "one process as a file; unknown process: 404" ((Get-StatusCode GET "$BaseUrl/ops/handbook/support-case.md") -eq 200 -and (Get-StatusCode GET "$BaseUrl/ops/handbook/nope") -eq 404 -and (Get-StatusCode GET "$BaseUrl/ops/handbook/nope.md") -eq 404)
 
+Write-Host "`n57. Approvals report"
+function Get-Approvals($days) { Invoke-RestMethod -Uri "$BaseUrl/ops/approvals?days=$days" -Headers $auth }
+function Decide-Order($orderId, $approved, $approver) {
+  $deadline = (Get-Date).AddSeconds(30)
+  do { # 409 until the task search has the task
+    try {
+      Invoke-RestMethod -Method Post -Uri "$BaseUrl/orders/$orderId/approval" -Headers $auth -ContentType "application/json" `
+        -Body (@{ approved = $approved; approver = $approver } | ConvertTo-Json) | Out-Null
+      return
+    } catch { Start-Sleep -Seconds 1 }
+  } until ((Get-Date) -gt $deadline)
+}
+$arWho = "E2E-$(Get-Random -Maximum 99999999)"
+$arYes = New-Order @{ customerEmail = "report-$(Get-Random -Maximum 99999999)@example.com"; amount = 1500; items = $item }
+$arNo = New-Order @{ customerEmail = "report-$(Get-Random -Maximum 99999999)@example.com"; amount = 1600; items = $item }
+Decide-Order $arYes $true $arWho
+Decide-Order $arNo $false $arWho.ToLower()
+$arDeadline = (Get-Date).AddSeconds(40)
+do {
+  Start-Sleep -Seconds 2
+  $ar = Get-Approvals 1
+  $arMine = @($ar.approvers | Where-Object { $_.approver -eq $arWho })[0]
+} until (($arMine.decided -eq 2 -and $arMine.approved + $arMine.rejected -eq 2) -or (Get-Date) -gt $arDeadline)
+Check "one approver (whatever the case): one yes, one no, 1500 EUR approved" ($arMine.decided -eq 2 -and $arMine.approved -eq 1 -and $arMine.rejected -eq 1 -and [double]$arMine.approvedAmount -eq 1500) "$($arMine | ConvertTo-Json -Compress)"
+$arD = @($ar.latest | Where-Object { $_.orderId -eq $arNo })[0]
+Check "the rejection is among the latest, in time, with how long it took" ($arD.approved -eq $false -and $arD.tookMs -gt 0 -and -not $arD.late -and $arD.round -eq 1)
+Check "totals add up; a longer window never has fewer" ($ar.approved + $ar.rejected -le $ar.decided -and (Get-Approvals 30).decided -ge $ar.decided -and $ar.medianMs -le $ar.p90Ms)
+Check "days out of range: 400" ((Get-StatusCode GET "$BaseUrl/ops/approvals?days=0") -eq 400 -and (Get-StatusCode GET "$BaseUrl/ops/approvals?days=91") -eq 400)
+Wait-Order $arYes { param($o) Has-Step $o "ReceiveTask_AwaitDelivery" } | Out-Null
+Post-Action $arYes "delivery-confirmed"
+
 Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc repairs=$rp1,$rp2,$rp3 heatmap=$hm1 shipping=$sc1 photos=$phRet bulk=$bk1,$bk2,$bk3 tasks=$tk1 rates=$rtOrder messages=$msgOrder variables=$varOrder path=$pathOrder outbox=$nbOrder find=$fdOrder incidents=$icOrder"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."
 if ($script:failures -gt 0) { Write-Host "`n$($script:failures) check(s) FAILED" -ForegroundColor Red; exit 1 }
