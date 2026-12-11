@@ -1748,6 +1748,21 @@ Check "a finished order still takes notes; Camunda never sees them" (@(Get-Notes
 Check "deleted once; through another order or twice: 404" ((Get-StatusCode DELETE "$BaseUrl/orders/ORD-NOPE/notes/$($n1.noteId)") -eq 404 -and (Get-StatusCode DELETE "$BaseUrl/orders/$noOrder/notes/$($n1.noteId)") -eq 204 -and (Get-StatusCode DELETE "$BaseUrl/orders/$noOrder/notes/$($n1.noteId)") -eq 404)
 Check "an empty or too long note is 400, an unknown order 404" ((Get-StatusCode POST "$BaseUrl/orders/$noOrder/notes" '{"text":" "}') -eq 400 -and (Get-StatusCode POST "$BaseUrl/orders/$noOrder/notes" (@{ text = "x" * 1001 } | ConvertTo-Json)) -eq 400 -and (Get-StatusCode POST "$BaseUrl/orders/ORD-NOPE/notes" '{"text":"x"}') -eq 404)
 
+Write-Host "`n54. Receipt of a paid order"
+$rcOrder = New-Order @{ customerEmail = "receipt-$(Get-Random -Maximum 99999999)@example.com"; customerTier = "VIP"; amount = 100; items = @(@{ sku = "SKU-1"; quantity = 2 }) }
+Wait-Order $rcOrder { param($o) Has-Step $o "ReceiveTask_AwaitDelivery" } | Out-Null
+$rc = Invoke-RestMethod -Uri "$BaseUrl/orders/$rcOrder/receipt" -Headers $auth
+$rcO = (Get-Order $rcOrder).order
+$rcTotal = if ($null -ne $rcO.total) { [double]$rcO.total } else { [double]$rcO.amount }
+Check "total, discount and payment are the order's ($rcTotal EUR)" ([double]$rc.total -eq $rcTotal -and [double]$rc.amount - [double]$rc.discount -eq $rcTotal -and [double]$rc.byCard + [double]$rc.byGiftCard -eq $rcTotal -and $rc.payment -eq $rcO.transactionId)
+Check "items with their names, nothing refunded" (@($rc.lines).Count -eq 1 -and $rc.lines[0].quantity -eq 2 -and $rc.lines[0].name -ne "SKU-1" -and @($rc.refunds).Count -eq 0 -and [double]$rc.kept -eq $rcTotal)
+$rcPage = Invoke-WebRequest -UseBasicParsing -Uri "$BaseUrl/orders/$rcOrder/receipt.html?zone=Asia/Tokyo" -Headers $auth
+Check "the page is HTML with the same numbers; its style is there" ("$($rcPage.Headers['Content-Type'])" -like "text/html*" -and $rcPage.Content -like "*Receipt $rcOrder*" -and $rcPage.Content.Contains($rcO.transactionId) -and (Get-StatusCode GET "$BaseUrl/receipt.css") -eq 200)
+Post-Action $rcOrder "delivery-confirmed"
+$rcBad = New-Order @{ customerEmail = "receipt-$(Get-Random -Maximum 99999999)@example.com"; amount = 100; paymentMethod = "DECLINED-CARD"; items = $item }
+$rcO = Wait-Order $rcBad { param($o) $o.order.status -eq "PAYMENT_FAILED" }
+Check "an order that wasn't paid has none (409); unknown order 404, unknown time zone 400" ($rcO.order.status -eq "PAYMENT_FAILED" -and (Get-StatusCode GET "$BaseUrl/orders/$rcBad/receipt") -eq 409 -and (Get-StatusCode GET "$BaseUrl/orders/ORD-NOPE/receipt.html") -eq 404 -and (Get-StatusCode GET "$BaseUrl/orders/$rcOrder/receipt.html?zone=Mars") -eq 400)
+
 Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc repairs=$rp1,$rp2,$rp3 heatmap=$hm1 shipping=$sc1 photos=$phRet bulk=$bk1,$bk2,$bk3 tasks=$tk1 rates=$rtOrder messages=$msgOrder variables=$varOrder path=$pathOrder outbox=$nbOrder find=$fdOrder incidents=$icOrder"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."
 if ($script:failures -gt 0) { Write-Host "`n$($script:failures) check(s) FAILED" -ForegroundColor Red; exit 1 }

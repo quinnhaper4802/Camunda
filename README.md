@@ -148,6 +148,7 @@ support-case:     (customer complained) → [Tell customer: we're on it]
 | Incidents by cause: every open incident (`newIncidentSearchRequest` with state ACTIVE, paged with the `after` cursor), grouped by process, step, error type and the message without ids and stack trace; each version's BPMN for the step names | `process/IncidentGroups.java`, `api/IncidentController.java` |
 | Started and finished per hour or day: only the totals of process instance searches with `startDate` and `endDate` ranges; what was in progress is worked out back from now | `process/Throughput.java`, `api/ThroughputController.java` |
 | Deployed resources: every process and decision model version (`newProcessDefinitionSearchRequest`, `newDecisionRequirementsSearchRequest`) and its XML, forms through the user tasks that show them (`newUserTaskGetFormRequest`), compared with the files in the app | `process/DeployedResources.java`, `api/DeployedController.java` |
+| Receipt of a paid order: a page rendered by the app from the order, its stock lines, returns and support refunds, with its own print style | `receipt/Receipts.java`, `api/ReceiptController.java`, `static/receipt.css` |
 | Team notes on orders: kept in the app's database, not in process variables, so no worker or customer message can see them and they outlive the instance | `notes/OrderNotes.java`, `api/NoteController.java` |
 | Quick search: ids, numbers, addresses and codes in the app's tables; a process instance key is followed up to the instance that called it (`newProcessInstanceGetRequest`, `getParentProcessInstanceKey`) | `search/QuickSearch.java`, `api/SearchController.java` |
 | One customer across orders, returns, cases, subscriptions and messages: the app's tables, plus where each running order is right now (active element instances and incidents) | `customers/CustomerService.java`, `api/CustomerController.java` |
@@ -252,6 +253,7 @@ Open **http://localhost:8081/** and log in when the browser asks (`api` / `api-s
 - **export orders as CSV** for a spreadsheet, filtered like the order list but over every order in the database (Orders tab)
 - open **one customer**: everything they ordered, spent, returned and asked, where their running orders are now, and the messages they got (click an e-mail address, or **Customers…** in the Orders tab)
 - see **what is deployed** in Camunda, whether it is still the file this app ships, and read or download any version (Ops tab)
+- open the **receipt** of a paid order, to print or save as PDF: discounts, how it was paid, and every refund since (order details)
 - leave **team notes** on an order: who called, what was promised (order details; the list marks orders that have notes)
 - **find anything** with **Ctrl+K**: an order, return, case, recall or subscription id, a tracking or payment number, an e-mail, a product, a code, or a process instance key from Operate
 - **try a decision** with inputs of your own, on any version, or compare what two versions decide (Decisions tab)
@@ -299,6 +301,13 @@ There is no customer table: a customer is an e-mail address, whatever its upper 
 - They live in the app's database and **not in process variables**. Variables are for data the process needs: every variable is copied to each job that fetches it, shows in Operate and Tasklist, and is gone from the running instance when it ends. A note can still be added to a finished or cancelled order.
 - Customers never see notes. A note says who wrote it (the name typed, or else the login) and can be deleted, but not changed.
 - The order list marks orders that have notes (✎). Opening such an order shows them straight away.
+
+### Receipt
+
+**Receipt** in an order's details opens a page to print or save as PDF (`GET /orders/{id}/receipt.html`; the same as data: `GET /orders/{id}/receipt`). It has the items, the discounts, what the gift card and the card paid, and what went back since: a cancelled order, accepted returns and refunds from support cases. The last line is what the customer paid in the end.
+
+- Only a paid order has a receipt; otherwise the answer is 409. Orders in this demo have one amount and no price per item, so the receipt has none either, and it is not a tax invoice.
+- The page escapes every text it shows, because addresses come from customers. Its style and script are files of their own: the app's content security policy allows none inside a page.
 
 ## Inventory
 
@@ -835,6 +844,8 @@ The first order is placed right away. Requests are messages correlated by `subsc
 | `POST /orders/{id}/notes` | Adds a note. Body: `text` (up to 1000 characters), optional `author` | 201, 400, 404, 409 with 100 notes already |
 | `DELETE /orders/{id}/notes/{noteId}` | Deletes a note | 204, 404 |
 | `POST /orders/notes/count` | How many notes these orders have (`orderIds`, up to 200; orders without notes are left out) | 200, 400 |
+| `GET /orders/{id}/receipt` | The receipt of a paid order: items, discounts, payments, refunds | 200, 404, 409 if it wasn't paid |
+| `GET /orders/{id}/receipt.html?zone=UTC` | The same as a page to print | 200, 400, 404, 409 |
 | `GET /ops/resources` | What is deployed in Camunda: processes, decision models and forms, with versions, what uses what, and whether the newest version is this app's file | 200 |
 | `GET /ops/resources/{type}/{key}` | One version as a file. `type`: PROCESS, DECISION, FORM; `key`: its key in Camunda | 200, 400, 404 |
 | `GET /customers?q=&limit=25` | Customers whose e-mail address contains `q`, the latest to order first (limit 1-100) | 200, 400 |

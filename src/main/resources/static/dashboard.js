@@ -953,6 +953,9 @@ function renderDetail() {
   $("btnCancel").title = final ? "The order has already ended" : "Publishes the CancelOrder message (refunds if charged)";
   const operate = state.config && order.processInstanceKey;
   $("dOperate").hidden = !operate;
+  const paid = order.transactionId || order.giftCardAmount > 0;
+  $("dReceipt").hidden = !paid;
+  if (paid) $("dReceipt").href = new URL(`/orders/${encodeURIComponent(order.orderId)}/receipt.html?zone=${encodeURIComponent(Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC")}`, location.origin).href;
   if (operate) $("dOperate").href = `${state.config.operateUrl}/processes/${order.processInstanceKey}`;
 }
 

@@ -18,4 +18,9 @@ public interface SupportActionRepository extends JpaRepository<SupportActionEnti
   @Query("select coalesce(sum(a.amount), 0) from SupportActionEntity a "
       + "where a.orderId = :orderId and a.kind = 'REFUND' and a.status = 'DONE'")
   BigDecimal refundedForOrder(@Param("orderId") String orderId);
+
+  /** The refunds support cases paid out on an order, the first one first. */
+  @Query("select a from SupportActionEntity a "
+      + "where a.orderId = :orderId and a.kind = 'REFUND' and a.status = 'DONE' order by a.createdAt")
+  List<SupportActionEntity> refundsOf(@Param("orderId") String orderId);
 }
