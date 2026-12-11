@@ -22,8 +22,33 @@
   color-scheme: light dark;
 }
 
+/* The theme: "auto" (no data-theme) follows the system; the switch in the header sets light or dark. */
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] {
+  color-scheme: dark;
+    --bg: #111418;
+    --panel: #1a1e24;
+    --text: #e6e9ee;
+    --muted: #9aa5b3;
+    --border: #2c323b;
+    --hover: #222830;
+    --selected: #2a211b;
+    --accent: #ff7a2e;
+    --accent-text: #1a1e24;
+    --ok: #69db7c;
+    --ok-bg: #16281b;
+    --bad: #ff8787;
+    --bad-bg: #2c1717;
+    --warn: #ffc078;
+    --warn-bg: #2b2414;
+    --info: #74c0fc;
+    --info-bg: #13263a;
+    --neutral-bg: #242a32;
+    --shadow: none;
+}
+
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     --bg: #111418;
     --panel: #1a1e24;
     --text: #e6e9ee;
@@ -619,7 +644,8 @@ a.button { display: inline-flex; align-items: center; padding: 6px 12px; border:
 /* Started and finished per hour or day: colors checked for color blindness on both themes' panels */
 #tpBody, .demand, .sales { --tp-started: #257de0; --tp-completed: #00b894; --tp-cancelled: #f47230; --tp-run: #6a4ce2; }
 #tpBody { transition: opacity 0.15s; }
-@media (prefers-color-scheme: dark) { #tpBody, .demand, .sales { --tp-started: #338ced; --tp-completed: #00a888; --tp-cancelled: #e76624; --tp-run: #9887ef; } }
+:root[data-theme="dark"] :is(#tpBody, .demand, .sales) { --tp-started: #338ced; --tp-completed: #00a888; --tp-cancelled: #e76624; --tp-run: #9887ef; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) :is(#tpBody, .demand, .sales) { --tp-started: #338ced; --tp-completed: #00a888; --tp-cancelled: #e76624; --tp-run: #9887ef; } }
 #tpBody.tp-loading { opacity: 0.55; }
 .tp-charts { position: relative; margin-top: 12px; border-radius: 8px; }
 .tp-title { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 10px 0 2px; }
@@ -696,3 +722,4 @@ a.button { display: inline-flex; align-items: center; padding: 6px 12px; border:
 .stars { color: #f5b301; letter-spacing: 1px; }
 .model-check td { white-space: normal; overflow-wrap: anywhere; vertical-align: top; cursor: default; }
 .model-check .table-wrap { max-height: 360px; overflow: auto; }
+.theme-button { min-width: 36px; padding-left: 8px; padding-right: 8px; font-size: 15px; line-height: 1; }

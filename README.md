@@ -282,6 +282,7 @@ Open **http://localhost:8081/** and log in when the browser asks (`api` / `api-s
 - **export orders as CSV** for a spreadsheet, filtered like the order list but over every order in the database (Orders tab)
 - open **one customer**: everything they ordered, spent, returned and asked, where their running orders are now, and the messages they got (click an e-mail address, or **Customers…** in the Orders tab)
 - see **what is deployed** in Camunda, whether it is still the file this app ships, and read or download any version (Ops tab)
+- switch the dashboard between a **light and a dark theme**, or let it follow the system (the button next to Search; kept in the browser)
 - **check the BPMN and DMN files** for job types without a worker, messages without a key, gateways that can't decide (Ops tab)
 - keep a **fraud blocklist** of addresses and domains that block an order or send it to approval, without a deployment (Ops tab)
 - **ask customers for feedback** after delivery and follow up by DMN: thanks, an apology code or a support case (Support tab)

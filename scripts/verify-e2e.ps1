@@ -2100,6 +2100,11 @@ $mcWarn = Invoke-RestMethod -Uri "$BaseUrl/ops/model-check?severity=WARNING" -He
 Check "filtered by severity, the counts stay whole" (@($mcWarn.findings).Count -eq $mcWarn.counts.WARNING -and @($mcWarn.findings | Where-Object { $_.severity -ne "WARNING" }).Count -eq 0 -and $mcWarn.counts.INFO -eq $mc.counts.INFO)
 Check "an unknown severity is 400" ((Get-StatusCode GET "$BaseUrl/ops/model-check?severity=FATAL") -eq 400)
 
+Write-Host "`n72. Light and dark theme"
+$thHtml = (Invoke-WebRequest -UseBasicParsing -Uri "$BaseUrl/" -Headers $auth).Content
+$thCss = (Invoke-WebRequest -UseBasicParsing -Uri "$BaseUrl/dashboard.css" -Headers $auth).Content
+Check "the header has the theme button; the CSS has a light, a dark and a system theme" ($thHtml -match 'id="themeBtn"' -and $thCss -match ':root\[data-theme="dark"\]' -and $thCss -match ':root\[data-theme="light"\]' -and $thCss -match 'prefers-color-scheme: dark\) \{\s*:root:not\(\[data-theme="light"\]\)')
+
 Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc repairs=$rp1,$rp2,$rp3 heatmap=$hm1 shipping=$sc1 photos=$phRet bulk=$bk1,$bk2,$bk3 tasks=$tk1 rates=$rtOrder messages=$msgOrder variables=$varOrder path=$pathOrder outbox=$nbOrder find=$fdOrder incidents=$icOrder"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."
 if ($script:failures -gt 0) { Write-Host "`n$($script:failures) check(s) FAILED" -ForegroundColor Red; exit 1 }

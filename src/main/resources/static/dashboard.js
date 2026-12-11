@@ -3,6 +3,28 @@
 // with every request to this origin, so fetch() needs no credentials here.
 "use strict";
 
+// ---------- Theme: auto (follows the system), light or dark; kept in this browser ----------
+
+const THEMES = { auto: ["◐", "Theme: like the system. Click for light"], light: ["☀", "Theme: light. Click for dark"], dark: ["☾", "Theme: dark. Click to follow the system"] };
+
+function applyTheme(theme) {
+  if (theme === "light" || theme === "dark") document.documentElement.dataset.theme = theme;
+  else delete document.documentElement.dataset.theme;
+  const [icon, title] = THEMES[THEMES[theme] ? theme : "auto"];
+  const btn = document.getElementById("themeBtn");
+  if (btn) { btn.textContent = icon; btn.title = title; }
+}
+
+function nextTheme() {
+  const order = ["auto", "light", "dark"];
+  const now = localStorage.getItem("theme") || "auto";
+  const next = order[(order.indexOf(now) + 1) % order.length];
+  if (next === "auto") localStorage.removeItem("theme"); else localStorage.setItem("theme", next);
+  applyTheme(next);
+}
+
+applyTheme(localStorage.getItem("theme") || "auto");
+
 const REFRESH_MS = 3000;
 const ORDER_LIMIT = 200; // the list shows the latest orders; the tiles count all of them
 const FINAL = new Set(["COMPLETED", "CANCELLED_NO_STOCK", "REJECTED", "PAYMENT_FAILED", "CANCELLED"]);
@@ -4896,6 +4918,7 @@ function init() {
     const link = e.target.closest("[data-customer]");
     if (link) openCustomer(link.dataset.customer);
   });
+  $("themeBtn").addEventListener("click", nextTheme);
   $("quickBtn").addEventListener("click", openQuick);
   document.addEventListener("keydown", (e) => {
     if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") { e.preventDefault(); openQuick(); }
