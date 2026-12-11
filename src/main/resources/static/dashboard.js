@@ -522,6 +522,114 @@ async function saveProduct(event) {
 
 // ---------- Orders: CSV export ----------
 
+// --- One customer across orders, returns, cases, subscriptions and messages ---
+
+const CUSTOMER_EVENT = { ORDER: "Order", RETURN: "Return", CASE: "Support case", SUBSCRIPTION: "Subscription", MESSAGE: "Message" };
+const CUSTOMER_WHAT = { PLACED: "placed", REQUESTED: "requested", OPENED: "opened", STARTED: "started", CLOSED: "closed" };
+
+function customerLink(email) {
+  return `<button type="button" class="link customer-link" data-customer="${escapeHtml(email)}" title="Everything about this customer">${escapeHtml(email)}</button>`;
+}
+
+/** Opens the dialog on one customer, or (null) on the list to search in. */
+function openCustomer(email) {
+  clearTimeout(state.customerTimer);
+  if (!$("customerDialog").open) $("customerDialog").showModal();
+  if (email) loadCustomer(email);
+  else {
+    $("customerSearch").value = "";
+    $("customerSearch").focus();
+    searchCustomers();
+  }
+}
+
+async function searchCustomers() {
+  const ask = state.customerAsk = {}; // an older answer must not replace a newer one
+  $("customerDialogTitle").textContent = "Customers";
+  try {
+    const found = await api(`/customers?limit=25&q=${encodeURIComponent($("customerSearch").value.trim())}`);
+    if (state.customerAsk !== ask) return;
+    $("customerBody").innerHTML = found.length === 0 ? `<p class="muted">No customer has that in their address.</p>` : `
+      <h3>${$("customerSearch").value.trim() ? "Found" : "Latest to order"}${found.length === 25 ? " (first 25)" : ""}</h3>
+      <ul class="cust-list">${found.map((c) => `
+        <li><span>${customerLink(c.email)}</span>
+          <span class="muted small">${count.format(c.orders)} order${c.orders === 1 ? "" : "s"}${c.running ? `, ${count.format(c.running)} in progress` : ""} · ${eur.format(c.spent)} spent · ${escapeHtml(ago(c.lastOrderAt))}</span></li>`).join("")}</ul>`;
+  } catch (e) {
+    if (state.customerAsk === ask) $("customerBody").innerHTML = `<p class="muted">${escapeHtml(e.message)}</p>`;
+  }
+}
+
+async function loadCustomer(email) {
+  const ask = state.customerAsk = {};
+  $("customerDialogTitle").textContent = "Customer";
+  $("customerBody").innerHTML = `<p class="muted">Loading…</p>`;
+  try {
+    const c = await api(`/customers/one?email=${encodeURIComponent(email)}`);
+    if (state.customerAsk === ask) renderCustomer(c);
+  } catch (e) {
+    if (state.customerAsk === ask) $("customerBody").innerHTML = `<p class="muted">${escapeHtml(e.message)}</p>`;
+  }
+}
+
+function customerOpen(type, id) {
+  return `<button type="button" class="link customer-link order-id" data-cust-open="${escapeHtml(type)}:${escapeHtml(id)}">${escapeHtml(id)}</button>`;
+}
+
+function renderCustomer(c) {
+  const t = c.totals;
+  const tile = (label, value, more) => `<div class="ct-tile"><span class="muted small">${label}</span><strong>${value}</strong>${more ? `<span class="muted small">${more}</span>` : ""}</div>`;
+  const openBadge = { CASE: CASE_STATUS, RETURN: RETURN_STATUS, SUBSCRIPTION: SUBSCRIPTION_STATUS };
+  const openWhat = (o) => (o.type === "CASE" ? TOPICS[o.what] || o.what : o.type === "RETURN" ? REASONS[o.what] || o.what : `every ${formatInterval(o.what)}`);
+  $("customerBody").innerHTML = `
+    <h3 class="email">${escapeHtml(c.email)} <span class="badge">${escapeHtml(c.tier)}</span></h3>
+    <p class="muted small">${c.firstOrderAt ? `First order ${escapeHtml(ago(c.firstOrderAt))}, latest ${escapeHtml(ago(c.lastOrderAt))}` : "No orders yet"}</p>
+    <div class="ct-tiles">
+      ${tile("Orders", count.format(t.orders), `${count.format(t.completed)} completed, ${count.format(t.notCompleted)} not`)}
+      ${tile("Spent", eur.format(t.spent), "completed orders")}
+      ${tile("Refunded", eur.format(t.refunded), `${count.format(t.returns)} return${t.returns === 1 ? "" : "s"}`)}
+      ${tile("Support cases", count.format(t.cases))}
+      ${t.giftCards ? tile("Gift cards", eur.format(t.giftCardBalance), `left on ${count.format(t.giftCards)}`) : ""}
+    </div>
+    <h3>In progress</h3>
+    ${c.running.length === 0 ? `<p class="muted small">No orders in progress.</p>` : `<ul class="cust-list">${c.running.map((o) => `
+      <li><span>${customerOpen("ORDER", o.orderId)} ${badge(o.status)}${o.incident ? `<span class="badge bad">Incident</span>` : ""}<br>
+        <span class="small">${o.steps.length ? `Now at: ${escapeHtml(o.steps.join(", "))}` : "Camunda doesn't show a step right now"}</span></span>
+        <time>${eur.format(o.toPay)} · ${escapeHtml(ago(o.createdAt))}</time></li>`).join("")}</ul>
+      ${c.moreRunning ? `<p class="muted small">and ${count.format(c.moreRunning)} older</p>` : ""}`}
+    ${c.open.length === 0 ? "" : `<h3>Open returns, cases and subscriptions${c.open.length > 5 ? ` (${count.format(c.open.length)})` : ""}</h3>
+      <ul class="cust-list cust-history" tabindex="0" aria-label="Open returns, cases and subscriptions">${c.open.map((o) => `
+        <li><span>${customerOpen(o.type, o.id)} ${badge(o.status, openBadge[o.type])}<br>
+          <span class="small">${CUSTOMER_EVENT[o.type]}: ${escapeHtml(openWhat(o))}</span></span>
+          <time>${escapeHtml(ago(o.since))}</time></li>`).join("")}</ul>`}
+    <h3>History</h3>
+    <ul class="cust-list cust-history" tabindex="0" aria-label="History">${c.history.map((e) => `
+      <li><span>${customerEvent(e)}</span><time title="${escapeHtml(e.at)}">${escapeHtml(dateTime.format(new Date(e.at)))}</time></li>`).join("")}</ul>`;
+}
+
+function customerEvent(e) {
+  const link = customerOpen(e.subjectType, e.id);
+  if (e.type === "MESSAGE") return `Message about ${link}<br><span class="small what">${escapeHtml(e.detail)}</span>`;
+  const known = { ORDER: STATUS, RETURN: RETURN_STATUS, SUBSCRIPTION: SUBSCRIPTION_STATUS }[e.type] || {};
+  const what = CUSTOMER_WHAT[e.what] || (known[e.what] ? known[e.what].label.toLowerCase() : e.what);
+  const detail = !e.detail ? "" : e.what === "PLACED" || e.what === "REFUNDED" ? eur.format(e.detail)
+    : e.type === "RETURN" ? REASONS[e.detail] || e.detail : e.type === "SUBSCRIPTION" ? `every ${formatInterval(e.detail)}`
+    : TOPICS[e.detail] || e.detail;
+  return `${CUSTOMER_EVENT[e.type]} ${link} ${escapeHtml(what)}${detail ? `<span class="what"> · ${escapeHtml(detail)}</span>` : ""}`;
+}
+
+/** The order, return, case or subscription behind a link in the dialog. */
+function openFromCustomer(event) {
+  const button = event.target.closest("[data-cust-open]");
+  if (!button) return;
+  const at = button.dataset.custOpen.indexOf(":");
+  const type = button.dataset.custOpen.slice(0, at), id = button.dataset.custOpen.slice(at + 1);
+  $("customerDialog").close();
+  if (type === "ORDER") { showView("orders"); select(id); }
+  else if (type === "RETURN") selectReturn(id);
+  else if (type === "CASE") selectCase(id);
+  else showView("subscriptions");
+}
+
 /** The dialog starts with the filter and search of the list. */
 function openExport() {
   const form = $("exportForm");
@@ -756,7 +864,7 @@ function renderDetail() {
     ["Last message", order.lastNotification],
     ["Updated", ago(order.updatedAt)],
   ].filter(([, v]) => v);
-  $("dFacts").innerHTML = facts.map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd>`).join("");
+  $("dFacts").innerHTML = facts.map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${k === "Customer" ? customerLink(v) : escapeHtml(v)}</dd>`).join("");
 
   renderOrderReturns(order);
   renderOrderSupport(order);
@@ -1207,7 +1315,7 @@ function renderCaseDetail() {
     ["Last message", c.lastNotification],
     ["Updated", ago(c.updatedAt)],
   ].filter(([, v]) => v);
-  $("cFacts").innerHTML = facts.map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd>`).join("");
+  $("cFacts").innerHTML = facts.map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${k === "Customer" ? customerLink(v) : escapeHtml(v)}</dd>`).join("");
 
   const operate = state.config && c.processInstanceKey;
   $("cOperate").hidden = !operate;
@@ -3284,7 +3392,7 @@ function renderSubscriptions() {
     return `
     <tr>
       <td><span class="order-id">${id}</span><span class="sub" title="${escapeHtml(s.createdAt)}">${escapeHtml(ago(s.createdAt))}</span></td>
-      <td>${escapeHtml(s.customerEmail)}<span class="sub">${escapeHtml(s.customerTier)}</span></td>
+      <td>${customerLink(s.customerEmail)}<span class="sub">${escapeHtml(s.customerTier)}</span></td>
       <td class="num">${eur.format(s.amount)}<span class="sub">${s.items.map((i) => `${escapeHtml(i.quantity)} × ${escapeHtml(i.sku)}`).join(", ")}</span></td>
       <td>${escapeHtml(formatInterval(s.interval))}</td>
       <td>${nextOrderText(s)}</td>
@@ -3812,6 +3920,14 @@ function init() {
     if (order) loadTrial(state.decisionId, order); else $("trialOrder").focus();
   });
   $("trialOrder").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); $("trialFill").click(); } });
+  document.addEventListener("click", (e) => {
+    const link = e.target.closest("[data-customer]");
+    if (link) openCustomer(link.dataset.customer);
+  });
+  $("openCustomers").addEventListener("click", () => openCustomer(null));
+  $("closeCustomer").addEventListener("click", () => $("customerDialog").close());
+  $("customerSearch").addEventListener("input", () => { clearTimeout(state.customerTimer); state.customerTimer = setTimeout(searchCustomers, 250); });
+  $("customerBody").addEventListener("click", openFromCustomer);
   $("exportOrders").addEventListener("click", openExport);
   $("closeExport").addEventListener("click", () => $("exportDialog").close());
   $("cancelExport").addEventListener("click", () => $("exportDialog").close());

@@ -22,4 +22,7 @@ public interface SupportCaseRepository extends JpaRepository<SupportCaseEntity, 
   @Lock(LockModeType.PESSIMISTIC_WRITE)
   @Query("select c from SupportCaseEntity c where c.caseId = :caseId")
   Optional<SupportCaseEntity> findForUpdate(@Param("caseId") String caseId);
+
+  @org.springframework.data.jpa.repository.Query("select c from SupportCaseEntity c where lower(c.customerEmail) = :email order by c.createdAt desc")
+  List<SupportCaseEntity> ofCustomer(@org.springframework.data.repository.query.Param("email") String email);
 }

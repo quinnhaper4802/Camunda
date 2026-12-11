@@ -64,4 +64,26 @@ public interface OrderRepository extends JpaRepository<OrderEntity, String> {
   @Lock(LockModeType.PESSIMISTIC_WRITE)
   @Query("select o from OrderEntity o where o.orderId = :orderId")
   Optional<OrderEntity> findForUpdate(@Param("orderId") String orderId);
+
+  /** Rows of [customer (lower case), orders, paid in completed orders, orders in progress, latest order at]. */
+  @Query("select lower(o.customerEmail), count(o), "
+      + "sum(case when o.status = com.example.orders.order.OrderStatus.COMPLETED then coalesce(o.total, o.amount) else 0 end), "
+      + "sum(case when o.status in :finished then 0 else 1 end), max(o.createdAt) "
+      + "from OrderEntity o where lower(o.customerEmail) like :like escape '!' "
+      + "group by lower(o.customerEmail) order by max(o.createdAt) desc")
+  List<Object[]> customers(@Param("like") String like,
+      @Param("finished") java.util.Collection<OrderStatus> finished, Pageable pageable);
+
+  /** Rows of [status, number of orders, sum of what they pay] of one customer (lower case). */
+  @Query("select o.status, count(o), sum(coalesce(o.total, o.amount)) from OrderEntity o "
+      + "where lower(o.customerEmail) = :email group by o.status")
+  List<Object[]> countAndSumByStatusOf(@Param("email") String email);
+
+  @Query("select o from OrderEntity o where lower(o.customerEmail) = :email order by o.createdAt desc")
+  List<OrderEntity> ofCustomer(@Param("email") String email, Pageable pageable);
+
+  @Query("select o from OrderEntity o where lower(o.customerEmail) = :email and o.status not in :finished "
+      + "order by o.createdAt desc")
+  List<OrderEntity> runningOfCustomer(@Param("email") String email,
+      @Param("finished") java.util.Collection<OrderStatus> finished, Pageable pageable);
 }

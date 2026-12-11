@@ -16,4 +16,8 @@ public interface GiftCardRepository extends JpaRepository<GiftCardEntity, String
   Optional<GiftCardEntity> findForUpdate(@Param("code") String code);
 
   List<GiftCardEntity> findAllByOrderByCreatedAtDesc();
+
+  /** One row: [number of cards this address received, what is left on them]. */
+  @Query("select count(g), coalesce(sum(g.balance), 0) from GiftCardEntity g where lower(g.recipientEmail) = :email")
+  List<Object[]> receivedBy(@Param("email") String email);
 }

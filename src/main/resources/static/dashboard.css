@@ -255,6 +255,19 @@ td .sub.warn-text { color: var(--warn); }
 dialog { border: none; border-radius: 14px; padding: 0; width: min(620px, calc(100vw - 32px)); background: var(--panel); color: var(--text); box-shadow: 0 20px 50px rgba(0, 0, 0, 0.25); }
 dialog::backdrop { background: rgba(15, 20, 25, 0.45); }
 dialog form { padding: 20px 22px; }
+dialog.wide { width: min(820px, calc(100vw - 32px)); }
+.customer { padding: 20px 22px; }
+.customer h3 { margin: 18px 0 6px; font-size: 14px; }
+.customer > input[type="search"] { width: 100%; }
+.customer h3.email { overflow-wrap: anywhere; text-transform: none; letter-spacing: 0; font-size: 16px; color: var(--text); }
+.cust-list { list-style: none; margin: 0; padding: 0; }
+.cust-list li { display: flex; justify-content: space-between; align-items: baseline; gap: 4px 12px; flex-wrap: wrap; padding: 7px 0; border-bottom: 1px solid var(--border); }
+.cust-list li > span:first-child { flex: 1 1 260px; min-width: 0; overflow-wrap: anywhere; }
+.cust-list time { color: var(--muted); font-size: 12.5px; white-space: nowrap; }
+.cust-list .what { color: var(--muted); }
+.cust-list .badge { margin-left: 6px; }
+.cust-history { max-height: 320px; overflow: auto; }
+button.link.customer-link { padding: 0; font: inherit; text-align: left; overflow-wrap: anywhere; }
 .dialog-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; }
 .label { font-size: 12.5px; font-weight: 600; margin: 14px 0 6px; }
 .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 14px; }

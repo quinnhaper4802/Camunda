@@ -16,4 +16,7 @@ public interface SubscriptionRepository extends JpaRepository<SubscriptionEntity
   @Lock(LockModeType.PESSIMISTIC_WRITE)
   @Query("select s from SubscriptionEntity s where s.subscriptionId = :id")
   Optional<SubscriptionEntity> findForUpdate(@Param("id") String id);
+
+  @org.springframework.data.jpa.repository.Query("select s from SubscriptionEntity s where lower(s.customerEmail) = :email order by s.createdAt desc")
+  java.util.List<SubscriptionEntity> ofCustomer(@org.springframework.data.repository.query.Param("email") String email);
 }

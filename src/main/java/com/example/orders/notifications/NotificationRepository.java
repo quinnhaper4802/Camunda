@@ -22,4 +22,7 @@ public interface NotificationRepository extends JpaRepository<NotificationEntity
 
   @Query("select n.subjectType, n.template, count(n), sum(n.duplicates) from NotificationEntity n group by n.subjectType, n.template")
   List<Object[]> countByTemplate();
+
+  @org.springframework.data.jpa.repository.Query("select n from NotificationEntity n where lower(n.recipient) = :email order by n.sentAt desc")
+  List<NotificationEntity> sentTo(@org.springframework.data.repository.query.Param("email") String email, Pageable pageable);
 }

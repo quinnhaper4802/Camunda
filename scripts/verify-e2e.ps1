@@ -1647,6 +1647,39 @@ $tpTokyo = Invoke-RestMethod -Uri "$BaseUrl/ops/throughput/order-process?window=
 Check "days start at midnight in the caller's time zone" ((Get-Stamp $tpWeek.buckets[2].from) -like "*T00:00:00.000Z" -and (Get-Stamp $tpTokyo.buckets[2].from) -like "*T15:00:00.000Z")
 Check "an unknown process, window or time zone is refused" ((Get-StatusCode GET "$BaseUrl/ops/throughput/nope") -eq 404 -and (Get-StatusCode GET "$BaseUrl/ops/throughput/order-process?window=YEAR") -eq 400 -and (Get-StatusCode GET "$BaseUrl/ops/throughput/order-process?zone=Mars/Base") -eq 400)
 
+Write-Host "`n50. One customer across orders, returns and messages"
+$cuName = "customer-$(Get-Random -Maximum 99999999)"
+$cuEmail = "$cuName@example.com"
+$cuDone = New-Order @{ customerEmail = $cuEmail; amount = 40; items = $item }
+$cuRun = New-Order @{ customerEmail = $cuEmail.ToUpper().Replace("EXAMPLE.COM", "example.com"); customerTier = "VIP"; amount = 60; items = $item }
+foreach ($id in $cuDone, $cuRun) { Wait-Order $id { param($o) Has-Step $o "ReceiveTask_AwaitDelivery" } | Out-Null }
+Post-Action $cuDone "delivery-confirmed"
+Wait-Order $cuDone { param($o) $o.order.status -eq "COMPLETED" } | Out-Null
+function Get-Customer($address) { Invoke-RestMethod -Uri "$BaseUrl/customers/one?email=$([uri]::EscapeDataString($address))" -Headers $auth }
+$cu = Get-Customer $cuEmail
+Check "two orders, one address in two spellings: one customer" ($cu.email -eq $cuEmail -and $cu.totals.orders -eq 2 -and $cu.totals.completed -eq 1 -and $cu.totals.running -eq 1 -and $cu.tier -eq "VIP")
+$cuPaid = (Get-Order $cuDone).order
+$cuPaid = if ($null -ne $cuPaid.total) { $cuPaid.total } else { $cuPaid.amount }
+Check "spent is what the completed order paid ($cuPaid)" ([double]$cu.totals.spent -eq [double]$cuPaid)
+Check "the running order says where it is in Camunda: $($cu.running[0].steps -join ', ')" (@($cu.running).Count -eq 1 -and $cu.running[0].orderId -eq $cuRun -and @($cu.running[0].steps).Count -ge 1 -and -not $cu.running[0].incident)
+$cuFound = @(Invoke-RestMethod -Uri "$BaseUrl/customers?q=$($cuName.ToUpper())" -Headers $auth)
+Check "found by part of the address" ($cuFound.Count -eq 1 -and $cuFound[0].email -eq $cuEmail -and $cuFound[0].orders -eq 2 -and $cuFound[0].running -eq 1)
+$cuReturn = (Invoke-RestMethod -Method Post -Uri "$BaseUrl/orders/$cuDone/returns" -Headers $auth -ContentType "application/json" -Body '{"reason":"DAMAGED"}').returnId
+$cu = Get-Customer $cuEmail
+Check "a new return is open" (@($cu.open | Where-Object { $_.type -eq "RETURN" -and $_.id -eq $cuReturn -and $_.orderId -eq $cuDone }).Count -eq 1)
+$cuDeadline = (Get-Date).AddSeconds(60)
+do { Start-Sleep -Milliseconds 1000; $cuCode = Get-StatusCode POST "$BaseUrl/returns/$cuReturn/item-received" } while ($cuCode -ge 400 -and (Get-Date) -lt $cuDeadline)
+do { Start-Sleep -Milliseconds 1000; $cuCode = Get-StatusCode POST "$BaseUrl/returns/$cuReturn/inspection" '{"accepted":true,"condition":"DAMAGED"}' } while ($cuCode -ge 400 -and (Get-Date) -lt $cuDeadline)
+Post-Action $cuRun "delivery-confirmed"
+Wait-Order $cuRun { param($o) $o.order.status -eq "COMPLETED" } | Out-Null
+do { Start-Sleep -Milliseconds 1000; $cu = Get-Customer $cuEmail } while (@($cu.open).Count -gt 0 -and (Get-Date) -lt $cuDeadline)
+Check "accepted: refunded, and nothing is open or in progress any more" ([double]$cu.totals.refunded -gt 0 -and @($cu.open).Count -eq 0 -and @($cu.running).Count -eq 0)
+$cuTimes = @($cu.history | ForEach-Object { if ($_.at -is [DateTime]) { $_.at.ToUniversalTime() } else { [DateTimeOffset]::Parse($_.at).UtcDateTime } })
+$cuSorted = $true; for ($i = 1; $i -lt $cuTimes.Count; $i++) { if ($cuTimes[$i] -gt $cuTimes[$i - 1]) { $cuSorted = $false } }
+$cuTypes = @($cu.history | ForEach-Object { "$($_.type)/$($_.what)" })
+Check "the history has the orders, the return and the messages, newest first" ($cuSorted -and $cuTypes -contains "ORDER/PLACED" -and $cuTypes -contains "ORDER/COMPLETED" -and $cuTypes -contains "RETURN/REFUNDED" -and @($cu.history | Where-Object { $_.type -eq "MESSAGE" }).Count -ge 2)
+Check "an unknown address is 404, none or an oversized limit 400" ((Get-StatusCode GET "$BaseUrl/customers/one?email=nobody-$cuName@example.com") -eq 404 -and (Get-StatusCode GET "$BaseUrl/customers/one?email=") -eq 400 -and (Get-StatusCode GET "$BaseUrl/customers?limit=500") -eq 400)
+
 Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc repairs=$rp1,$rp2,$rp3 heatmap=$hm1 shipping=$sc1 photos=$phRet bulk=$bk1,$bk2,$bk3 tasks=$tk1 rates=$rtOrder messages=$msgOrder variables=$varOrder path=$pathOrder outbox=$nbOrder find=$fdOrder incidents=$icOrder"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."
 if ($script:failures -gt 0) { Write-Host "`n$($script:failures) check(s) FAILED" -ForegroundColor Red; exit 1 }

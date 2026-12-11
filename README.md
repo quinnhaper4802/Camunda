@@ -147,6 +147,7 @@ support-case:     (customer complained) → [Tell customer: we're on it]
 | Waiting longer than usual: active element instances per step type, each step's completed runs as its baseline (`newElementInstanceSearchRequest` with state, type, element and end date filters) | `process/SlowSteps.java`, `api/SlowStepsController.java` |
 | Incidents by cause: every open incident (`newIncidentSearchRequest` with state ACTIVE, paged with the `after` cursor), grouped by process, step, error type and the message without ids and stack trace; each version's BPMN for the step names | `process/IncidentGroups.java`, `api/IncidentController.java` |
 | Started and finished per hour or day: only the totals of process instance searches with `startDate` and `endDate` ranges; what was in progress is worked out back from now | `process/Throughput.java`, `api/ThroughputController.java` |
+| One customer across orders, returns, cases, subscriptions and messages: the app's tables, plus where each running order is right now (active element instances and incidents) | `customers/CustomerService.java`, `api/CustomerController.java` |
 | Try a decision: any version evaluated with your own inputs, or two versions compared (`newEvaluateDecisionCommand().decisionKey(...)`); the variables it needs read from the DMN, example values from the instance that evaluated it last | `process/DecisionTrial.java`, `api/DecisionController.java` |
 | Timers: timer definitions from each version's BPMN, the element they wait on from the element instance search, expressions evaluated with the instance's variables | `process/TimerSchedule.java`, `api/TimerController.java` |
 | Cluster: status, topology and usage metrics (`newStatusRequest`, `newTopologyRequest`, `newUsageMetricsRequest`), the client's configuration (`CamundaClient.getConfiguration()`) | `process/ClusterInfo.java`, `api/ClusterController.java` |
@@ -246,6 +247,7 @@ Open **http://localhost:8081/** and log in when the browser asks (`api` / `api-s
 - see which instances are **waiting longer than usual** in a step, judged by that step's own history (Ops tab)
 - group every open **incident by its cause**, see the instances each one stops and retry the orders among them in one go (Ops tab)
 - **export orders as CSV** for a spreadsheet, filtered like the order list but over every order in the database (Orders tab)
+- open **one customer**: everything they ordered, spent, returned and asked, where their running orders are now, and the messages they got (click an e-mail address, or **Customers…** in the Orders tab)
 - **try a decision** with inputs of your own, on any version, or compare what two versions decide (Decisions tab)
 - see **how many instances started and finished** per hour or day, and whether work piles up (Heatmap tab)
 - see the **timers** waiting in running instances (Ops tab, and per order) and when each fires
@@ -265,6 +267,17 @@ The dashboard uses the same REST API as everyone else. Because the browser remem
 - The list in the dashboard holds the latest 200 orders; the export runs the same filter in the database over all of them. Rows are written while they are read, so a big export doesn't have to fit in memory.
 - Days count in your browser's time zone (`zone`), and the times in the file are in that zone too.
 - The file is UTF-8 with a byte order mark, so Excel shows accents correctly. Text that starts with `=`, `+`, `-` or `@` gets an apostrophe in front: a customer can't smuggle a formula into your spreadsheet through an e-mail address.
+
+### Customers
+
+**Customers…** in the Orders tab finds a customer by part of their e-mail address. Clicking the customer of an order, case or subscription opens the same page for them:
+
+- orders placed, what the completed ones paid, refunds from returns, support cases, and what is left on gift cards they received;
+- their orders in progress with the step each one is at **right now**, read from Camunda (the latest 10), and whether it has an incident;
+- open returns, cases and subscriptions, with links;
+- a history of the latest 50 orders, the returns, cases and subscriptions, and the messages that were sent, newest first.
+
+There is no customer table: a customer is an e-mail address, whatever its upper and lower case. The tier is the one on their latest order. "Spent" does not subtract refunds, and goodwill refunds from support cases are listed with the case, not under "Refunded".
 
 ## Inventory
 
@@ -787,6 +800,8 @@ The first order is placed right away. Requests are messages correlated by `subsc
 | `GET /orders?limit=20` | Latest orders from the database (limit 1-200) | 200, 400 |
 | `GET /orders/stats` | Counts per status, in progress, completed, not completed and revenue over **all** orders (computed by the database) | 200 |
 | `GET /orders/export.csv?status=all&q=&from=&to=&zone=UTC` | Orders as a CSV file, newest first. `status`: all, running, completed, failed, backorder; `q`: part of the id, e-mail, source or status; `from`/`to`: days (yyyy-MM-dd, both included) in `zone`. `GET /orders/export/count` with the same parameters says how many | 200, 400 |
+| `GET /customers?q=&limit=25` | Customers whose e-mail address contains `q`, the latest to order first (limit 1-100) | 200, 400 |
+| `GET /customers/one?email=` | One customer: totals, running orders with their step in Camunda, what is open, and a history | 200, 400, 404 |
 | `GET /orders/{id}` | The order record plus live process status (active steps, incidents) from Camunda | 200, 404 |
 | `POST /orders/{id}/delivery-confirmed` | Publishes the `DeliveryConfirmed` message | 202, 404, 409 if the order already ended |
 | `POST /orders/{id}/address` | Body `{"address": "..."}` (max 300 characters): publishes `AddressChangeRequested`, the order applies it unless the parcel already left | 202, 400, 404, 409 if the order ended or the parcel is already with the carrier |

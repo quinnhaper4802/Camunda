@@ -59,6 +59,7 @@
             <button type="button" class="chip" data-filter="backorder" title="Orders waiting for out-of-stock items to be restocked">Waiting for restock</button>
           </div>
           <input type="search" id="search" placeholder="Search order, email, status…" aria-label="Search orders">
+          <button type="button" id="openCustomers" title="Find a customer: their orders, returns, cases, subscriptions and messages">Customers…</button>
           <button type="button" id="exportOrders" title="Download orders as a CSV file for a spreadsheet">Export…</button>
         </div>
         <div class="table-wrap">
@@ -975,6 +976,17 @@
         <button type="submit" class="danger" id="submitRecall">Recall product</button>
       </div>
     </form>
+  </dialog>
+
+  <dialog id="customerDialog" class="wide" aria-labelledby="customerDialogTitle">
+    <div class="customer">
+      <div class="dialog-head">
+        <h2 id="customerDialogTitle">Customers</h2>
+        <button type="button" class="icon" id="closeCustomer" aria-label="Close">×</button>
+      </div>
+      <input type="search" id="customerSearch" maxlength="100" placeholder="Part of an e-mail address" aria-label="Find a customer">
+      <div id="customerBody" aria-live="polite"></div>
+    </div>
   </dialog>
 
   <dialog id="exportDialog" aria-labelledby="exportDialogTitle">

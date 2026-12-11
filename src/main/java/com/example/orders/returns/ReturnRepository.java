@@ -22,4 +22,8 @@ public interface ReturnRepository extends JpaRepository<ReturnEntity, String> {
   @Lock(LockModeType.PESSIMISTIC_WRITE)
   @Query("select r from ReturnEntity r where r.returnId = :returnId")
   Optional<ReturnEntity> findForUpdate(@Param("returnId") String returnId);
+
+  @org.springframework.data.jpa.repository.Query("select r from ReturnEntity r where r.orderId in "
+      + "(select o.orderId from OrderEntity o where lower(o.customerEmail) = :email) order by r.createdAt desc")
+  List<ReturnEntity> ofCustomer(@org.springframework.data.repository.query.Param("email") String email);
 }
