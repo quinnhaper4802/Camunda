@@ -1,11 +1,14 @@
 package com.example.orders.inventory;
 
+import com.example.orders.inventory.StockMovementEntity.Kind;
 import com.example.orders.inventory.StockReservationEntity.Status;
+import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -20,10 +23,12 @@ public class InventoryService {
 
   private final ProductRepository products;
   private final StockReservationRepository reservations;
+  private final StockMovementRepository movements;
 
-  public InventoryService(ProductRepository products, StockReservationRepository reservations) {
+  public InventoryService(ProductRepository products, StockReservationRepository reservations, StockMovementRepository movements) {
     this.products = products;
     this.reservations = reservations;
+    this.movements = movements;
   }
 
   /** Result of reserving one order line. {@code restockNeeded}: start a restock for the SKU now. */
@@ -37,6 +42,13 @@ public class InventoryService {
   /** A product as shown in the API and dashboard. */
   public record ProductView(String sku, String name, int stock, int reserved, int reorderLevel,
       int reorderQuantity, boolean restockRequested, String status, int quarantined) {}
+
+  /** One change of the stock. {@code quarantined}: units that went to quarantine instead of the shelf. */
+  public record Movement(long id, Instant at, String kind, int change, int stockBefore, int stockAfter, int quarantined,
+      String reference) {}
+
+  /** {@code total}: how many movements there are; {@code stock}: what is on the shelf now. */
+  public record Movements(String sku, String name, int stock, long total, List<Movement> movements) {}
 
   /** One order line's reservation as shown in the API and dashboard. */
   public record ReservationView(int lineNo, String sku, int quantity, Status status, String reason) {}
@@ -65,6 +77,7 @@ public class InventoryService {
     }
 
     product.setStock(product.getStock() - quantity);
+    moved(product, Kind.RESERVED, product.getStock() + quantity, 0, orderId);
     reservations.save(new StockReservationEntity(orderId, lineNo, sku, quantity, Status.RESERVED, null));
 
     boolean restockNeeded = !product.isDiscontinued()
@@ -100,19 +113,35 @@ public class InventoryService {
   public int release(String orderId) {
     List<StockReservationEntity> held = reservations.findByOrderIdAndStatus(orderId, Status.RESERVED);
     for (StockReservationEntity r : held) {
-      products.findForUpdate(r.getSku()).ifPresent(p -> putBack(p, r.getQuantity()));
+      products.findForUpdate(r.getSku()).ifPresent(p -> putBack(p, r.getQuantity(), Kind.RELEASED, orderId));
       r.setStatus(Status.RELEASED);
     }
     return held.size();
   }
 
   /** Units coming back to the warehouse: sellable stock, or quarantine if the product was recalled. */
-  private static void putBack(ProductEntity product, int units) {
+  private void putBack(ProductEntity product, int units, Kind kind, String reference) {
+    int before = product.getStock();
     if (product.isRecalled()) {
       product.addQuarantined(units);
     } else {
-      product.setStock(product.getStock() + units);
+      product.setStock(before + units);
     }
+    moved(product, kind, before, product.isRecalled() ? units : 0, reference);
+  }
+
+  /** Writes a change down in the transaction that makes it, so the history can't differ from the stock. */
+  private void moved(ProductEntity product, Kind kind, int before, int quarantined, String reference) {
+    movements.save(new StockMovementEntity(product.getSku(), kind, before, product.getStock(), quarantined, reference));
+  }
+
+  /** The latest changes of a product's stock, the last one first. */
+  @Transactional(readOnly = true)
+  public Movements movements(String sku, int limit) {
+    ProductEntity product = products.findById(sku).orElseThrow(() -> new ProductNotFoundException(sku));
+    return new Movements(sku, product.getName(), product.getStock(), movements.countBySku(sku),
+        movements.findBySkuOrderByIdDesc(sku, PageRequest.of(0, limit)).stream().map(m -> new Movement(m.getId(), m.getAt(), m.getKind(),
+            m.getStockAfter() - m.getStockBefore(), m.getStockBefore(), m.getStockAfter(), m.getQuarantined(), m.getReference())).toList());
   }
 
   /** The order shipped: its reserved stock has left the warehouse for good. */
@@ -134,7 +163,7 @@ public class InventoryService {
     Map<String, Integer> added = new java.util.LinkedHashMap<>();
     for (StockReservationEntity r : reservations.findByOrderIdAndStatus(orderId, Status.COMMITTED)) {
       products.findForUpdate(r.getSku()).ifPresent(p -> {
-        putBack(p, r.getQuantity());
+        putBack(p, r.getQuantity(), Kind.RETURNED, orderId);
         if (!p.isRecalled()) {
           added.merge(r.getSku(), r.getQuantity(), Integer::sum);
         }
@@ -173,6 +202,9 @@ public class InventoryService {
     int units = product.getStock();
     product.addQuarantined(units);
     product.setStock(0);
+    if (units > 0) {
+      moved(product, Kind.QUARANTINED, units, units, null);
+    }
     LOG.info("[inventory] {} quarantined {} units", sku, units);
     return units;
   }
@@ -212,7 +244,7 @@ public class InventoryService {
     if (purchaseOrderId != null && purchaseOrderId.equals(product.getLastPurchaseOrderId())) {
       return product.getStock();
     }
-    putBack(product, quantity); // a delivery that arrives after a recall goes straight to quarantine
+    putBack(product, quantity, Kind.DELIVERED, purchaseOrderId); // a delivery that arrives after a recall goes straight to quarantine
     product.setLastPurchaseOrderId(purchaseOrderId);
     product.setRestockRequested(false);
     return product.getStock();
@@ -244,9 +276,16 @@ public class InventoryService {
    */
   @Transactional
   public ProductView save(String sku, String name, int stock, int reorderLevel, int reorderQuantity) {
+    return save(sku, name, stock, reorderLevel, reorderQuantity, null);
+  }
+
+  /** {@code by}: who does this, for the stock history. */
+  @Transactional
+  public ProductView save(String sku, String name, int stock, int reorderLevel, int reorderQuantity, String by) {
     ProductEntity product = products.findForUpdate(sku).orElse(null);
     if (product == null) {
       product = products.save(new ProductEntity(sku, name, stock, reorderLevel, reorderQuantity));
+      moved(product, Kind.CREATED, 0, 0, by);
     } else if (product.isRecalled()) {
       if (stock != product.getStock() || reorderLevel != product.getReorderLevel()
           || reorderQuantity != product.getReorderQuantity()) {
@@ -255,7 +294,11 @@ public class InventoryService {
       product.setName(name);
     } else {
       product.setName(name);
+      int before = product.getStock();
       product.setStock(stock);
+      if (before != stock) {
+        moved(product, Kind.CORRECTED, before, 0, by);
+      }
       product.setReorderLevel(reorderLevel);
       product.setReorderQuantity(reorderQuantity);
     }

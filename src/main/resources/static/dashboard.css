@@ -647,3 +647,6 @@ a.button { display: inline-flex; align-items: center; padding: 6px 12px; border:
 .compare th .sub { display: block; font-weight: 400; }
 .compare .one-side { background: var(--hover); }
 #dCompareBody .table-wrap { margin-top: 8px; max-height: 420px; }
+.movements td { white-space: normal; vertical-align: top; }
+.movements button.link { padding: 0; font: inherit; }
+#stockBody .table-wrap { max-height: 60vh; }

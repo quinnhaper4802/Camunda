@@ -176,4 +176,43 @@ class InventoryServiceTest {
     assertThat(inventory.reservations("ORD-B4")).extracting(InventoryService.ReservationView::status)
         .containsExactly(Status.RESERVED, Status.RESERVED);
   }
+
+  // ---------- Stock history ----------
+
+  @Test
+  void everyChangeOfTheStockIsWrittenDownWithItsReason() {
+    inventory.save("LEDGER", "Ledger", 20, 0, 10, "anna");
+    inventory.reserve("ORD-L1", 1, "LEDGER", 5);
+    inventory.reserve("ORD-L1", 1, "LEDGER", 5); // retried job: no second movement
+    inventory.reserve("ORD-L2", 1, "LEDGER", 99); // not enough: nothing moved
+    inventory.release("ORD-L1");
+    inventory.reserve("ORD-L3", 1, "LEDGER", 2);
+    inventory.commit("ORD-L3");
+    inventory.returnToStock("ORD-L3");
+    inventory.addStock("LEDGER", 10, "PO-9");
+    inventory.addStock("LEDGER", 10, "PO-9"); // booked already
+    inventory.save("LEDGER", "Renamed", 30, 1, 10, "anna"); // same stock
+    inventory.save("LEDGER", "Renamed", 25, 1, 10, "anna");
+    inventory.markRecalled("LEDGER");
+    inventory.reserve("ORD-L4", 1, "LEDGER", 1);
+    inventory.quarantineShelfStock("LEDGER");
+    inventory.addStock("LEDGER", 10, "PO-10"); // straight to quarantine
+
+    var history = inventory.movements("LEDGER", 50);
+    assertThat(history.movements()).extracting(InventoryService.Movement::kind, InventoryService.Movement::change,
+        InventoryService.Movement::stockAfter, InventoryService.Movement::quarantined, InventoryService.Movement::reference).containsExactly(
+        org.assertj.core.groups.Tuple.tuple("DELIVERED", 0, 0, 10, "PO-10"),
+        org.assertj.core.groups.Tuple.tuple("QUARANTINED", -25, 0, 25, null),
+        org.assertj.core.groups.Tuple.tuple("CORRECTED", -5, 25, 0, "anna"),
+        org.assertj.core.groups.Tuple.tuple("DELIVERED", 10, 30, 0, "PO-9"),
+        org.assertj.core.groups.Tuple.tuple("RETURNED", 2, 20, 0, "ORD-L3"),
+        org.assertj.core.groups.Tuple.tuple("RESERVED", -2, 18, 0, "ORD-L3"),
+        org.assertj.core.groups.Tuple.tuple("RELEASED", 5, 20, 0, "ORD-L1"),
+        org.assertj.core.groups.Tuple.tuple("RESERVED", -5, 15, 0, "ORD-L1"),
+        org.assertj.core.groups.Tuple.tuple("CREATED", 20, 20, 0, "anna"));
+    assertThat(history.stock()).isEqualTo(history.movements().get(0).stockAfter());
+    assertThat(inventory.movements("LEDGER", 2).movements()).hasSize(2);
+    assertThat(inventory.movements("LEDGER", 2).total()).isEqualTo(9);
+    assertThatThrownBy(() -> inventory.movements("NOPE", 2)).isInstanceOf(ProductNotFoundException.class);
+  }
 }

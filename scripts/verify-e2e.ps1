@@ -1894,6 +1894,27 @@ Check "a delivered order has none" (-not $fcDone.available -and $fcDone.message 
 Check "unknown order: 404" ((Get-StatusCode GET "$BaseUrl/orders/ORD-NOPE/forecast") -eq 404)
 Post-Action $fcOrder "delivery-confirmed"
 
+Write-Host "`n61. Stock history"
+$smSku = "E2E-SM-$(Get-Random -Maximum 99999999)"
+function Set-HistoryProduct($stock) {
+  Invoke-RestMethod -Method Put -Uri "$BaseUrl/inventory/$smSku" -Headers $auth -ContentType "application/json" -Body (@{ name = "E2E product (history)"; stock = $stock; reorderLevel = 0; reorderQuantity = 0 } | ConvertTo-Json) | Out-Null
+}
+Set-HistoryProduct 20
+Set-HistoryProduct 20
+$smKept = New-Order @{ customerEmail = "history-$(Get-Random -Maximum 99999999)@example.com"; customerTier = "VIP"; amount = 30; items = @(@{ sku = $smSku; quantity = 3 }) }
+Wait-Order $smKept { param($o) Has-Step $o "ReceiveTask_AwaitDelivery" } | Out-Null
+$smBack = New-Order @{ customerEmail = "history-$(Get-Random -Maximum 99999999)@example.com"; amount = 30; paymentMethod = "DECLINED-CARD"; items = @(@{ sku = $smSku; quantity = 5 }) }
+Wait-Order $smBack { param($o) $o.order.status -eq "PAYMENT_FAILED" } | Out-Null
+Set-HistoryProduct 10
+$sm = Invoke-RestMethod -Uri "$BaseUrl/inventory/$smSku/movements" -Headers $auth
+$smSeen = @($sm.movements | ForEach-Object { "$($_.kind) $($_.change) $($_.stockAfter)" }) -join ", "
+Check "every change, the last first; saving the same stock is none" ($smSeen -eq "CORRECTED -7 10, RELEASED 5 17, RESERVED -5 12, RESERVED -3 17, CREATED 20 20") $smSeen
+Check "with the order or the person behind it" ($sm.movements[0].reference -eq "api" -and $sm.movements[1].reference -eq $smBack -and $sm.movements[3].reference -eq $smKept)
+$smChain = $true; for ($i = 1; $i -lt $sm.movements.Count; $i++) { if ($sm.movements[$i].stockAfter -ne $sm.movements[$i - 1].stockBefore) { $smChain = $false } }
+Check "each starts where the one before ended, the last one is the stock" ($smChain -and $sm.movements[0].stockAfter -eq $sm.stock -and $sm.total -eq 5 -and @((Invoke-RestMethod -Uri "$BaseUrl/inventory/$smSku/movements?limit=2" -Headers $auth).movements).Count -eq 2)
+Check "unknown product: 404; limit out of range: 400" ((Get-StatusCode GET "$BaseUrl/inventory/E2E-NOPE/movements") -eq 404 -and (Get-StatusCode GET "$BaseUrl/inventory/$smSku/movements?limit=0") -eq 400)
+Post-Action $smKept "delivery-confirmed"
+
 Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc repairs=$rp1,$rp2,$rp3 heatmap=$hm1 shipping=$sc1 photos=$phRet bulk=$bk1,$bk2,$bk3 tasks=$tk1 rates=$rtOrder messages=$msgOrder variables=$varOrder path=$pathOrder outbox=$nbOrder find=$fdOrder incidents=$icOrder"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."
 if ($script:failures -gt 0) { Write-Host "`n$($script:failures) check(s) FAILED" -ForegroundColor Red; exit 1 }

@@ -61,7 +61,7 @@ class InventoryApiTest {
 
   @Test
   void savesAProduct() throws Exception {
-    when(inventory.save("SKU-1", "Mouse", 8, 10, 50)).thenReturn(MOUSE);
+    when(inventory.save("SKU-1", "Mouse", 8, 10, 50, "api")).thenReturn(MOUSE);
     mvc.perform(put("/inventory/SKU-1").with(auth()).contentType(MediaType.APPLICATION_JSON)
             .content("{\"name\": \" Mouse \", \"stock\": 8, \"reorderLevel\": 10, \"reorderQuantity\": 50}"))
         .andExpect(status().isOk())
@@ -70,7 +70,7 @@ class InventoryApiTest {
 
   @Test
   void changingTheStockOfARecalledProductReturns409() throws Exception {
-    when(inventory.save("SKU-1", "Mouse", 8, 10, 50))
+    when(inventory.save("SKU-1", "Mouse", 8, 10, 50, "api"))
         .thenThrow(new com.example.orders.inventory.ProductRecalledException("SKU-1"));
     mvc.perform(put("/inventory/SKU-1").with(auth()).contentType(MediaType.APPLICATION_JSON)
             .content("{\"name\": \"Mouse\", \"stock\": 8, \"reorderLevel\": 10, \"reorderQuantity\": 50}"))

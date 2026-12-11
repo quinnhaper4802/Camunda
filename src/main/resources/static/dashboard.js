@@ -331,6 +331,7 @@ function renderInventory() {
         <button type="button" data-restock="${escapeHtml(p.sku)}" ${canRestock ? "" : "disabled"}
           title="${canRestock ? "Start the restock process now" : recalled ? "Recalled" : p.restockRequested ? "A restock is already running" : "Discontinued"}">Restock</button>
         <button type="button" data-edit="${escapeHtml(p.sku)}">Edit</button>
+        <button type="button" data-history="${escapeHtml(p.sku)}" title="Every change of this product's stock, and why">History</button>
         <button type="button" class="danger-outline" data-recall="${escapeHtml(p.sku)}" ${recalled ? "disabled" : ""}
           title="${recalled ? "Already recalled" : "Recall this product: stop its running orders, free returns for delivered ones"}">Recall</button>
       </div></td>
@@ -1536,6 +1537,38 @@ function loadOps() {
   loadIncidents();
   loadResources();
   if (!state.ratesDirty) loadRates();
+}
+
+// ---------- Inventory: stock history ----------
+
+const MOVEMENT = {
+  CREATED: "Product created", RESERVED: "Reserved for an order", RELEASED: "Put back, the order didn't go through",
+  RETURNED: "Returned item back on the shelf", DELIVERED: "Supplier delivered", CORRECTED: "Corrected by hand", QUARANTINED: "Recalled, moved to quarantine",
+};
+
+function openStockHistory(sku) {
+  $("stockDialogTitle").textContent = `Stock history of ${sku}`;
+  $("stockBody").innerHTML = `<p class="muted small">Loading…</p>`;
+  if (!$("stockDialog").open) $("stockDialog").showModal();
+  api(`/inventory/${encodeURIComponent(sku)}/movements?limit=100`).then(renderStockHistory)
+    .catch((e) => { $("stockBody").innerHTML = `<p class="small bad-text">${escapeHtml(e.message)}</p>`; });
+}
+
+function renderStockHistory(h) {
+  const n = (v) => count.format(v);
+  const first = h.movements[h.movements.length - 1];
+  const reference = (m) => (!m.reference ? "" : m.reference.startsWith("ORD-") || state.orders.some((o) => o.orderId === m.reference)
+    ? `<button type="button" class="link" data-stock-order="${escapeHtml(m.reference)}">${escapeHtml(m.reference)}</button>` : escapeHtml(m.reference));
+  // The history began with this feature: what the stock was before has no entry
+  const earlier = first && h.total === h.movements.length && first.kind !== "CREATED" ? `<p class="muted small">The history starts here; the product had ${n(first.stockBefore)} units then.</p>` : "";
+  $("stockBody").innerHTML = `
+    <p class="small"><strong>${escapeHtml(h.name)}</strong>: ${n(h.stock)} in stock now. ${h.total ? `${n(h.total)} change${h.total === 1 ? "" : "s"} recorded${h.total > h.movements.length ? `, the latest ${n(h.movements.length)} shown` : ""}.` : "No change recorded yet."}</p>
+    ${h.movements.length ? `<div class="table-wrap"><table class="movements">
+      <thead><tr><th>When</th><th>What</th><th class="num">Change</th><th class="num">Stock after</th></tr></thead>
+      <tbody>${h.movements.map((m) => `
+        <tr><td title="${escapeHtml(m.at)}">${escapeHtml(dateTime.format(new Date(m.at)))}</td>
+          <td>${escapeHtml(MOVEMENT[m.kind] || m.kind)}${m.reference ? `<span class="sub">${reference(m)}</span>` : ""}${m.quarantined ? `<span class="sub">${n(m.quarantined)} to quarantine</span>` : ""}</td>
+          <td class="num">${m.change > 0 ? "+" : m.change < 0 ? "−" : ""}${n(Math.abs(m.change))}</td><td class="num">${n(m.stockAfter)}</td></tr>`).join("")}</tbody></table></div>` : ""}${earlier}`;
 }
 
 // ---------- Inventory: product demand ----------
@@ -4195,6 +4228,8 @@ function init() {
     if (restockBtn) restockProduct(restockBtn, restockBtn.dataset.restock);
     const editBtn = e.target.closest("button[data-edit]");
     if (editBtn) openProductDialog(editBtn.dataset.edit);
+    const historyBtn = e.target.closest("button[data-history]");
+    if (historyBtn) openStockHistory(historyBtn.dataset.history);
     const recallBtn = e.target.closest("button[data-recall]");
     if (recallBtn) openRecallDialog(recallBtn.dataset.recall);
   });
@@ -4388,6 +4423,11 @@ function init() {
   });
   $("openCustomers").addEventListener("click", () => openCustomer(null));
   $("closeCustomer").addEventListener("click", () => $("customerDialog").close());
+  $("closeStock").addEventListener("click", () => $("stockDialog").close());
+  $("stockBody").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-stock-order]");
+    if (b) { $("stockDialog").close(); showView("orders"); select(b.dataset.stockOrder); }
+  });
   $("customerSearch").addEventListener("input", () => { clearTimeout(state.customerTimer); state.customerTimer = setTimeout(searchCustomers, 250); });
   $("customerBody").addEventListener("click", openFromCustomer);
   $("exportOrders").addEventListener("click", openExport);

@@ -148,6 +148,7 @@ support-case:     (customer complained) → [Tell customer: we're on it]
 | Incidents by cause: every open incident (`newIncidentSearchRequest` with state ACTIVE, paged with the `after` cursor), grouped by process, step, error type and the message without ids and stack trace; each version's BPMN for the step names | `process/IncidentGroups.java`, `api/IncidentController.java` |
 | Started and finished per hour or day: only the totals of process instance searches with `startDate` and `endDate` ranges; what was in progress is worked out back from now | `process/Throughput.java`, `api/ThroughputController.java` |
 | Deployed resources: every process and decision model version (`newProcessDefinitionSearchRequest`, `newDecisionRequirementsSearchRequest`) and its XML, forms through the user tasks that show them (`newUserTaskGetFormRequest`), compared with the files in the app | `process/DeployedResources.java`, `api/DeployedController.java` |
+| Stock history: a row per change of a product's stock, written in the transaction that makes the change | `inventory/StockMovementEntity.java`, `inventory/InventoryService.java` |
 | Delivery forecast: what became of the orders that were at the same step before, and how long they still took | `process/DeliveryForecast.java`, `api/ForecastController.java` |
 | Two orders side by side: their element instances matched by step and by how often it ran | `process/OrderComparison.java`, `api/CompareController.java` |
 | Alerts: a scheduled check reads a few values and keeps one alert per rule while the value is above its limit | `alerts/Alerts.java`, `alerts/AlertValues.java`, `api/AlertController.java` |
@@ -259,6 +260,7 @@ Open **http://localhost:8081/** and log in when the browser asks (`api` / `api-s
 - **export orders as CSV** for a spreadsheet, filtered like the order list but over every order in the database (Orders tab)
 - open **one customer**: everything they ordered, spent, returned and asked, where their running orders are now, and the messages they got (click an e-mail address, or **Customers…** in the Orders tab)
 - see **what is deployed** in Camunda, whether it is still the file this app ships, and read or download any version (Ops tab)
+- look up the **history of a product's stock**: every change with the order, purchase order or person behind it
 - see a **delivery forecast** for a running order: when it will probably be delivered, and how many orders in its place were
 - **compare** an order with another one: what differs, where their ways part, and which steps took longer (order details)
 - get an **alert** on the **Ops** tab when there are too many open incidents, overdue approvals, failed orders or low products, or when Camunda doesn't answer
@@ -340,6 +342,14 @@ In the dashboard, the **Inventory** tab lists stock, reserved units and status (
 - It counts the stock reservations: the "Reserve stock" job records every order line, also the ones it can't serve. Orders have no price per item, so this is about units, not money.
 - **Stock lasts** divides what is on the shelf by the units shipped or reserved per day. The rate uses the days since the first order in the window (at least one), so a young shop isn't averaged over days when it didn't exist. It knows nothing about seasons, or about restocks on their way.
 - Units missed are not in the rate: they say how much more could have been sold.
+
+### Stock history
+
+**History** next to a product (`GET /inventory/{sku}/movements`) lists every change of its stock: reserved for an order, put back because the order didn't go through, returned, delivered by the supplier, corrected by hand, or moved to quarantine by a recall. Each has the order, the purchase order or the person, and the stock afterwards.
+
+- The entry is written in the same transaction as the change, under the same row lock. A retried job changes nothing and writes nothing, and the last entry always matches the stock.
+- It starts with the first change after this feature was added. Older stock has no entries, and the dialog says what the stock was when the history began.
+- Shipping an order is not a movement: its units left the shelf when they were reserved.
 
 ## Stock report
 
@@ -914,6 +924,7 @@ The first order is placed right away. Requests are messages correlated by `subsc
 | `POST /ops/alerts/{alertId}/seen`, `POST /ops/alerts/check` | Mark an alert as seen; check every rule now | 200, 404 |
 | `GET /orders/{id}/compare/{other}` | Two orders side by side: differences, where they part, times per step | 200, 404, 409 for the same order twice |
 | `GET /orders/{id}/forecast` | When a running order will probably be delivered, worked out from earlier orders at the same step | 200, 404 |
+| `GET /inventory/{sku}/movements?limit=50` | Every change of a product's stock with its reason, the last one first (limit 1-500) | 200, 400, 404 |
 | `GET /ops/resources` | What is deployed in Camunda: processes, decision models and forms, with versions, what uses what, and whether the newest version is this app's file | 200 |
 | `GET /ops/resources/{type}/{key}` | One version as a file. `type`: PROCESS, DECISION, FORM; `key`: its key in Camunda | 200, 400, 404 |
 | `GET /customers?q=&limit=25` | Customers whose e-mail address contains `q`, the latest to order first (limit 1-100) | 200, 400 |
