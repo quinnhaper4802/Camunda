@@ -681,3 +681,6 @@ a.button { display: inline-flex; align-items: center; padding: 6px 12px; border:
 .bl-form #blReason { flex: 3 1 200px; }
 .bl-form select { width: auto; }
 .blocklist td { white-space: normal; overflow-wrap: anywhere; vertical-align: top; cursor: default; }
+.waitlist td { white-space: normal; overflow-wrap: anywhere; vertical-align: top; cursor: default; }
+.waitlist #wlSku { flex: 1 1 140px; }
+.waitlist #wlEmail { flex: 2 1 200px; }

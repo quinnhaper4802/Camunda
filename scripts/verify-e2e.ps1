@@ -2040,6 +2040,31 @@ Check "the entries count what they caught; the configured domain is listed first
 Check "the same value twice is 409, a wrong value 400; removed once, then 404" ((Get-StatusCode POST "$BaseUrl/fraud/blocklist" (@{ value = $blDomain; action = "FLAG"; reason = "x" } | ConvertTo-Json)) -eq 409 -and (Get-StatusCode POST "$BaseUrl/fraud/blocklist" '{"value":"no domain","action":"BLOCK","reason":"x"}') -eq 400 -and (Get-StatusCode DELETE "$BaseUrl/fraud/blocklist/$($blDom.entryId)") -eq 204 -and (Get-StatusCode DELETE "$BaseUrl/fraud/blocklist/$($blDom.entryId)") -eq 404)
 Get-StatusCode DELETE "$BaseUrl/fraud/blocklist/$($blVip.entryId)" | Out-Null
 
+Write-Host "`n69. Back-in-stock waitlist"
+$wlSku = "E2E-WL-$(Get-Random -Maximum 99999999)"
+function Set-WlStock($stock) { Invoke-RestMethod -Method Put -Uri "$BaseUrl/inventory/$wlSku" -Headers $auth -ContentType "application/json" -Body (@{ name = "E2E product (waitlist)"; stock = $stock; reorderLevel = 0; reorderQuantity = 5 } | ConvertTo-Json) | Out-Null }
+function Join-Wl($email) { Invoke-RestMethod -Method Post -Uri "$BaseUrl/waitlist" -Headers $auth -ContentType "application/json" -Body (@{ sku = $wlSku; email = $email; days = 7 } | ConvertTo-Json) }
+function Wait-Wl($id, [scriptblock]$condition) {
+  $by = (Get-Date).AddSeconds(60)
+  do { $w = Invoke-RestMethod -Uri "$BaseUrl/waitlist/$id" -Headers $auth; if (& $condition $w) { return $w }; Start-Sleep -Milliseconds 1000 } while ((Get-Date) -lt $by)
+  return $w
+}
+Set-WlStock 0
+$wlA = Join-Wl "wl-a-$(Get-Random)@example.com"
+$wlB = Join-Wl "wl-b-$(Get-Random)@example.com"
+Check "two customers wait, each with its own instance" ($wlA.status -eq "WAITING" -and $wlA.processInstanceKey -and $wlB.processInstanceKey -and $wlA.processInstanceKey -ne $wlB.processInstanceKey)
+Check "the same address twice is 409, a product in stock too (after it is back)" ((Get-StatusCode POST "$BaseUrl/waitlist" (@{ sku = $wlSku; email = $wlA.customerEmail } | ConvertTo-Json)) -eq 409 -and (Get-StatusCode POST "$BaseUrl/waitlist" (@{ sku = "NO-SUCH-$wlSku"; email = "x@example.com" } | ConvertTo-Json)) -eq 404)
+$wlA1 = Wait-Wl $wlA.waitlistId { param($w) $w.lastNotification -eq "WAITLIST_JOINED" }
+Invoke-RestMethod -Method Delete -Uri "$BaseUrl/waitlist/$($wlB.waitlistId)" -Headers $auth | Out-Null
+$wlB1 = Wait-Wl $wlB.waitlistId { param($w) $w.status -eq "LEFT" }
+Check "a confirmation is sent; leaving ends the other wait without a message" ($wlA1.lastNotification -eq "WAITLIST_JOINED" -and $wlB1.status -eq "LEFT" -and @(Invoke-RestMethod -Uri "$BaseUrl/waitlist/$($wlB.waitlistId)/notifications" -Headers $auth | Where-Object { $_.template -eq "WAITLIST_LEFT" }).Count -eq 0)
+Set-WlStock 3
+$wlA2 = Wait-Wl $wlA.waitlistId { param($w) $w.status -eq "NOTIFIED" }
+$wlMsgs = @(Invoke-RestMethod -Uri "$BaseUrl/waitlist/$($wlA.waitlistId)/notifications" -Headers $auth | ForEach-Object { $_.template })
+Check "back in stock: the waiting customer is told (3 in stock then)" ($wlA2.status -eq "NOTIFIED" -and $wlA2.stockWhenBack -eq 3 -and ($wlMsgs -join ",") -eq "WAITLIST_JOINED,BACK_IN_STOCK")
+$wlList = Invoke-RestMethod -Uri "$BaseUrl/waitlist?sku=$wlSku" -Headers $auth
+Check "joining while in stock is 409; leaving a finished wait 409; the list has both" ((Get-StatusCode POST "$BaseUrl/waitlist" (@{ sku = $wlSku; email = "late@example.com" } | ConvertTo-Json)) -eq 409 -and (Get-StatusCode DELETE "$BaseUrl/waitlist/$($wlA.waitlistId)") -eq 409 -and @($wlList.entries).Count -eq 2)
+
 Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc repairs=$rp1,$rp2,$rp3 heatmap=$hm1 shipping=$sc1 photos=$phRet bulk=$bk1,$bk2,$bk3 tasks=$tk1 rates=$rtOrder messages=$msgOrder variables=$varOrder path=$pathOrder outbox=$nbOrder find=$fdOrder incidents=$icOrder"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."
 if ($script:failures -gt 0) { Write-Host "`n$($script:failures) check(s) FAILED" -ForegroundColor Red; exit 1 }

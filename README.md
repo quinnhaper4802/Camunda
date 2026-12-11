@@ -95,6 +95,11 @@ support-case:     (customer complained) → [Tell customer: we're on it]
                      │    [Refund customer]  [Send replacement]  [Send goodwill gift card]  [Call the customer] (user task)
                      │    [Close case] → caseClosed = true: completion condition met, what still runs is cancelled
                      → [Tell customer: resolved] → (Case closed)
+
+waitlist-process: (customer joined) → [Notify: on the waitlist] → <event-based gateway: wait for the product>
+                     ├─(message ProductBackInStock, key waitlistId)→ [Notify: back in stock] → (Customer told)
+                     ├─(message WaitlistLeft)→ [Record: left] → (Left)
+                     └─(timer: date from waitUntil)→ [Notify: waitlist ended] → (Waitlist ended)
 ```
 
 ## What each feature looks like in code
@@ -136,6 +141,7 @@ support-case:     (customer complained) → [Tell customer: we're on it]
 | AI agent connector (Anthropic Claude) | `Task_AiRiskReview` in the BPMN |
 | Change the delivery address: a non-interrupting message event subprocess that can run many times, a job in it updating the order's root variable, a row lock that orders it against "Ship order" | `EventSubProcess_ChangeAddress` in `order-process.bpmn`; `workers/AddressWorker.java`, `OrderService.changeAddress` |
 | Support case: an ad-hoc sub-process whose activities an agent picks through the API (`newActivateAdHocSubProcessActivitiesCommand`), each activation with its own local variables, `activeElementsCollection` for the steps a case starts with, a completion condition with `cancelRemainingInstances` | `AdHoc_HandleCase` in `support-case.bpmn`; `process/SupportProcessService.java`, `workers/SupportWorker.java`, `support/SupportCaseService.java` |
+| Back-in-stock waitlist: an event-based gateway (2 messages, 1 timer), one message per waiting instance because a message is correlated to at most one instance of a process, a message TTL and id | `waitlist-process.bpmn`, `process/WaitlistProcessService.java` |
 | Repair a running instance: process instance modification (terminate one element, activate another, from your own app), incident retry (set a variable, update the job's retries, resolve the incident) | `process/OpsProcessService.java` (`skipShipping`, `rerunAiReview`, `retryShipping`), `ops/RepairService.java` |
 | Process instance migration: mapping instructions built from both versions' BPMN (same id and type), one instance at a time, Camunda's refusal shown as the reason | `process/OpsProcessService.java` (`migrateVersion`, `migrateToLatest`), `process/MigrationPlanner.java` |
 | Bulk actions: batch operations (`newCreateBatchOperationCommand`: `resolveIncident`, `migrateProcessInstance` with mapping instructions) filtered by an exact list of instance keys, progress and per-instance results (`newBatchOperationGetRequest`, `newBatchOperationItemsSearchRequest`) | `process/BatchOperations.java`, `ops/BulkActionService.java`, `api/BulkController.java` |
@@ -268,6 +274,7 @@ Open **http://localhost:8081/** and log in when the browser asks (`api` / `api-s
 - open **one customer**: everything they ordered, spent, returned and asked, where their running orders are now, and the messages they got (click an e-mail address, or **Customers…** in the Orders tab)
 - see **what is deployed** in Camunda, whether it is still the file this app ships, and read or download any version (Ops tab)
 - keep a **fraud blocklist** of addresses and domains that block an order or send it to approval, without a deployment (Ops tab)
+- let customers **wait for a product that is out of stock** and tell them all when it is back (Inventory tab)
 - **compare the suppliers**: who answers in time, how fast, at what price, and who gets the orders (Inventory tab)
 - see **why orders come back**: the share returned, by reason and by product, what was paid back and how long a decision takes (Returns tab)
 - see the **sales report**: orders and revenue per day, compared with the days before, by customer tier, country and source, with the best customers
@@ -545,6 +552,20 @@ Under the quotes in the **Inventory** tab (`GET /suppliers/scorecard?days=30`), 
 - **Answered in time** depends on the process as much as on the supplier: the request closes after 2 answers, so a supplier that is cheap but slow to answer (Cargo Direct) is usually too late. Its late quote is kept and shown, and the time to answer includes it. To give it a chance, raise `app.quotes.enough` (`APP_QUOTES_ENOUGH`) or `app.quotes.deadline`.
 - The line above the table says what choosing speed over price cost. That choice is the decision **supplier-choice**, so the number shows what changing that table would be worth.
 
+## Back-in-stock waitlist
+
+A customer can wait for a product that is out of stock (**Inventory** tab, or `POST /waitlist` with `{"sku": "SKU-3", "email": "sam@example.com", "days": 30}`). Each waiting customer is an instance of **waitlist-process**:
+
+1. **Notify customer: on the waitlist** confirms it, with the date the wait ends.
+2. An **event-based gateway** waits for whichever comes first:
+   - **ProductBackInStock**: every 5 seconds the app looks for waiting customers whose product can be sold again (in stock and not recalled), and publishes this message **once per waiting customer**, oldest first. The correlation key is the `waitlistId`, not the SKU: a message is correlated to at most one instance of a process, so one message per SKU would tell only one customer.
+   - **WaitlistLeft**: the customer left (`DELETE /waitlist/{id}`). Nothing is sent; the end is only recorded.
+   - The **timer** at `waitUntil` (an absolute date, set when joining): the wait ends and the customer is told they can join again.
+3. The messages have a **time to live** of one hour, so a product that comes back while the instance is still confirming the sign-up isn't missed: the message waits for the gateway. They also have a **message id** (`ProductBackInStock:<waitlistId>`): if the app publishes twice (it crashed before noting the first), Camunda keeps one.
+
+Joining is refused (409) for a product that is in stock (it can be ordered now), discontinued, or that the same address already waits for. Everybody waiting is told at the same time, also when fewer items came back than people wait: like a real shop's e-mail, it's a hint and not a reservation.
+
+## Promotions
 ## Promotions
 
 Every order is priced right after it's registered, before stock is reserved:
@@ -1021,6 +1042,10 @@ The first order is placed right away. Requests are messages correlated by `subsc
 | `GET /reports/sales?days=30&zone=UTC` | Orders and revenue per day and by tier, country, source and customer, with the period before | 200, 400 |
 | `GET /reports/returns?days=30&limit=10` | Returns of the orders delivered in this time, by reason and product | 200, 400 |
 | `GET /suppliers/scorecard?days=30` | Suppliers compared: answers in time, time to answer, price against the lowest, orders won | 200, 400 |
+| `POST /waitlist` | Put a customer on the waitlist of a product that is out of stock: `{"sku": "SKU-3", "email": "sam@example.com", "days": 30}` (1-365, default 30); starts `waitlist-process` | 201, 400, 404, 409 in stock, discontinued or waiting already |
+| `GET /waitlist?sku=&status=&limit=50` | How many wait per product, and the latest entries (status `WAITING`, `NOTIFIED`, `EXPIRED`, `LEFT`) | 200, 400 |
+| `GET /waitlist/{id}` | One entry (`GET /waitlist/{id}/notifications`: the messages sent) | 200, 404 |
+| `DELETE /waitlist/{id}` | The customer leaves the waitlist (publishes `WaitlistLeft`) | 202, 404, 409 if not waiting |
 | `GET /fraud/blocklist` | The blocklist, with the configured domains first | 200 |
 | `POST /fraud/blocklist` | Add an entry: `{"value": "example.com", "action": "BLOCK", "reason": "chargebacks", "days": 30}` (`FLAG` puts it on watch; no `days`: until removed) | 201, 400, 409 if it is there |
 | `DELETE /fraud/blocklist/{id}` | Remove an entry | 204, 404 |

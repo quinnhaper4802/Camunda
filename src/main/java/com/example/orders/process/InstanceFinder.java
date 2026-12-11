@@ -39,10 +39,10 @@ public class InstanceFinder {
   static final Map<String, String> SUBJECT_VARIABLE = Map.of(
       "order-process", "orderId", "shipping-process", "orderId", "return-process", "returnId",
       "support-case", "caseId", "subscription-process", "subscriptionId", "recall-process", "recallId",
-      "restock-process", "sku");
+      "restock-process", "sku", "waitlist-process", "waitlistId");
   static final Map<String, String> SUBJECT_TYPE = Map.of(
       "orderId", "ORDER", "returnId", "RETURN", "caseId", "CASE", "subscriptionId", "SUBSCRIPTION",
-      "recallId", "RECALL", "sku", "PRODUCT");
+      "recallId", "RECALL", "sku", "PRODUCT", "waitlistId", "WAITLIST");
 
   private final CamundaClient camunda;
   private final ObjectMapper json = new ObjectMapper();

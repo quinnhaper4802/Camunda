@@ -298,7 +298,7 @@ function showView(view) {
   $("viewDecisions").hidden = view !== "decisions";
   if (view === "ops") loadOps();
   if (view === "tasks") { loadTasks(); loadApprovals(); }
-  if (view === "inventory") { loadDemand(); loadScorecard(); }
+  if (view === "inventory") { loadDemand(); loadScorecard(); loadWaitlist(); }
   if (view === "returns") loadReturnsReport();
   if (view === "heatmap") loadHeatmap(false);
   if (view === "decisions") loadDecisions();
@@ -1250,6 +1250,49 @@ function renderReturns() {
       <td>${badge(r.status, RETURN_STATUS)}</td>
       <td title="${escapeHtml(r.createdAt)}">${escapeHtml(ago(r.createdAt))}</td>
     </tr>`).join("");
+}
+
+const WAITLIST_STATUS = { WAITING: ["waiting", "warn"], NOTIFIED: ["told: back in stock", "ok"], EXPIRED: ["ended", ""], LEFT: ["left", ""] };
+
+function loadWaitlist() {
+  api("/waitlist?limit=15").then(renderWaitlist)
+    .catch((e) => { $("wlBody").innerHTML = `<p class="small bad-text">${escapeHtml(e.message)}</p>`; });
+}
+
+function renderWaitlist(w) {
+  const n = (v) => count.format(v);
+  const wanted = w.products.length
+    ? `<p class="small">${n(w.waiting)} customer${w.waiting === 1 ? "" : "s"} waiting: ${w.products.slice(0, 6).map((p) => `<strong>${escapeHtml(p.name || p.sku)}</strong> ${n(p.waiting)}`).join(", ")}${w.products.length > 6 ? ", …" : ""}</p>`
+    : `<p class="muted small">Nobody is waiting for a product.</p>`;
+  $("wlBody").innerHTML = wanted + (w.entries.length ? `<div class="table-wrap"><table class="small">
+    <thead><tr><th>Customer</th><th>Product</th><th>Status</th><th>Joined</th><th>Waits until</th><th></th></tr></thead>
+    <tbody>${w.entries.map((e) => {
+      const [label, tone] = WAITLIST_STATUS[e.status] || [e.status, ""];
+      return `<tr><td>${escapeHtml(e.customerEmail)}<span class="sub">${escapeHtml(e.waitlistId)}</span></td>
+        <td>${escapeHtml(e.productName || e.sku)}<span class="sub">${escapeHtml(e.sku)}</span></td>
+        <td><span class="badge ${tone}">${escapeHtml(label)}</span>${e.stockWhenBack != null ? `<span class="sub">${n(e.stockWhenBack)} in stock then</span>` : ""}</td>
+        <td>${escapeHtml(ago(e.createdAt))}</td><td>${e.status === "WAITING" ? escapeHtml(dateTime.format(new Date(e.waitUntil))) : e.endedAt ? `ended ${escapeHtml(ago(e.endedAt))}` : ""}</td>
+        <td>${e.status === "WAITING" && !e.backInStockAt ? `<button type="button" class="link" data-wl-leave="${escapeHtml(e.waitlistId)}">Leave</button>` : ""}</td></tr>`;
+    }).join("")}</tbody></table></div>` : "");
+}
+
+function joinWaitlist(event) {
+  event.preventDefault();
+  const sku = $("wlSku").value.trim(), email = $("wlEmail").value.trim();
+  if (!sku) { $("wlSku").focus(); return; }
+  if (!email) { $("wlEmail").focus(); return; }
+  api("/waitlist", { method: "POST", body: { sku, email, days: Number($("wlDays").value) } })
+    .then((e) => { $("wlEmail").value = ""; toast(`${e.customerEmail} waits for ${e.productName || e.sku}`); loadWaitlist(); })
+    .catch((e) => toast(e.data && e.data.errors ? Object.values(e.data.errors).join("; ") : e.message, true));
+}
+
+function waitlistClick(e) {
+  const leave = e.target.closest("[data-wl-leave]");
+  if (!leave) return;
+  leave.disabled = true;
+  api(`/waitlist/${encodeURIComponent(leave.dataset.wlLeave)}`, { method: "DELETE" })
+    .then(() => { toast("Leaving the waitlist"); setTimeout(loadWaitlist, 1500); })
+    .catch((err) => { leave.disabled = false; toast(err.message, true); });
 }
 
 function loadScorecard() {
@@ -4645,6 +4688,8 @@ function init() {
   $("opsRefresh").addEventListener("click", loadOps);
   $("demandDays").addEventListener("change", loadDemand);
   $("scoreDays").addEventListener("change", loadScorecard);
+  $("wlForm").addEventListener("submit", joinWaitlist);
+  $("wlBody").addEventListener("click", waitlistClick);
   $("retDays").addEventListener("change", loadReturnsReport);
   $("alertsBody").addEventListener("click", alertClick);
   $("blForm").addEventListener("submit", addBlocklistEntry);

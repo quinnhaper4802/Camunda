@@ -1,0 +1,142 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+                  xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+                  xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
+                  xmlns:zeebe="http://camunda.org/schema/zeebe/1.0"
+                  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                  xmlns:modeler="http://camunda.org/schema/modeler/1.0"
+                  id="Definitions_Waitlist"
+                  targetNamespace="http://example.com/orders"
+                  exporter="Camunda Modeler" exporterVersion="5.40.0"
+                  modeler:executionPlatform="Camunda Cloud" modeler:executionPlatformVersion="8.8.0">
+  <!--
+    One instance per customer waiting for a product that is out of stock. Started by POST /waitlist.
+
+    Patterns shown:
+    - An EVENT-BASED GATEWAY with three ways out: the product comes back (message), the customer
+      leaves (message), or nothing happens until waitUntil (timer with an absolute date).
+    - MESSAGE CORRELATION PER INSTANCE: a message is correlated to at most one instance of a process,
+      so the app publishes ProductBackInStock once per waiting customer, with the waitlistId as the
+      correlation key (not the SKU, which many instances share).
+    - A MESSAGE TIME TO LIVE: the app publishes with a TTL of one hour, so a message that comes while
+      the instance is still sending the confirmation is buffered and picked up at the gateway.
+  -->
+  <bpmn:process id="waitlist-process" name="Back-in-stock waitlist" isExecutable="true">
+    <bpmn:startEvent id="StartEvent_Joined" name="Customer joined the waitlist">
+      <bpmn:outgoing>Flow_Start_Confirm</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:serviceTask id="Task_ConfirmSignup" name="Notify customer: on the waitlist">
+      <bpmn:documentation>Tells the customer they are on the list, and until when.</bpmn:documentation>
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="waitlist-notify" retries="3" />
+        <zeebe:taskHeaders><zeebe:header key="template" value="WAITLIST_JOINED" /></zeebe:taskHeaders>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_Start_Confirm</bpmn:incoming>
+      <bpmn:outgoing>Flow_Confirm_Wait</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:eventBasedGateway id="Gateway_WaitForProduct" name="Wait for the product">
+      <bpmn:incoming>Flow_Confirm_Wait</bpmn:incoming>
+      <bpmn:outgoing>Flow_Wait_Back</bpmn:outgoing>
+      <bpmn:outgoing>Flow_Wait_Left</bpmn:outgoing>
+      <bpmn:outgoing>Flow_Wait_Timer</bpmn:outgoing>
+    </bpmn:eventBasedGateway>
+    <bpmn:intermediateCatchEvent id="Message_BackInStock" name="Back in stock">
+      <bpmn:incoming>Flow_Wait_Back</bpmn:incoming>
+      <bpmn:outgoing>Flow_Back_Notify</bpmn:outgoing>
+      <bpmn:messageEventDefinition id="MessageEventDefinition_BackInStock" messageRef="Message_ProductBackInStock" />
+    </bpmn:intermediateCatchEvent>
+    <bpmn:serviceTask id="Task_NotifyBackInStock" name="Notify customer: back in stock">
+      <bpmn:documentation>The app publishes ProductBackInStock for every waiting customer of a product as soon as it can be sold again. Everybody on the list hears it at the same time.</bpmn:documentation>
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="waitlist-notify" retries="3" />
+        <zeebe:taskHeaders><zeebe:header key="template" value="BACK_IN_STOCK" /></zeebe:taskHeaders>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_Back_Notify</bpmn:incoming>
+      <bpmn:outgoing>Flow_Notify_Told</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:endEvent id="End_Told" name="Customer told">
+      <bpmn:incoming>Flow_Notify_Told</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:intermediateCatchEvent id="Message_Left" name="Customer left the waitlist">
+      <bpmn:incoming>Flow_Wait_Left</bpmn:incoming>
+      <bpmn:outgoing>Flow_Left_Record</bpmn:outgoing>
+      <bpmn:messageEventDefinition id="MessageEventDefinition_Left" messageRef="Message_WaitlistLeft" />
+    </bpmn:intermediateCatchEvent>
+    <bpmn:serviceTask id="Task_RecordLeft" name="Record: left the waitlist">
+      <bpmn:documentation>Only records it: the customer asked for it, so no message.</bpmn:documentation>
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="waitlist-notify" retries="3" />
+        <zeebe:taskHeaders><zeebe:header key="template" value="WAITLIST_LEFT" /></zeebe:taskHeaders>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_Left_Record</bpmn:incoming>
+      <bpmn:outgoing>Flow_Record_End</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:endEvent id="End_Left" name="Left">
+      <bpmn:incoming>Flow_Record_End</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:intermediateCatchEvent id="Timer_WaitedTooLong" name="Waited until waitUntil">
+      <bpmn:incoming>Flow_Wait_Timer</bpmn:incoming>
+      <bpmn:outgoing>Flow_Timer_Notify</bpmn:outgoing>
+      <bpmn:timerEventDefinition id="TimerEventDefinition_WaitedTooLong"><bpmn:timeDate xsi:type="bpmn:tFormalExpression">=waitUntil</bpmn:timeDate></bpmn:timerEventDefinition>
+    </bpmn:intermediateCatchEvent>
+    <bpmn:serviceTask id="Task_NotifyExpired" name="Notify customer: waitlist ended">
+      <bpmn:documentation>The product did not come back in time. The customer can join again.</bpmn:documentation>
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="waitlist-notify" retries="3" />
+        <zeebe:taskHeaders><zeebe:header key="template" value="WAITLIST_EXPIRED" /></zeebe:taskHeaders>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_Timer_Notify</bpmn:incoming>
+      <bpmn:outgoing>Flow_Expired_End</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:endEvent id="End_Expired" name="Waitlist ended">
+      <bpmn:incoming>Flow_Expired_End</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="Flow_Start_Confirm" sourceRef="StartEvent_Joined" targetRef="Task_ConfirmSignup" />
+    <bpmn:sequenceFlow id="Flow_Confirm_Wait" sourceRef="Task_ConfirmSignup" targetRef="Gateway_WaitForProduct" />
+    <bpmn:sequenceFlow id="Flow_Wait_Back" sourceRef="Gateway_WaitForProduct" targetRef="Message_BackInStock" />
+    <bpmn:sequenceFlow id="Flow_Back_Notify" sourceRef="Message_BackInStock" targetRef="Task_NotifyBackInStock" />
+    <bpmn:sequenceFlow id="Flow_Notify_Told" sourceRef="Task_NotifyBackInStock" targetRef="End_Told" />
+    <bpmn:sequenceFlow id="Flow_Wait_Left" sourceRef="Gateway_WaitForProduct" targetRef="Message_Left" />
+    <bpmn:sequenceFlow id="Flow_Left_Record" sourceRef="Message_Left" targetRef="Task_RecordLeft" />
+    <bpmn:sequenceFlow id="Flow_Record_End" sourceRef="Task_RecordLeft" targetRef="End_Left" />
+    <bpmn:sequenceFlow id="Flow_Wait_Timer" sourceRef="Gateway_WaitForProduct" targetRef="Timer_WaitedTooLong" />
+    <bpmn:sequenceFlow id="Flow_Timer_Notify" sourceRef="Timer_WaitedTooLong" targetRef="Task_NotifyExpired" />
+    <bpmn:sequenceFlow id="Flow_Expired_End" sourceRef="Task_NotifyExpired" targetRef="End_Expired" />
+  </bpmn:process>
+
+  <bpmn:message id="Message_ProductBackInStock" name="ProductBackInStock">
+    <bpmn:extensionElements><zeebe:subscription correlationKey="=waitlistId" /></bpmn:extensionElements>
+  </bpmn:message>
+  <bpmn:message id="Message_WaitlistLeft" name="WaitlistLeft">
+    <bpmn:extensionElements><zeebe:subscription correlationKey="=waitlistId" /></bpmn:extensionElements>
+  </bpmn:message>
+
+  <bpmndi:BPMNDiagram id="BPMNDiagram_Waitlist">
+    <bpmndi:BPMNPlane id="BPMNPlane_Waitlist" bpmnElement="waitlist-process">
+      <bpmndi:BPMNShape id="StartEvent_Joined_di" bpmnElement="StartEvent_Joined"><dc:Bounds x="172" y="202" width="36" height="36" /><bpmndi:BPMNLabel><dc:Bounds x="142" y="245" width="96" height="27" /></bpmndi:BPMNLabel></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_ConfirmSignup_di" bpmnElement="Task_ConfirmSignup"><dc:Bounds x="260" y="180" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Gateway_WaitForProduct_di" bpmnElement="Gateway_WaitForProduct" isMarkerVisible="true"><dc:Bounds x="415" y="195" width="50" height="50" /><bpmndi:BPMNLabel><dc:Bounds x="405" y="167" width="70" height="27" /></bpmndi:BPMNLabel></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Message_BackInStock_di" bpmnElement="Message_BackInStock"><dc:Bounds x="522" y="202" width="36" height="36" /><bpmndi:BPMNLabel><dc:Bounds x="492" y="245" width="96" height="27" /></bpmndi:BPMNLabel></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_NotifyBackInStock_di" bpmnElement="Task_NotifyBackInStock"><dc:Bounds x="610" y="180" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="End_Told_di" bpmnElement="End_Told"><dc:Bounds x="772" y="202" width="36" height="36" /><bpmndi:BPMNLabel><dc:Bounds x="742" y="245" width="96" height="27" /></bpmndi:BPMNLabel></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Message_Left_di" bpmnElement="Message_Left"><dc:Bounds x="522" y="322" width="36" height="36" /><bpmndi:BPMNLabel><dc:Bounds x="492" y="365" width="96" height="27" /></bpmndi:BPMNLabel></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_RecordLeft_di" bpmnElement="Task_RecordLeft"><dc:Bounds x="610" y="300" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="End_Left_di" bpmnElement="End_Left"><dc:Bounds x="772" y="322" width="36" height="36" /><bpmndi:BPMNLabel><dc:Bounds x="742" y="365" width="96" height="27" /></bpmndi:BPMNLabel></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Timer_WaitedTooLong_di" bpmnElement="Timer_WaitedTooLong"><dc:Bounds x="522" y="442" width="36" height="36" /><bpmndi:BPMNLabel><dc:Bounds x="492" y="485" width="96" height="27" /></bpmndi:BPMNLabel></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_NotifyExpired_di" bpmnElement="Task_NotifyExpired"><dc:Bounds x="610" y="420" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="End_Expired_di" bpmnElement="End_Expired"><dc:Bounds x="772" y="442" width="36" height="36" /><bpmndi:BPMNLabel><dc:Bounds x="742" y="485" width="96" height="27" /></bpmndi:BPMNLabel></bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Flow_Start_Confirm_di" bpmnElement="Flow_Start_Confirm"><di:waypoint x="208" y="220" /><di:waypoint x="260" y="220" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Confirm_Wait_di" bpmnElement="Flow_Confirm_Wait"><di:waypoint x="360" y="220" /><di:waypoint x="415" y="220" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Wait_Back_di" bpmnElement="Flow_Wait_Back"><di:waypoint x="465" y="220" /><di:waypoint x="522" y="220" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Back_Notify_di" bpmnElement="Flow_Back_Notify"><di:waypoint x="558" y="220" /><di:waypoint x="610" y="220" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Notify_Told_di" bpmnElement="Flow_Notify_Told"><di:waypoint x="710" y="220" /><di:waypoint x="772" y="220" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Wait_Left_di" bpmnElement="Flow_Wait_Left"><di:waypoint x="440" y="245" /><di:waypoint x="440" y="340" /><di:waypoint x="522" y="340" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Left_Record_di" bpmnElement="Flow_Left_Record"><di:waypoint x="558" y="340" /><di:waypoint x="610" y="340" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Record_End_di" bpmnElement="Flow_Record_End"><di:waypoint x="710" y="340" /><di:waypoint x="772" y="340" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Wait_Timer_di" bpmnElement="Flow_Wait_Timer"><di:waypoint x="440" y="245" /><di:waypoint x="440" y="460" /><di:waypoint x="522" y="460" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Timer_Notify_di" bpmnElement="Flow_Timer_Notify"><di:waypoint x="558" y="460" /><di:waypoint x="610" y="460" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Expired_End_di" bpmnElement="Flow_Expired_End"><di:waypoint x="710" y="460" /><di:waypoint x="772" y="460" /></bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

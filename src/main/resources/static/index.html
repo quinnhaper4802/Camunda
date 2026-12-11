@@ -311,6 +311,17 @@
         </div>
         <div id="scoreBody"><p class="muted small">Loading…</p></div>
       </div>
+      <div class="deals waitlist">
+        <h3>Back-in-stock waitlist <span class="muted">(waitlist-process: one instance per waiting customer)</span></h3>
+        <p class="muted small">A customer can wait for a product that is out of stock. When it can be sold again, every waiting customer is told at the same time. The wait ends by itself after the days chosen.</p>
+        <form id="wlForm" class="bl-form" novalidate>
+          <input id="wlSku" list="skuList" maxlength="64" placeholder="Product (SKU)" aria-label="Product" autocomplete="off" spellcheck="false">
+          <input id="wlEmail" type="email" maxlength="200" placeholder="customer@example.com" aria-label="Customer e-mail" autocomplete="off">
+          <select id="wlDays" aria-label="Wait at most"><option value="7">7 days</option><option value="30" selected>30 days</option><option value="90">90 days</option></select>
+          <button type="submit">Join waitlist</button>
+        </form>
+        <div id="wlBody"><p class="muted small">Loading…</p></div>
+      </div>
       <div class="deals recalls">
         <h3>Recalls <span class="muted">(recall-process broadcasts the signal ProductRecalled to every running order)</span></h3>
         <p class="muted small" id="recallsEmpty">No product has been recalled. "Recall" on a product stops every running order that contains it and gives customers who already have it a free return.</p>
