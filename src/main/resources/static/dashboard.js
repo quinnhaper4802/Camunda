@@ -139,7 +139,7 @@ const PRESET_EMAILS = new Set(Object.values(PRESETS).map((p) => p.email).filter(
 const FRAUD_CHECK_LABEL = { EMAIL: "E-mail", VELOCITY: "Velocity", GIFT_CARD: "Gift card" };
 
 const state = {
-  orders: [], stats: null, products: [], returns: [], codes: [], recalls: [], subscriptions: [], giftCards: [], recallSku: null, editingCode: null, view: "orders", filter: "all", search: "",
+  orders: [], stats: null, products: [], returns: [], codes: [], recalls: [], subscriptions: [], giftCards: [], recallSku: null, editingCode: null, view: "orders", filter: "all", search: "", tag: "", tagged: [], tags: {},
   selectedId: null, detail: null, returnId: null, returnDetail: null, cases: [], caseId: null, caseDetail: null,
   repair: null, ops: null, opsLog: [], opsResult: null,
   hmProcess: "order-process", hmWindow: "RUNNING", heat: null, hmDiagram: null, hmStep: null, hmZoom: null,
@@ -218,7 +218,8 @@ async function refresh() {
         api("/stock-reports"), api("/support-cases?limit=200")]);
     renderTiles();
     renderTable();
-    if (state.orders.map((o) => o.orderId).join() !== state.noteIds) loadNoteCounts();
+    if (state.orders.map((o) => o.orderId).join() !== state.noteIds) { loadNoteCounts(); loadTags(); }
+    if (state.tag) loadTagged();
     renderInventory();
     renderQuotes();
     renderStockReport();
@@ -749,19 +750,21 @@ function restockProduct(button, sku) {
 
 function renderTable() {
   const term = state.search.trim().toLowerCase();
-  const rows = state.orders.filter((o) =>
+  const rows = (state.tag ? state.tagged : state.orders).filter((o) =>
     (state.filter === "all" || (state.filter === "backorder" ? waitingForStock(o) : groupOf(o.status) === state.filter)) &&
     (!term || [o.orderId, o.customerEmail, o.source, o.status].some((v) => String(v || "").toLowerCase().includes(term))));
 
   $("emptyState").hidden = state.orders.length > 0;
   const more = state.stats && state.stats.total > state.orders.length;
-  $("listNote").hidden = !more;
-  if (more) {
+  $("listNote").hidden = !more && !state.tag;
+  if (state.tag) {
+    $("listNote").textContent = `Orders with the tag ${state.tag}, from all ${state.stats ? state.stats.total : ""} orders${state.tagged.length >= ORDER_LIMIT ? ` (the latest ${ORDER_LIMIT})` : ""}; filters and search apply to these.`;
+  } else if (more) {
     $("listNote").textContent = `Showing the latest ${state.orders.length} of ${state.stats.total} orders; filters and search apply to these.`;
   }
   $("orderRows").innerHTML = rows.map((o) => `
     <tr data-id="${escapeHtml(o.orderId)}" tabindex="0" class="${o.orderId === state.selectedId ? "selected" : ""}">
-      <td><span class="order-id">${escapeHtml(o.orderId)}</span>${(state.noteCounts || {})[o.orderId] ? `<span class="note-mark" title="Team notes">✎ ${state.noteCounts[o.orderId]}</span>` : ""}</td>
+      <td><span class="order-id">${escapeHtml(o.orderId)}</span>${(state.noteCounts || {})[o.orderId] ? `<span class="note-mark" title="Team notes">✎ ${state.noteCounts[o.orderId]}</span>` : ""}${((state.tags || {})[o.orderId] || []).map((t) => `<span class="tag">${escapeHtml(t)}</span>`).join("")}</td>
       <td>${escapeHtml(o.customerEmail)}<span class="sub">${escapeHtml(o.customerTier)}</span></td>
       <td class="num" title="${o.discount > 0 ? escapeHtml(`Ordered ${eur.format(o.amount)}, discount ${eur.format(o.discount)}`) : ""}">${eur.format(toPay(o))}${o.discount > 0
         ? `<span class="sub saving">−${eur.format(o.discount)}</span>`
@@ -797,6 +800,9 @@ function select(orderId) {
   $("noteAuthor").value = localStorage.getItem("approverName") || "";
   showNoteCount(0);
   loadNotes();
+  $("tagText").value = "";
+  renderTags([]);
+  loadOrderTags();
   $("dNotifications").open = false;
   $("dNotificationsBody").innerHTML = "";
   $("dTimers").open = false;
@@ -2360,6 +2366,71 @@ function deleteNote(button) {
   button.disabled = true;
   api(`/orders/${encodeURIComponent(state.selectedId)}/notes/${encodeURIComponent(button.dataset.note)}`, { method: "DELETE" })
     .then(() => { loadNotes(); loadNoteCounts(); })
+    .catch((e) => { button.disabled = false; toast(e.message, true); });
+}
+
+// ---------- Tags ----------
+
+/** Every tag in use, and the tags of the orders in the list. */
+function loadTags() {
+  const orderIds = [...new Set([...state.orders, ...state.tagged].map((o) => o.orderId))].slice(0, 200);
+  Promise.all([api("/order-tags"), orderIds.length ? api("/orders/tags/find", { method: "POST", body: { orderIds } }) : {}])
+    .then(([all, tags]) => {
+      state.tags = tags;
+      const names = all.map((t) => t.tag);
+      if (state.tag && !names.includes(state.tag)) { state.tag = ""; state.tagged = []; }
+      $("tagFilter").hidden = !all.length;
+      const options = `<option value="">Any tag</option>${all.map((t) => `<option value="${escapeHtml(t.tag)}">${escapeHtml(t.tag)} (${t.orders})</option>`).join("")}`;
+      if ($("tagFilter").dataset.options !== options) {
+        $("tagFilter").innerHTML = options;
+        $("tagFilter").dataset.options = options;
+      }
+      $("tagFilter").value = state.tag;
+      $("tagList").innerHTML = names.map((t) => `<option value="${escapeHtml(t)}">`).join("");
+      renderTable();
+    })
+    .catch(() => { /* only marks and a filter: the next change of the list asks again */ });
+}
+
+function loadTagged() {
+  const tag = state.tag;
+  return api(`/order-tags/${encodeURIComponent(tag)}/orders?limit=${ORDER_LIMIT}`)
+    .then((orders) => { if (state.tag === tag) { state.tagged = orders; renderTable(); } })
+    .catch((e) => toast(e.message, true));
+}
+
+function pickTag(tag) {
+  state.tag = tag;
+  state.tagged = [];
+  renderTable();
+  if (tag) loadTagged().then(loadTags);
+}
+
+function loadOrderTags() {
+  const id = state.selectedId;
+  api(`/orders/${encodeURIComponent(id)}/tags`)
+    .then((tags) => { if (state.selectedId === id) renderTags(tags); })
+    .catch(() => { /* the order itself reports what is wrong */ });
+}
+
+function renderTags(tags) {
+  $("dTagList").innerHTML = tags.map((t) => `<span class="tag">${escapeHtml(t)}<button type="button" data-untag="${escapeHtml(t)}" aria-label="Remove the tag ${escapeHtml(t)}" title="Remove">×</button></span>`).join("");
+}
+
+function addTag(event) {
+  event.preventDefault();
+  const id = state.selectedId;
+  const tag = $("tagText").value.trim();
+  if (!tag) { $("tagText").focus(); return; }
+  api(`/orders/${encodeURIComponent(id)}/tags`, { method: "POST", body: { tag } })
+    .then((tags) => { if (state.selectedId === id) { $("tagText").value = ""; renderTags(tags); } loadTags(); })
+    .catch((e) => toast(e.message, true));
+}
+
+function removeTag(button) {
+  button.disabled = true;
+  api(`/orders/${encodeURIComponent(state.selectedId)}/tags/${encodeURIComponent(button.dataset.untag)}`, { method: "DELETE" })
+    .then(() => { loadOrderTags(); loadTags(); if (state.tag) loadTagged(); })
     .catch((e) => { button.disabled = false; toast(e.message, true); });
 }
 
@@ -4236,6 +4307,12 @@ function init() {
     renderTable();
   });
   $("search").addEventListener("input", (e) => { state.search = e.target.value; renderTable(); });
+  $("tagFilter").addEventListener("change", (e) => pickTag(e.target.value));
+  $("tagForm").addEventListener("submit", addTag);
+  $("dTagList").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-untag]");
+    if (b) removeTag(b);
+  });
 
   $("orderRows").addEventListener("click", (e) => {
     const row = e.target.closest("tr[data-id]");

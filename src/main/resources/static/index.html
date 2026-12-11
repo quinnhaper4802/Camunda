@@ -60,6 +60,7 @@
             <button type="button" class="chip" data-filter="backorder" title="Orders waiting for out-of-stock items to be restocked">Waiting for restock</button>
           </div>
           <input type="search" id="search" placeholder="Search order, email, status…" aria-label="Search orders">
+          <select id="tagFilter" aria-label="Only orders with this tag" hidden></select>
           <button type="button" id="openCustomers" title="Find a customer: their orders, returns, cases, subscriptions and messages">Customers…</button>
           <button type="button" id="exportOrders" title="Download orders as a CSV file for a spreadsheet">Export…</button>
         </div>
@@ -124,6 +125,15 @@
             <p class="small" id="dRepairInfo"></p>
             <div class="repair-options" id="dRepairOptions"></div>
             <ul class="stock-lines repair-log" id="dRepairLog"></ul>
+          </div>
+
+          <div class="tags" id="dTags">
+            <span id="dTagList"></span>
+            <form id="tagForm" novalidate>
+              <input id="tagText" maxlength="30" list="tagList" placeholder="Add a tag" aria-label="Add a tag" autocomplete="off">
+              <button type="submit" class="link">Add</button>
+            </form>
+            <datalist id="tagList"></datalist>
           </div>
 
           <h3>Where it is now</h3>

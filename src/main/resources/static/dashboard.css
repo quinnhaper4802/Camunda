@@ -559,6 +559,13 @@ a.button { display: inline-flex; align-items: center; padding: 6px 12px; border:
 .note-row input { flex: 1; min-width: 0; }
 #noteList li { display: block; }
 #noteList .note-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.tag { display: inline-flex; align-items: center; gap: 2px; border: 1px solid var(--border); border-radius: 6px; padding: 0 6px; margin: 0 4px 2px 0; font-size: 11.5px; line-height: 18px; overflow-wrap: anywhere; }
+.orders td .tag { margin: 2px 0 0 4px; color: var(--muted); }
+.tag button { border: 0; background: none; padding: 0 2px; color: var(--muted); cursor: pointer; font-size: 13px; line-height: 1; }
+.tags { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 8px 0 0; }
+#tagForm { display: inline-flex; gap: 6px; align-items: center; }
+#tagForm input { width: 110px; padding: 2px 8px; font-size: 12.5px; }
+#tagFilter { max-width: 160px; }
 .note-mark { margin-left: 6px; font-size: 11px; color: var(--muted); white-space: nowrap; }
 .demand .table-wrap { max-height: 480px; }
 .demand th, .demand td { vertical-align: middle; padding-left: 8px; padding-right: 8px; }
