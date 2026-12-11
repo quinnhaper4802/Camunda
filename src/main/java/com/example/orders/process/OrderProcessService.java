@@ -50,10 +50,10 @@ public class OrderProcessService {
   }
 
   /** Starts an instance of order-process and returns its key. */
-  public long start(String orderId, OrderRequest request) {
+  public long start(String orderId, String source, OrderRequest request) {
     Map<String, Object> variables = new HashMap<>();
     variables.put("orderId", orderId);
-    variables.put("orderSource", "api");
+    variables.put("orderSource", source);
     variables.put("customerEmail", request.customerEmail());
     variables.put("customerTier", request.customerTier() == null ? "STANDARD" : request.customerTier());
     variables.put("amount", request.amount());

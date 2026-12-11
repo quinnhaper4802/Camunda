@@ -148,6 +148,7 @@ support-case:     (customer complained) → [Tell customer: we're on it]
 | Incidents by cause: every open incident (`newIncidentSearchRequest` with state ACTIVE, paged with the `after` cursor), grouped by process, step, error type and the message without ids and stack trace; each version's BPMN for the step names | `process/IncidentGroups.java`, `api/IncidentController.java` |
 | Started and finished per hour or day: only the totals of process instance searches with `startDate` and `endDate` ranges; what was in progress is worked out back from now | `process/Throughput.java`, `api/ThroughputController.java` |
 | Deployed resources: every process and decision model version (`newProcessDefinitionSearchRequest`, `newDecisionRequirementsSearchRequest`) and its XML, forms through the user tasks that show them (`newUserTaskGetFormRequest`), compared with the files in the app | `process/DeployedResources.java`, `api/DeployedController.java` |
+| Import of orders from a CSV file: a check first, all or nothing, and sending the same file twice places nothing twice (the order id is a hash of file and row) | `orderimport/OrderImport.java`, `process/OrderPlacement.java` |
 | Tags on orders, and a list of every order with a tag; kept in the app, not in the process | `tags/OrderTags.java`, `api/TagController.java` |
 | Order again: a new order filled in from an old one, with what can't be copied; placing it is an ordinary `POST /orders` | `order/OrderAgain.java`, `api/OrderAgainController.java` |
 | Stock history: a row per change of a product's stock, written in the transaction that makes the change | `inventory/StockMovementEntity.java`, `inventory/InventoryService.java` |
@@ -262,6 +263,7 @@ Open **http://localhost:8081/** and log in when the browser asks (`api` / `api-s
 - **export orders as CSV** for a spreadsheet, filtered like the order list but over every order in the database (Orders tab)
 - open **one customer**: everything they ordered, spent, returned and asked, where their running orders are now, and the messages they got (click an e-mail address, or **Customers…** in the Orders tab)
 - see **what is deployed** in Camunda, whether it is still the file this app ships, and read or download any version (Ops tab)
+- **import orders** from a CSV file: every line is checked first, then one process instance starts per line
 - put **tags** on orders ("call-back", "vip-event") and list every order that has one
 - **order again**: fill the order form from an old order, with a warning about recalled products or missing stock (order details)
 - look up the **history of a product's stock**: every change with the order, purchase order or person behind it
@@ -326,6 +328,26 @@ A tag marks orders the team wants to find again, like `call-back` or `vip-event`
 
 - "Call back", "#call-back" and "CALL_BACK" are the same tag: tags are lower case, with dashes for spaces. An order has at most 10.
 - Like team notes, tags are **not process variables**. If a process should act on something (send VIP events by express, say), that belongs in a variable and a gateway, where the diagram shows it.
+
+### Import orders
+
+**Import…** above the order list places many orders from a CSV file. The file is checked as soon as you pick it; nothing is placed until you press the button.
+
+```csv
+customerEmail,amount,items,customerTier,shippingCountry,expressShipping
+ana@example.com,49.90,SKU-1:2,STANDARD,DE,no
+ben@example.com,120.00,SKU-1|SKU-3:2,VIP,AT,yes
+```
+
+- `customerEmail`, `amount` and `items` are needed. The others are `customerTier`, `paymentMethod`, `promoCode`, `shippingAddress`, `shippingCountry` and `expressShipping`. An unknown column is an error, because it is usually a typo.
+- Files with semicolons (Excel in many countries) work too; there an amount may be written `49,90`.
+- **All or nothing:** if a line is wrong, no order is placed (422 with the reasons).
+- **Sending a file again is safe.** An order's id is a hash of the file and the line, so orders that exist are not placed a second time. If Camunda stops answering halfway, send the same file again for the rest. To place the same orders on purpose, change the file, for example with a column `batch`.
+- Each line becomes its own process instance, started the same way as by `POST /orders` (`process/OrderPlacement.java`), with `import` as its source.
+
+```powershell
+Invoke-RestMethod -Method Post -Uri http://localhost:8081/orders/import/check -Credential $cred -ContentType "text/csv" -InFile .\orders.csv
+```
 
 ### Order again
 
@@ -951,6 +973,8 @@ The first order is placed right away. Requests are messages correlated by `subsc
 | `GET /order-tags` | Every tag in use, with the number of orders | 200 |
 | `GET /order-tags/{tag}/orders?limit=200` | The newest orders with this tag | 200, 400 |
 | `POST /orders/tags/find` | The tags of up to 200 orders: `{"orderIds": […]}` | 200, 400 |
+| `POST /orders/import/check` | What a CSV file (`text/csv` body) would place, line by line. Places nothing | 200, 400, 413 |
+| `POST /orders/import` | Place its orders; the same file again places nothing twice | 200, 400, 413, 422 if a line is wrong, 503 if Camunda stopped answering |
 | `GET /ops/resources` | What is deployed in Camunda: processes, decision models and forms, with versions, what uses what, and whether the newest version is this app's file | 200 |
 | `GET /ops/resources/{type}/{key}` | One version as a file. `type`: PROCESS, DECISION, FORM; `key`: its key in Camunda | 200, 400, 404 |
 | `GET /customers?q=&limit=25` | Customers whose e-mail address contains `q`, the latest to order first (limit 1-100) | 200, 400 |

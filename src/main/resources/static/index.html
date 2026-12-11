@@ -62,6 +62,7 @@
           <input type="search" id="search" placeholder="Search order, email, status…" aria-label="Search orders">
           <select id="tagFilter" aria-label="Only orders with this tag" hidden></select>
           <button type="button" id="openCustomers" title="Find a customer: their orders, returns, cases, subscriptions and messages">Customers…</button>
+          <button type="button" id="importOrders" title="Place many orders at once from a CSV file">Import…</button>
           <button type="button" id="exportOrders" title="Download orders as a CSV file for a spreadsheet">Export…</button>
         </div>
         <div class="table-wrap">
@@ -1077,6 +1078,24 @@
       </div>
       <div id="stockBody" aria-live="polite"></div>
     </div>
+  </dialog>
+
+  <dialog id="importDialog" aria-labelledby="importDialogTitle">
+    <form id="importForm" novalidate>
+      <div class="dialog-head">
+        <h2 id="importDialogTitle">Import orders</h2>
+        <button type="button" class="icon" id="closeImport" aria-label="Close">×</button>
+      </div>
+      <label>CSV file
+        <input type="file" id="importFile" accept=".csv,text/csv">
+      </label>
+      <p class="note">One order per line, up to 200. Columns: customerEmail, amount and items (like <code>SKU-1:2|SKU-3</code>); the others are optional. <a href="/import-example.csv" download>Example file</a></p>
+      <div id="importReport" aria-live="polite"></div>
+      <div class="dialog-actions">
+        <button type="button" id="cancelImport">Close</button>
+        <button type="submit" class="primary" id="submitImport" disabled>Place orders</button>
+      </div>
+    </form>
   </dialog>
 
   <dialog id="exportDialog" aria-labelledby="exportDialogTitle">

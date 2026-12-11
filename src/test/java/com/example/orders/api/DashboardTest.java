@@ -35,7 +35,7 @@ import org.springframework.test.web.servlet.request.RequestPostProcessor;
 
 /** The web dashboard: login, static files, config endpoint and cross-site request protection. */
 @WebMvcTest({DashboardController.class, OrderController.class})
-@Import(SecurityConfig.class)
+@Import({SecurityConfig.class, com.example.orders.process.OrderPlacement.class})
 @EnableConfigurationProperties(AppProperties.class)
 class DashboardTest {
 

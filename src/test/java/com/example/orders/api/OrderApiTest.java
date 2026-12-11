@@ -43,7 +43,7 @@ import org.springframework.test.web.servlet.MockMvc;
 
 /** Web layer only: controller, validation, security and error responses. No Camunda, no database. */
 @WebMvcTest(OrderController.class)
-@Import(SecurityConfig.class)
+@Import({SecurityConfig.class, com.example.orders.process.OrderPlacement.class})
 @EnableConfigurationProperties(AppProperties.class)
 class OrderApiTest {
 
@@ -79,7 +79,7 @@ class OrderApiTest {
         new BigDecimal("250.00"));
     when(orders.register(any(), any(), eq("api"), eq("ana@example.com"), eq("STANDARD"), eq(250.0)))
         .thenReturn(order);
-    when(process.start(any(), any())).thenReturn(42L);
+    when(process.start(any(), eq("api"), any())).thenReturn(42L);
     when(orders.recordShippingRequest(any(), eq("DE"), eq(false))).thenReturn(order); // no country given: Germany
 
     mvc.perform(post("/orders").with(auth()).contentType(MediaType.APPLICATION_JSON).content(VALID_ORDER))
@@ -88,7 +88,7 @@ class OrderApiTest {
         .andExpect(jsonPath("$.orderId").value("ORD-1"))
         .andExpect(jsonPath("$.status").value("RECEIVED"));
 
-    verify(process).start(any(), any());
+    verify(process).start(any(), eq("api"), any());
     verify(orders).register(any(), isNull(), eq("api"), any(), any(), any());
     verify(orders).register(any(), eq(42L), eq("api"), any(), any(), any());
     verify(orders).recordShippingRequest(any(), eq("DE"), eq(false));
@@ -100,7 +100,7 @@ class OrderApiTest {
             .content("{\"shippingCountry\": \"Germany\", " + VALID_ORDER.strip().substring(1)))
         .andExpect(status().isBadRequest())
         .andExpect(jsonPath("$.errors.shippingCountry").exists());
-    verify(process, never()).start(any(), any());
+    verify(process, never()).start(any(), any(), any());
   }
 
   @Test
@@ -114,7 +114,7 @@ class OrderApiTest {
         .andExpect(jsonPath("$.errors.amount").exists())
         .andExpect(jsonPath("$.errors.customerTier").exists())
         .andExpect(jsonPath("$.errors.items").exists());
-    verify(process, never()).start(any(), any());
+    verify(process, never()).start(any(), any(), any());
   }
 
   @Test
@@ -129,7 +129,7 @@ class OrderApiTest {
     mvc.perform(post("/orders").with(auth()).contentType(MediaType.APPLICATION_JSON).content(order))
         .andExpect(status().isBadRequest())
         .andExpect(jsonPath("$.errors.giftCardCode").value("unknown gift card GC-NOPE"));
-    verify(process, never()).start(any(), any());
+    verify(process, never()).start(any(), any(), any());
   }
 
   @Test
@@ -145,7 +145,7 @@ class OrderApiTest {
         .andExpect(status().isBadRequest())
         .andExpect(jsonPath("$.errors.promoCode").value("This promo code expired on 31 Aug 2026"));
     verify(orders, never()).register(any(), any(), any(), any(), any(), any());
-    verify(process, never()).start(any(), any());
+    verify(process, never()).start(any(), any(), any());
   }
 
   @Test
@@ -159,7 +159,7 @@ class OrderApiTest {
     mvc.perform(post("/orders").with(auth()).contentType(MediaType.APPLICATION_JSON).content(order))
         .andExpect(status().isBadRequest())
         .andExpect(jsonPath("$.errors.items").value("Product SKU-1 was recalled and can't be ordered."));
-    verify(process, never()).start(any(), any());
+    verify(process, never()).start(any(), any(), any());
   }
 
   @Test

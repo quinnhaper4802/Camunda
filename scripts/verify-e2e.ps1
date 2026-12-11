@@ -1948,6 +1948,27 @@ Post-Action $tgOrder "delivery-confirmed"
 Check "removed once, then 404; not a tag: 400; unknown order: 404" ((Get-StatusCode DELETE "$BaseUrl/orders/$tgOrder/tags/$tgTag") -eq 204 -and (Get-StatusCode DELETE "$BaseUrl/orders/$tgOrder/tags/$tgTag") -eq 404 -and (Get-StatusCode POST "$BaseUrl/orders/$tgOrder/tags" '{"tag":"a<b"}') -eq 400 -and (Get-StatusCode POST "$BaseUrl/orders/ORD-NOPE/tags" '{"tag":"x"}') -eq 404)
 Get-StatusCode DELETE "$BaseUrl/orders/$tgOrder/tags/call-back" | Out-Null
 
+Write-Host "`n64. Import orders from a CSV file"
+$imRun = Get-Random -Maximum 99999999
+function Send-Csv($path, $text) {
+  try { $r = Invoke-WebRequest -UseBasicParsing -Method Post -Uri "$BaseUrl$path" -Headers $auth -ContentType "text/csv" -Body ([Text.Encoding]::UTF8.GetBytes($text)); return @{ code = [int]$r.StatusCode; report = ($r.Content | ConvertFrom-Json) } }
+  catch { return @{ code = [int]$_.Exception.Response.StatusCode; report = $null } }
+}
+$imCsv = "customerEmail,amount,items,customerTier,shippingCountry,shippingAddress`nimport-$imRun@example.com,25.50,SKU-1:2,VIP,AT,`"Ring 1, Wien`"`nimport-$imRun@example.com,30,SKU-1,VIP,DE,"
+$im = Send-Csv "/orders/import/check" $imCsv
+Check "the check reports both lines as ready and places nothing" ($im.code -eq 200 -and $im.report.ready -eq 2 -and (Get-StatusCode GET "$BaseUrl/orders/$($im.report.results[0].orderId)") -eq 404)
+$imBad = Send-Csv "/orders/import" "$imCsv`nnot-an-email,ten,SKU-1,,,"
+Check "one wrong line: 422 and still no order" ($imBad.code -eq 422 -and (Get-StatusCode GET "$BaseUrl/orders/$($im.report.results[0].orderId)") -eq 404)
+$im = Send-Csv "/orders/import" $imCsv
+$imIds = @($im.report.results | ForEach-Object { $_.orderId })
+$imO = $null; foreach ($id in $imIds) { $imO = Wait-Order $id { param($o) Has-Step $o "ReceiveTask_AwaitDelivery" } }
+$imO = Get-Order $imIds[0]
+Check "both orders run; source, items and delivery are from the file" ($im.code -eq 200 -and $im.report.placed -eq 2 -and $imO.order.source -eq "import" -and [double]$imO.order.amount -eq 25.5 -and $imO.reservations[0].quantity -eq 2 -and $imO.order.shipping.country -eq "AT")
+$imAgain = Send-Csv "/orders/import" $imCsv
+Check "the same file again places nothing" ($imAgain.code -eq 200 -and $imAgain.report.alreadyImported -eq 2 -and $imAgain.report.placed -eq 0)
+foreach ($id in $imIds) { Post-Action $id "delivery-confirmed" }
+Check "an unknown column is 400; a body that isn't CSV is 415" ((Send-Csv "/orders/import" "customerEmail,amount,items,colour`na@example.com,1,SKU-1,red").code -eq 400 -and (Get-StatusCode POST "$BaseUrl/orders/import" '{"a":1}') -eq 415)
+
 Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc repairs=$rp1,$rp2,$rp3 heatmap=$hm1 shipping=$sc1 photos=$phRet bulk=$bk1,$bk2,$bk3 tasks=$tk1 rates=$rtOrder messages=$msgOrder variables=$varOrder path=$pathOrder outbox=$nbOrder find=$fdOrder incidents=$icOrder"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."
 if ($script:failures -gt 0) { Write-Host "`n$($script:failures) check(s) FAILED" -ForegroundColor Red; exit 1 }

@@ -6,11 +6,9 @@ import com.example.orders.model.OrderRequest;
 import com.example.orders.order.OrderConflictException;
 import com.example.orders.order.OrderEntity;
 import com.example.orders.order.OrderService;
+import com.example.orders.process.OrderPlacement;
 import com.example.orders.process.OrderProcessService;
 import com.example.orders.process.ProcessStatus;
-import com.example.orders.promotions.InvalidPromoCodeException;
-import com.example.orders.promotions.PromotionService;
-import com.example.orders.recall.RecalledProductException;
 import com.example.orders.returns.ReturnService;
 import com.example.orders.returns.ReturnView;
 import jakarta.validation.Valid;
@@ -54,47 +52,22 @@ public class OrderController {
   private final OrderProcessService process;
   private final InventoryService inventory;
   private final ReturnService returns;
-  private final PromotionService promotions;
-  private final com.example.orders.giftcards.GiftCardService giftCards;
+  private final OrderPlacement placement;
 
   public OrderController(OrderService orders, OrderProcessService process, InventoryService inventory,
-      ReturnService returns, PromotionService promotions,
-      com.example.orders.giftcards.GiftCardService giftCards) {
+      ReturnService returns, OrderPlacement placement) {
     this.orders = orders;
     this.process = process;
     this.inventory = inventory;
     this.returns = returns;
-    this.promotions = promotions;
-    this.giftCards = giftCards;
+    this.placement = placement;
   }
 
   @PostMapping
   public ResponseEntity<OrderView> placeOrder(@Valid @RequestBody OrderRequest request) {
     String orderId = "ORD-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase();
-    String tier = request.customerTier() == null ? "STANDARD" : request.customerTier();
-
-    // Recalled products can't be ordered (the process would also refuse to reserve them)
-    List<String> recalled = inventory.recalledAmong(
-        request.items().stream().map(com.example.orders.model.OrderItem::sku).toList());
-    if (recalled != null && !recalled.isEmpty()) {
-      throw new RecalledProductException(recalled);
-    }
-
-    // Tell the customer now if the code can't be used (the process checks it again when pricing)
-    var code = promotions.check(request.promoCode(), java.math.BigDecimal.valueOf(request.amount()));
-    if (code != null && !code.valid()) {
-      throw new InvalidPromoCodeException(code.reason());
-    }
-    giftCards.check(request.giftCardCode()); // 400 on "giftCardCode" if unknown or empty
-
-    // Save first, so GET /orders/{id} works immediately; the process then fills in the rest
-    orders.register(orderId, null, "api", request.customerEmail(), tier, request.amount());
-    long processInstanceKey = process.start(orderId, request);
-    OrderEntity order = orders.register(orderId, processInstanceKey, "api",
-        request.customerEmail(), tier, request.amount());
-    order = orders.recordShippingRequest(orderId, OrderProcessService.shippingCountry(request),
-        Boolean.TRUE.equals(request.expressShipping()));
-
+    placement.check(request);
+    OrderEntity order = placement.place(orderId, "api", request);
     return ResponseEntity.created(URI.create("/orders/" + orderId)).body(OrderView.of(order));
   }
 

@@ -188,6 +188,10 @@ async function api(path, options = {}) {
     init.headers["Content-Type"] = "application/json";
     init.body = JSON.stringify(options.body);
   }
+  if (options.csv) {
+    init.headers["Content-Type"] = "text/csv";
+    init.body = options.csv;
+  }
   // Resolve against location.origin, not the page URL: if the page was opened as
   // http://user:pass@host/, Chrome refuses relative fetch URLs that inherit those credentials.
   const response = await fetch(new URL(path, location.origin), init);
@@ -699,6 +703,68 @@ function openFromCustomer(event) {
   else if (type === "RETURN") selectReturn(id);
   else if (type === "CASE") selectCase(id);
   else showView("subscriptions");
+}
+
+const IMPORT_STATE = {
+  READY: ["ready", "ok"], PLACED: ["placed", "ok"], ALREADY_IMPORTED: ["already imported", "info"],
+  INVALID: ["wrong", "bad"], FAILED: ["not placed", "bad"],
+};
+
+function openImport() {
+  $("importForm").reset();
+  $("importReport").innerHTML = "";
+  $("submitImport").disabled = true;
+  $("submitImport").textContent = "Place orders";
+  $("importDialog").showModal();
+}
+
+/** Checks the file as soon as it is picked: what would be placed, and what is wrong. */
+async function checkImport() {
+  const file = $("importFile").files[0];
+  $("submitImport").disabled = true;
+  if (!file) { $("importReport").innerHTML = ""; return; }
+  $("importReport").innerHTML = `<p class="small muted">Checking…</p>`;
+  try {
+    renderImport(await api("/orders/import/check", { method: "POST", csv: file }));
+  } catch (e) {
+    $("importReport").innerHTML = `<p class="small bad-text">${escapeHtml(e.message)}</p>`;
+  }
+}
+
+async function runImport(event) {
+  event.preventDefault();
+  const file = $("importFile").files[0];
+  if (!file) return;
+  $("submitImport").disabled = true;
+  try {
+    const report = await api("/orders/import", { method: "POST", csv: file });
+    renderImport(report);
+    toast(`${report.placed} order${report.placed === 1 ? "" : "s"} placed`);
+  } catch (e) {
+    if (e.data && e.data.results) renderImport(e.data);
+    else $("importReport").innerHTML = `<p class="small bad-text">${escapeHtml(e.message)}</p>`;
+  }
+  refresh();
+}
+
+function renderImport(r) {
+  const parts = [[r.ready, "ready"], [r.placed, "placed"], [r.alreadyImported, "already imported"], [r.invalid, "wrong"], [r.failed, "not placed"]]
+    .filter(([n]) => n > 0).map(([n, what]) => `${n} ${what}`);
+  $("importReport").innerHTML = `
+    <p class="small"><strong>${r.rows} order${r.rows === 1 ? "" : "s"}: ${parts.join(", ")}.</strong>${r.invalid ? " Nothing is placed until every line is right." : ""}</p>
+    <div class="table-wrap import-rows"><table>
+      <thead><tr><th class="num">Line</th><th>Order</th><th class="num">Amount</th><th>Result</th></tr></thead>
+      <tbody>${r.results.map((x) => `<tr>
+        <td class="num">${x.line}</td>
+        <td>${escapeHtml(x.customerEmail || "–")}<span class="sub">${escapeHtml(x.items.map((i) => `${i.quantity} × ${i.sku}`).join(", "))}</span></td>
+        <td class="num">${x.amount == null ? "–" : eur.format(x.amount)}</td>
+        <td><span class="badge ${IMPORT_STATE[x.state][1]}">${IMPORT_STATE[x.state][0]}</span>${["PLACED", "ALREADY_IMPORTED"].includes(x.state)
+          ? ` <button type="button" class="link" data-import-order="${escapeHtml(x.orderId)}">${escapeHtml(x.orderId)}</button>` : ""}
+          ${x.problems.map((p) => `<span class="sub bad-text">${escapeHtml(p)}</span>`).join("")}${x.warnings.map((w) => `<span class="sub warn-text">${escapeHtml(w)}</span>`).join("")}</td>
+      </tr>`).join("")}</tbody></table></div>`;
+  const left = r.invalid ? 0 : r.ready + r.failed;
+  $("submitImport").disabled = left === 0;
+  $("submitImport").textContent = left ? `Place ${left} order${left === 1 ? "" : "s"}` : "Place orders";
 }
 
 /** The dialog starts with the filter and search of the list. */
@@ -4540,6 +4606,15 @@ function init() {
   $("customerSearch").addEventListener("input", () => { clearTimeout(state.customerTimer); state.customerTimer = setTimeout(searchCustomers, 250); });
   $("customerBody").addEventListener("click", openFromCustomer);
   $("exportOrders").addEventListener("click", openExport);
+  $("importOrders").addEventListener("click", openImport);
+  $("importFile").addEventListener("change", checkImport);
+  $("importForm").addEventListener("submit", runImport);
+  $("closeImport").addEventListener("click", () => $("importDialog").close());
+  $("cancelImport").addEventListener("click", () => $("importDialog").close());
+  $("importReport").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-import-order]");
+    if (b) { $("importDialog").close(); showView("orders"); select(b.dataset.importOrder); }
+  });
   $("closeExport").addEventListener("click", () => $("exportDialog").close());
   $("cancelExport").addEventListener("click", () => $("exportDialog").close());
   $("exportForm").addEventListener("input", () => { clearTimeout(state.exportTimer); state.exportTimer = setTimeout(countExport, 250); });
