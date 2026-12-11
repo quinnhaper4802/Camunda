@@ -705,6 +705,93 @@ function openFromCustomer(event) {
   else showView("subscriptions");
 }
 
+// ---------- Sales report ----------
+
+function openSales() {
+  $("salesDialog").showModal();
+  loadSales();
+}
+
+function loadSales() {
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  const days = $("salesDays").value;
+  api(`/reports/sales?days=${days}&zone=${encodeURIComponent(zone)}`)
+    .then((r) => { if ($("salesDays").value === days) { state.sales = r; renderSales(); } })
+    .catch((e) => { $("salesBody").innerHTML = `<p class="small bad-text">${escapeHtml(e.message)}</p>`; });
+}
+
+/** "2026-12-10" is a day, not a moment: shown as it is, whatever the time zone. */
+const salesDay = new Intl.DateTimeFormat("en", { month: "short", day: "numeric", timeZone: "UTC" });
+const salesWeekday = new Intl.DateTimeFormat("en", { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" });
+
+/** "+12%" against the period before; nothing when there was none to compare with. */
+function salesChange(now, before) {
+  if (!before) return `<span class="muted small">none in the ${state.sales.days.length} days before</span>`;
+  const p = Math.round((now - before) / before * 100);
+  return `<span class="muted small">${p > 0 ? "+" : p < 0 ? "−" : "±"}${count.format(Math.abs(p))}% on the ${state.sales.days.length} days before</span>`;
+}
+
+function renderSales() {
+  const { now, before, days, tiers, countries, sources, customers } = state.sales;
+  const ended = now.completed + now.failed;
+  const table = (title, groups) => `<div><h3>${title}</h3><table class="small"><thead><tr><th></th><th class="num">Orders</th><th class="num">Revenue</th></tr></thead><tbody>
+    ${groups.map((g) => `<tr><td>${g.name.includes("@") ? customerLink(g.name) : escapeHtml(g.name)}</td><td class="num">${count.format(g.orders)}</td><td class="num">${eur.format(g.revenue)}</td></tr>`).join("") || `<tr><td colspan="3" class="muted">None</td></tr>`}</tbody></table></div>`;
+  const open = $("salesBody").querySelector("details")?.open;
+  $("salesBody").innerHTML = `
+    <p class="small muted">An order counts on the day it was placed; its money counts once it is completed. The latest days still grow.</p>
+    <div class="ct-tiles">
+      <div class="ct-tile"><span class="muted small">Revenue</span><strong>${eur.format(now.revenue)}</strong>${salesChange(now.revenue, before.revenue)}</div>
+      <div class="ct-tile"><span class="muted small">Orders</span><strong>${count.format(now.orders)}</strong>${salesChange(now.orders, before.orders)}</div>
+      <div class="ct-tile"><span class="muted small">Average order</span><strong>${now.average == null ? "–" : eur.format(now.average)}</strong><span class="muted small">${eur.format(now.discounts)} discounts given</span></div>
+      <div class="ct-tile"><span class="muted small">Went through</span><strong>${ended ? `${Math.round(now.completed / ended * 100)}%` : "–"}</strong><span class="muted small">of ${count.format(ended)} that ended; ${count.format(now.running)} still run</span></div>
+      <div class="ct-tile"><span class="muted small">Refunded since</span><strong>${eur.format(now.refunded)}</strong><span class="muted small">not taken off the revenue</span></div>
+    </div>
+    <div class="tp-charts" id="salesChart">
+      <div class="tp-title small"><strong>Revenue per day, in EUR</strong></div>
+      <div id="salesSvg"></div>
+      <div class="tp-tip small" id="salesTip" role="status" hidden></div>
+    </div>
+    <details class="tp-table"${open ? " open" : ""}><summary class="small">Show the days as a table</summary>
+      <div class="table-wrap"><table class="small"><thead><tr><th>Day</th><th class="num">Orders</th><th class="num">Completed</th><th class="num">Revenue</th></tr></thead><tbody>
+        ${[...days].reverse().map((d, i) => `<tr><td>${salesWeekday.format(new Date(d.day))}${i ? "" : ' <span class="muted">so far</span>'}</td><td class="num">${count.format(d.orders)}</td><td class="num">${count.format(d.completed)}</td><td class="num">${eur.format(d.revenue)}</td></tr>`).join("")}</tbody></table></div></details>
+    <div class="sales-groups">${table("Customer tier", tiers)}${table("Country", countries)}${table("Where orders came from", sources)}${table("Best customers", customers)}</div>`;
+  drawSales();
+}
+
+function drawSales() {
+  const days = state.sales.days;
+  const n = days.length;
+  const left = 58, width = Math.max(280, Math.floor($("salesSvg").clientWidth)), height = TP.top + TP.flow + TP.axis;
+  const band = (width - left - TP.right) / n;
+  const ticks = countTicks(Math.max(...days.map((d) => d.revenue)));
+  const y = (v) => TP.top + TP.flow * (1 - v / ticks[ticks.length - 1]);
+  const mid = (i) => left + band * (i + 0.5);
+  const thick = Math.max(2, Math.min(24, band * 0.7));
+  const every = Math.max(1, Math.ceil(50 / band));
+  const column = (i) => {
+    const y1 = Math.min(y(days[i].revenue), y(0) - 1), x = mid(i) - thick / 2, c = Math.min(4, thick / 2, y(0) - y1);
+    return days[i].revenue > 0
+      ? `<path class="tp-started" d="M${x},${y(0)}V${y1 + c}Q${x},${y1} ${x + c},${y1}H${x + thick - c}Q${x + thick},${y1} ${x + thick},${y1 + c}V${y(0)}Z"></path>` : "";
+  };
+  $("salesSvg").innerHTML = `<svg class="tp-svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-label="Revenue per day; the table below has every number">
+    ${ticks.map((v) => `<line class="${v ? "tp-grid" : "tp-base"}" x1="${left}" x2="${width - TP.right}" y1="${y(v)}" y2="${y(v)}"></line><text x="${left - 8}" y="${y(v) + 4}" text-anchor="end">${count.format(v)}</text>`).join("")}
+    ${days.map((d, i) => `<g class="tp-bucket" data-day="${i}">${column(i)}</g>${(n - 1 - i) % every ? "" : `<text x="${mid(i)}" y="${height - 5}" text-anchor="middle">${salesDay.format(new Date(d.day))}</text>`}`).join("")}</svg>`;
+  const tip = $("salesTip");
+  const show = (i) => {
+    document.querySelectorAll("#salesSvg [data-day]").forEach((g) => g.classList.toggle("tp-off", i != null && Number(g.dataset.day) !== i));
+    tip.hidden = i == null;
+    if (i == null) return;
+    tip.innerHTML = `<div class="muted">${salesWeekday.format(new Date(days[i].day))}${i === n - 1 ? " so far" : ""}</div><div><strong>${eur.format(days[i].revenue)}</strong></div><div>${count.format(days[i].orders)} order${days[i].orders === 1 ? "" : "s"}, ${count.format(days[i].completed)} completed</div>`;
+    const gap = thick / 2 + 10;
+    tip.style.left = `${Math.max(0, mid(i) + gap + tip.offsetWidth > width ? mid(i) - gap - tip.offsetWidth : mid(i) + gap)}px`;
+  };
+  $("salesChart").onpointermove = (e) => {
+    const i = Math.floor((e.clientX - $("salesSvg").getBoundingClientRect().left - left) / band);
+    show(i >= 0 && i < n ? i : null);
+  };
+  $("salesChart").onpointerleave = () => show(null);
+}
+
 const IMPORT_STATE = {
   READY: ["ready", "ok"], PLACED: ["placed", "ok"], ALREADY_IMPORTED: ["already imported", "info"],
   INVALID: ["wrong", "bad"], FAILED: ["not placed", "bad"],
@@ -4596,6 +4683,10 @@ function init() {
     const li = e.target.closest("[data-quick]");
     if (li) openHit(state.quickHits[Number(li.dataset.quick)]);
   });
+  $("openSales").addEventListener("click", openSales);
+  $("salesDays").addEventListener("change", loadSales);
+  $("closeSales").addEventListener("click", () => $("salesDialog").close());
+  $("salesBody").addEventListener("click", (e) => { if (e.target.closest("[data-customer]")) $("salesDialog").close(); });
   $("openCustomers").addEventListener("click", () => openCustomer(null));
   $("closeCustomer").addEventListener("click", () => $("customerDialog").close());
   $("closeStock").addEventListener("click", () => $("stockDialog").close());

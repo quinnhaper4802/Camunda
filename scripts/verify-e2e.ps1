@@ -1969,6 +1969,24 @@ Check "the same file again places nothing" ($imAgain.code -eq 200 -and $imAgain.
 foreach ($id in $imIds) { Post-Action $id "delivery-confirmed" }
 Check "an unknown column is 400; a body that isn't CSV is 415" ((Send-Csv "/orders/import" "customerEmail,amount,items,colour`na@example.com,1,SKU-1,red").code -eq 400 -and (Get-StatusCode POST "$BaseUrl/orders/import" '{"a":1}') -eq 415)
 
+Write-Host "`n65. Sales report"
+$slMail = "sales-$(Get-Random -Maximum 99999999)@example.com"
+function Get-Sales($query) { Invoke-RestMethod -Uri "$BaseUrl/reports/sales?$query" -Headers $auth }
+$sl0 = Get-Sales "days=2"
+$slOrder = New-Order @{ customerEmail = $slMail; customerTier = "VIP"; amount = 200; shippingCountry = "JP"; items = $item }
+Wait-Order $slOrder { param($o) Has-Step $o "ReceiveTask_AwaitDelivery" } | Out-Null
+$sl1 = Get-Sales "days=2"
+Check "a running order counts, its money does not yet" ($sl1.now.orders -ge $sl0.now.orders + 1 -and @($sl1.customers | Where-Object { $_.name -eq $slMail }).Count -eq 0)
+Post-Action $slOrder "delivery-confirmed"
+$slO = Wait-Order $slOrder { param($o) $o.order.status -eq "COMPLETED" }
+$slPaid = if ($null -ne $slO.order.total) { [double]$slO.order.total } else { [double]$slO.order.amount }
+$sl2 = Get-Sales "days=2"
+$slJp = [double]($sl2.countries | Where-Object { $_.name -eq "JP" }).revenue - [double]($sl1.countries | Where-Object { $_.name -eq "JP" }).revenue
+Check "once delivered, its $slPaid EUR are in the revenue of its country" ([math]::Abs($slJp - $slPaid) -lt 0.01)
+$slSum = ($sl2.days | ForEach-Object { [double]$_.revenue } | Measure-Object -Sum).Sum
+Check "the days add up to the total, and so do the tiers" (@($sl2.days).Count -eq 2 -and [math]::Abs($slSum - [double]$sl2.now.revenue) -lt 0.01 -and [math]::Abs((($sl2.tiers | ForEach-Object { [double]$_.revenue } | Measure-Object -Sum).Sum) - [double]$sl2.now.revenue) -lt 0.01)
+Check "0 days and an unknown time zone are 400" ((Get-StatusCode GET "$BaseUrl/reports/sales?days=0") -eq 400 -and (Get-StatusCode GET "$BaseUrl/reports/sales?zone=Mars") -eq 400)
+
 Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc repairs=$rp1,$rp2,$rp3 heatmap=$hm1 shipping=$sc1 photos=$phRet bulk=$bk1,$bk2,$bk3 tasks=$tk1 rates=$rtOrder messages=$msgOrder variables=$varOrder path=$pathOrder outbox=$nbOrder find=$fdOrder incidents=$icOrder"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."
 if ($script:failures -gt 0) { Write-Host "`n$($script:failures) check(s) FAILED" -ForegroundColor Red; exit 1 }

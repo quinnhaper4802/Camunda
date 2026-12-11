@@ -62,6 +62,7 @@
           <input type="search" id="search" placeholder="Search order, email, status…" aria-label="Search orders">
           <select id="tagFilter" aria-label="Only orders with this tag" hidden></select>
           <button type="button" id="openCustomers" title="Find a customer: their orders, returns, cases, subscriptions and messages">Customers…</button>
+          <button type="button" id="openSales" title="Orders and revenue per day, country and customer tier">Sales…</button>
           <button type="button" id="importOrders" title="Place many orders at once from a CSV file">Import…</button>
           <button type="button" id="exportOrders" title="Download orders as a CSV file for a spreadsheet">Export…</button>
         </div>
@@ -1077,6 +1078,21 @@
         <button type="button" class="icon" id="closeStock" aria-label="Close">×</button>
       </div>
       <div id="stockBody" aria-live="polite"></div>
+    </div>
+  </dialog>
+
+  <dialog id="salesDialog" class="wide" aria-labelledby="salesDialogTitle">
+    <div class="sales">
+      <div class="dialog-head">
+        <h2 id="salesDialogTitle">Sales</h2>
+        <select id="salesDays" aria-label="Period">
+          <option value="7">Last 7 days</option>
+          <option value="30" selected>Last 30 days</option>
+          <option value="90">Last 90 days</option>
+        </select>
+        <button type="button" class="icon" id="closeSales" aria-label="Close">×</button>
+      </div>
+      <div id="salesBody" aria-live="polite"></div>
     </div>
   </dialog>
 

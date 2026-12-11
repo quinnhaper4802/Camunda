@@ -570,6 +570,16 @@ a.button { display: inline-flex; align-items: center; padding: 6px 12px; border:
 .import-rows { max-height: 300px; border: 1px solid var(--border); border-radius: 8px; }
 .import-rows td { white-space: normal; overflow-wrap: anywhere; vertical-align: top; cursor: default; }
 #importFile { width: 100%; }
+.sales { padding: 20px 22px; }
+.sales .dialog-head { gap: 12px; }
+.sales .dialog-head h2 { flex: 1; }
+.sales .dialog-head select { width: auto; }
+.sales h3 { margin: 14px 0 4px; }
+.sales .table-wrap { max-height: 260px; }
+.sales-groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 0 24px; }
+.sales-groups td { padding: 5px 8px 5px 0; white-space: normal; overflow-wrap: anywhere; cursor: default; }
+.sales-groups th { padding: 4px 8px 4px 0; }
+.sales-groups .num { white-space: nowrap; }
 .demand .table-wrap { max-height: 480px; }
 .demand th, .demand td { vertical-align: middle; padding-left: 8px; padding-right: 8px; }
 .demand td:first-child { white-space: normal; min-width: 150px; }
@@ -607,9 +617,9 @@ a.button { display: inline-flex; align-items: center; padding: 6px 12px; border:
 .dec-table tr.trial-hit td { background: var(--ok-bg); }
 
 /* Started and finished per hour or day: colors checked for color blindness on both themes' panels */
-#tpBody, .demand { --tp-started: #257de0; --tp-completed: #00b894; --tp-cancelled: #f47230; --tp-run: #6a4ce2; }
+#tpBody, .demand, .sales { --tp-started: #257de0; --tp-completed: #00b894; --tp-cancelled: #f47230; --tp-run: #6a4ce2; }
 #tpBody { transition: opacity 0.15s; }
-@media (prefers-color-scheme: dark) { #tpBody, .demand { --tp-started: #338ced; --tp-completed: #00a888; --tp-cancelled: #e76624; --tp-run: #9887ef; } }
+@media (prefers-color-scheme: dark) { #tpBody, .demand, .sales { --tp-started: #338ced; --tp-completed: #00a888; --tp-cancelled: #e76624; --tp-run: #9887ef; } }
 #tpBody.tp-loading { opacity: 0.55; }
 .tp-charts { position: relative; margin-top: 12px; border-radius: 8px; }
 .tp-title { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 10px 0 2px; }

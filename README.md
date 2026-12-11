@@ -148,6 +148,7 @@ support-case:     (customer complained) → [Tell customer: we're on it]
 | Incidents by cause: every open incident (`newIncidentSearchRequest` with state ACTIVE, paged with the `after` cursor), grouped by process, step, error type and the message without ids and stack trace; each version's BPMN for the step names | `process/IncidentGroups.java`, `api/IncidentController.java` |
 | Started and finished per hour or day: only the totals of process instance searches with `startDate` and `endDate` ranges; what was in progress is worked out back from now | `process/Throughput.java`, `api/ThroughputController.java` |
 | Deployed resources: every process and decision model version (`newProcessDefinitionSearchRequest`, `newDecisionRequirementsSearchRequest`) and its XML, forms through the user tasks that show them (`newUserTaskGetFormRequest`), compared with the files in the app | `process/DeployedResources.java`, `api/DeployedController.java` |
+| Sales report: orders and revenue per day, tier, country and source, compared with the days before | `order/SalesReport.java`, `api/SalesReportController.java` |
 | Import of orders from a CSV file: a check first, all or nothing, and sending the same file twice places nothing twice (the order id is a hash of file and row) | `orderimport/OrderImport.java`, `process/OrderPlacement.java` |
 | Tags on orders, and a list of every order with a tag; kept in the app, not in the process | `tags/OrderTags.java`, `api/TagController.java` |
 | Order again: a new order filled in from an old one, with what can't be copied; placing it is an ordinary `POST /orders` | `order/OrderAgain.java`, `api/OrderAgainController.java` |
@@ -263,6 +264,7 @@ Open **http://localhost:8081/** and log in when the browser asks (`api` / `api-s
 - **export orders as CSV** for a spreadsheet, filtered like the order list but over every order in the database (Orders tab)
 - open **one customer**: everything they ordered, spent, returned and asked, where their running orders are now, and the messages they got (click an e-mail address, or **Customers…** in the Orders tab)
 - see **what is deployed** in Camunda, whether it is still the file this app ships, and read or download any version (Ops tab)
+- see the **sales report**: orders and revenue per day, compared with the days before, by customer tier, country and source, with the best customers
 - **import orders** from a CSV file: every line is checked first, then one process instance starts per line
 - put **tags** on orders ("call-back", "vip-event") and list every order that has one
 - **order again**: fill the order form from an old order, with a warning about recalled products or missing stock (order details)
@@ -348,6 +350,15 @@ ben@example.com,120.00,SKU-1|SKU-3:2,VIP,AT,yes
 ```powershell
 Invoke-RestMethod -Method Post -Uri http://localhost:8081/orders/import/check -Credential $cred -ContentType "text/csv" -InFile .\orders.csv
 ```
+
+### Sales report
+
+**Sales…** above the order list shows the last 7, 30 or 90 days (`GET /reports/sales?days=30&zone=Europe/Berlin`).
+
+- An order counts on the day it was **placed**, in your time zone. Its money counts once it is **completed**, so the last days still grow while their orders run.
+- Revenue is what customers paid after discounts. What was paid back later (accepted returns and refunds from support cases) is shown next to it and not taken off, so both numbers stay visible.
+- "Went through" is the share of completed orders among those that ended. For why the others did not, see the path and the incidents of the order.
+- The numbers come from the app's database. Camunda keeps finished instances only for a limited time, and counting business figures there would end with it.
 
 ### Order again
 
@@ -975,6 +986,7 @@ The first order is placed right away. Requests are messages correlated by `subsc
 | `POST /orders/tags/find` | The tags of up to 200 orders: `{"orderIds": […]}` | 200, 400 |
 | `POST /orders/import/check` | What a CSV file (`text/csv` body) would place, line by line. Places nothing | 200, 400, 413 |
 | `POST /orders/import` | Place its orders; the same file again places nothing twice | 200, 400, 413, 422 if a line is wrong, 503 if Camunda stopped answering |
+| `GET /reports/sales?days=30&zone=UTC` | Orders and revenue per day and by tier, country, source and customer, with the period before | 200, 400 |
 | `GET /ops/resources` | What is deployed in Camunda: processes, decision models and forms, with versions, what uses what, and whether the newest version is this app's file | 200 |
 | `GET /ops/resources/{type}/{key}` | One version as a file. `type`: PROCESS, DECISION, FORM; `key`: its key in Camunda | 200, 400, 404 |
 | `GET /customers?q=&limit=25` | Customers whose e-mail address contains `q`, the latest to order first (limit 1-100) | 200, 400 |
