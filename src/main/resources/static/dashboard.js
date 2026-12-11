@@ -319,7 +319,7 @@ function showView(view) {
   $("viewHeatmap").hidden = view !== "heatmap";
   $("viewDecisions").hidden = view !== "decisions";
   if (view === "ops") loadOps();
-  if (view === "tasks") { loadTasks(); loadApprovals(); }
+  if (view === "tasks") { loadTasks(); loadApprovals(); loadTaskTimes(); }
   if (view === "inventory") { loadDemand(); loadScorecard(); loadWaitlist(); }
   if (view === "support") loadFeedback();
   if (view === "returns") loadReturnsReport();
@@ -2227,6 +2227,33 @@ function alertClick(e) {
 }
 
 // ---------- Tasks: approvals report ----------
+
+// ---------- Tasks: wait times ----------
+
+function loadTaskTimes() {
+  const days = $("ttDays").value;
+  api(`/ops/task-times?days=${days}`).then((r) => { if ($("ttDays").value === days) renderTaskTimes(r); })
+    .catch((e) => { $("ttBody").innerHTML = `<p class="small bad-text">${escapeHtml(e.message)}</p>`; });
+}
+
+function renderTaskTimes(r) {
+  const n = (v) => count.format(v);
+  const secs = (s) => (s == null ? "–" : s < 1 ? "under 1 s" : duration(s * 1000));
+  if (!r.kinds.length) { $("ttBody").innerHTML = `<p class="muted small">No user tasks in this time.</p>`; return; }
+  $("ttBody").innerHTML = `${r.sampled ? `<p class="small warn-text">Only the latest ${n(2000)} tasks are counted.</p>` : ""}
+    <div class="table-wrap"><table class="small">
+      <thead><tr><th>Task</th><th class="num">Finished</th><th class="num" title="Half of the finished tasks took this long or less">Typical</th><th class="num" title="Nine in ten took this long or less">9 in 10 within</th><th class="num" title="Finished after their due date">Late</th><th class="num">Open now</th><th class="num">Waiting longest</th></tr></thead>
+      <tbody>${r.kinds.map((k) => `<tr>
+        <td>${escapeHtml(k.name)}<span class="sub">${escapeHtml(k.processId)}</span></td>
+        <td class="num">${n(k.completed)}</td><td class="num">${secs(k.typicalSeconds)}</td><td class="num">${secs(k.slowSeconds)}</td>
+        <td class="num">${k.lateCompleted ? `<span class="badge warn">${n(k.lateCompleted)}</span>` : "0"}</td>
+        <td class="num">${n(k.open)}${k.open ? `<span class="sub">${n(k.unassigned)} nobody's${k.overdue ? `, <span class="bad-text">${n(k.overdue)} overdue</span>` : ""}</span>` : ""}</td>
+        <td class="num">${secs(k.oldestOpenSeconds)}</td></tr>`).join("")}</tbody></table></div>
+    ${r.people.length ? `<div class="table-wrap"><table class="small">
+      <thead><tr><th>Person</th><th class="num">Finished</th><th class="num">Typical</th><th class="num">Has open</th><th class="num">Of those overdue</th></tr></thead>
+      <tbody>${r.people.map((p) => `<tr><td>${escapeHtml(p.assignee)}</td><td class="num">${n(p.completed)}</td><td class="num">${secs(p.typicalSeconds)}</td>
+        <td class="num">${n(p.open)}</td><td class="num">${p.overdue ? `<span class="badge bad">${n(p.overdue)}</span>` : "0"}</td></tr>`).join("")}</tbody></table></div>` : ""}`;
+}
 
 function loadApprovals() {
   const days = $("apDays").value;
@@ -4922,6 +4949,7 @@ function init() {
     if (b) { showView("orders"); select(b.dataset.actOrder); }
   });
   $("apDays").addEventListener("change", loadApprovals);
+  $("ttDays").addEventListener("change", loadTaskTimes);
   $("apBody").addEventListener("click", (e) => {
     const b = e.target.closest("[data-ap-order]");
     if (b) { showView("orders"); select(b.dataset.apOrder); }

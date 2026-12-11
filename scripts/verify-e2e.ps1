@@ -2160,6 +2160,16 @@ Check "a refused change is there with its status; a quote, which only reads, isn
 Wait-Order $actOrder { param($o) Has-Step $o "ReceiveTask_AwaitDelivery" } | Out-Null
 Post-Action $actOrder "delivery-confirmed"
 
+Write-Host "`n77. User task wait times"
+$ttR = Invoke-RestMethod -Uri "$BaseUrl/ops/task-times?days=30" -Headers $auth
+$ttKinds = @($ttR.kinds)
+$ttOk = $true
+foreach ($k in $ttKinds) { if ($k.completed -gt 0 -and ($null -eq $k.typicalSeconds -or $k.slowSeconds -lt $k.typicalSeconds)) { $ttOk = $false }; if ($k.unassigned -gt $k.open -or $k.overdue -gt $k.open) { $ttOk = $false } }
+$ttSum = ($ttKinds | Measure-Object -Property completed -Sum).Sum
+$ttOpen = ($ttKinds | Measure-Object -Property open -Sum).Sum
+Check "per kind of task: finished and open add up, 9 in 10 is never below typical" ($ttKinds.Count -ge 1 -and $ttOk -and $ttSum -eq $ttR.completed -and $ttOpen -eq $ttR.open -and @($ttKinds | Where-Object { @("order-process", "return-process", "support-case") -notcontains $_.processId }).Count -eq 0)
+Check "an approval task is among them; bad periods are 400" (@($ttKinds.elementId) -contains "UserTask_ApproveOrder" -and (Get-StatusCode GET "$BaseUrl/ops/task-times?days=0") -eq 400 -and (Get-StatusCode GET "$BaseUrl/ops/task-times?days=91") -eq 400)
+
 Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc repairs=$rp1,$rp2,$rp3 heatmap=$hm1 shipping=$sc1 photos=$phRet bulk=$bk1,$bk2,$bk3 tasks=$tk1 rates=$rtOrder messages=$msgOrder variables=$varOrder path=$pathOrder outbox=$nbOrder find=$fdOrder incidents=$icOrder"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."
 if ($script:failures -gt 0) { Write-Host "`n$($script:failures) check(s) FAILED" -ForegroundColor Red; exit 1 }
