@@ -1710,6 +1710,25 @@ $drFormFile = if (@($drForm.versions).Count) { Get-Text "$BaseUrl/ops/resources/
 Check "the approval form, found through the tasks that use it, can be downloaded" ($drFormFile.id -eq "approve-order" -and @($drFormFile.components).Count -gt 0)
 Check "an unknown key is 404, an unknown type 400" ((Get-StatusCode GET "$BaseUrl/ops/resources/PROCESS/1") -eq 404 -and (Get-StatusCode GET "$BaseUrl/ops/resources/DECISION/1") -eq 404 -and (Get-StatusCode GET "$BaseUrl/ops/resources/FORM/1") -eq 404 -and (Get-StatusCode GET "$BaseUrl/ops/resources/SCRIPT/1") -eq 400)
 
+Write-Host "`n52. Quick search (one box for every id, number and address)"
+$qsMail = "quick-$(Get-Random -Maximum 99999999)@example.com"
+$qsOrder = New-Order @{ customerEmail = $qsMail; amount = 40; items = $item }
+$qs = Wait-Order $qsOrder { param($o) $o.order.trackingNumber -and (Has-Step $o "ReceiveTask_AwaitDelivery") }
+function Find-Quick($text) { @(Invoke-RestMethod -Uri "$BaseUrl/search?q=$([uri]::EscapeDataString($text))" -Headers $auth | ForEach-Object { $_ }) }
+$h = @(Find-Quick $qsOrder.ToLower())
+Check "an order by its id, in any case, first" ($h[0].type -eq "ORDER" -and $h[0].id -eq $qsOrder -and $h[0].status -eq $qs.order.status)
+$h = @(Find-Quick $qs.order.trackingNumber)
+Check "an order by its tracking number, saying what matched" (@($h | Where-Object { $_.id -eq $qsOrder -and $_.why -eq "tracking number: $($qs.order.trackingNumber)" }).Count -eq 1)
+$h = @(Find-Quick $qsMail.Substring(0, 12))
+Check "a customer by part of the address" (@($h | Where-Object { $_.type -eq "CUSTOMER" -and $qsMail.StartsWith($_.id.Substring(0, 12)) }).Count -ge 1)
+$h = @(Find-Quick "$($qs.order.processInstanceKey)")
+Check "an order by its process instance key" ($h.Count -eq 1 -and $h[0].id -eq $qsOrder)
+$qsChild = @((Invoke-RestMethod -Method Post -Uri "$CamundaUrl/v2/process-instances/search" -ContentType "application/json" -Body (@{ filter = @{ parentProcessInstanceKey = "$($qs.order.processInstanceKey)" } } | ConvertTo-Json)).items)[0]
+$h = @(Find-Quick "$($qsChild.processInstanceKey)")
+Check "and by the key of the shipping instance it called" ($h.Count -eq 1 -and $h[0].id -eq $qsOrder -and $h[0].why -like "*shipping-process*")
+Check "products too; nothing for an unknown text; one character is refused" (@(Find-Quick "SKU-1" | Where-Object { $_.type -eq "PRODUCT" -and $_.id -eq "SKU-1" }).Count -eq 1 -and @(Find-Quick "no-such-thing-%").Count -eq 0 -and (Get-StatusCode GET "$BaseUrl/search?q=a") -eq 400)
+Post-Action $qsOrder "delivery-confirmed"
+
 Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc repairs=$rp1,$rp2,$rp3 heatmap=$hm1 shipping=$sc1 photos=$phRet bulk=$bk1,$bk2,$bk3 tasks=$tk1 rates=$rtOrder messages=$msgOrder variables=$varOrder path=$pathOrder outbox=$nbOrder find=$fdOrder incidents=$icOrder"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."
 if ($script:failures -gt 0) { Write-Host "`n$($script:failures) check(s) FAILED" -ForegroundColor Red; exit 1 }

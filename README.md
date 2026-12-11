@@ -148,6 +148,7 @@ support-case:     (customer complained) → [Tell customer: we're on it]
 | Incidents by cause: every open incident (`newIncidentSearchRequest` with state ACTIVE, paged with the `after` cursor), grouped by process, step, error type and the message without ids and stack trace; each version's BPMN for the step names | `process/IncidentGroups.java`, `api/IncidentController.java` |
 | Started and finished per hour or day: only the totals of process instance searches with `startDate` and `endDate` ranges; what was in progress is worked out back from now | `process/Throughput.java`, `api/ThroughputController.java` |
 | Deployed resources: every process and decision model version (`newProcessDefinitionSearchRequest`, `newDecisionRequirementsSearchRequest`) and its XML, forms through the user tasks that show them (`newUserTaskGetFormRequest`), compared with the files in the app | `process/DeployedResources.java`, `api/DeployedController.java` |
+| Quick search: ids, numbers, addresses and codes in the app's tables; a process instance key is followed up to the instance that called it (`newProcessInstanceGetRequest`, `getParentProcessInstanceKey`) | `search/QuickSearch.java`, `api/SearchController.java` |
 | One customer across orders, returns, cases, subscriptions and messages: the app's tables, plus where each running order is right now (active element instances and incidents) | `customers/CustomerService.java`, `api/CustomerController.java` |
 | Try a decision: any version evaluated with your own inputs, or two versions compared (`newEvaluateDecisionCommand().decisionKey(...)`); the variables it needs read from the DMN, example values from the instance that evaluated it last | `process/DecisionTrial.java`, `api/DecisionController.java` |
 | Timers: timer definitions from each version's BPMN, the element they wait on from the element instance search, expressions evaluated with the instance's variables | `process/TimerSchedule.java`, `api/TimerController.java` |
@@ -250,6 +251,7 @@ Open **http://localhost:8081/** and log in when the browser asks (`api` / `api-s
 - **export orders as CSV** for a spreadsheet, filtered like the order list but over every order in the database (Orders tab)
 - open **one customer**: everything they ordered, spent, returned and asked, where their running orders are now, and the messages they got (click an e-mail address, or **Customers…** in the Orders tab)
 - see **what is deployed** in Camunda, whether it is still the file this app ships, and read or download any version (Ops tab)
+- **find anything** with **Ctrl+K**: an order, return, case, recall or subscription id, a tracking or payment number, an e-mail, a product, a code, or a process instance key from Operate
 - **try a decision** with inputs of your own, on any version, or compare what two versions decide (Decisions tab)
 - see **how many instances started and finished** per hour or day, and whether work piles up (Heatmap tab)
 - see the **timers** waiting in running instances (Ops tab, and per order) and when each fires
@@ -280,6 +282,13 @@ The dashboard uses the same REST API as everyone else. Because the browser remem
 - a history of the latest 50 orders, the returns, cases and subscriptions, and the messages that were sent, newest first.
 
 There is no customer table: a customer is an e-mail address, whatever its upper and lower case. The tier is the one on their latest order. "Spent" does not subtract refunds, and goodwill refunds from support cases are listed with the case, not under "Refunded".
+
+### Quick search
+
+**Ctrl+K** (or **Search** at the top) opens one box for whatever you have in your hand (`GET /search?q=`): an order, return, case, recall or subscription id, a tracking, payment, refund or return label number, an e-mail address, a product, a promo code or a gift card. Arrow keys choose, Enter opens.
+
+- Part of the text is enough (at least 2 characters), in upper or lower case. Up to 5 of each kind are listed, exact matches first; when another field than the id matched, the result says which.
+- A **process instance key** copied from Operate finds the order, return, case, recall or subscription it belongs to. The key of a called instance works too: the search follows the parent keys in Camunda, so a shipping instance leads to its order.
 
 ## Inventory
 
@@ -811,6 +820,7 @@ The first order is placed right away. Requests are messages correlated by `subsc
 | `GET /orders?limit=20` | Latest orders from the database (limit 1-200) | 200, 400 |
 | `GET /orders/stats` | Counts per status, in progress, completed, not completed and revenue over **all** orders (computed by the database) | 200 |
 | `GET /orders/export.csv?status=all&q=&from=&to=&zone=UTC` | Orders as a CSV file, newest first. `status`: all, running, completed, failed, backorder; `q`: part of the id, e-mail, source or status; `from`/`to`: days (yyyy-MM-dd, both included) in `zone`. `GET /orders/export/count` with the same parameters says how many | 200, 400 |
+| `GET /search?q=` | Quick search over ids, numbers, addresses, products, codes and process instance keys (2-100 characters; up to 5 of each kind) | 200, 400 |
 | `GET /ops/resources` | What is deployed in Camunda: processes, decision models and forms, with versions, what uses what, and whether the newest version is this app's file | 200 |
 | `GET /ops/resources/{type}/{key}` | One version as a file. `type`: PROCESS, DECISION, FORM; `key`: its key in Camunda | 200, 400, 404 |
 | `GET /customers?q=&limit=25` | Customers whose e-mail address contains `q`, the latest to order first (limit 1-100) | 200, 400 |

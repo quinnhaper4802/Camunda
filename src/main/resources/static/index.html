@@ -33,6 +33,7 @@
       <span class="live" id="live" title="Refreshes every 3 seconds"><span class="dot"></span><span id="liveText">Connecting…</span></span>
       <a id="linkOperate" href="#" target="_blank" rel="noopener">Operate ↗</a>
       <a id="linkTasklist" href="#" target="_blank" rel="noopener">Tasklist ↗</a>
+      <button id="quickBtn" type="button" title="Find an order, return, case, customer, product, code or process instance (Ctrl+K)">Search <kbd>Ctrl K</kbd></button>
       <button class="primary" id="newOrderBtn" type="button">New order</button>
     </nav>
   </header>
@@ -981,6 +982,14 @@
         <button type="submit" class="danger" id="submitRecall">Recall product</button>
       </div>
     </form>
+  </dialog>
+
+  <dialog id="quickDialog" aria-label="Quick search">
+    <div class="quick">
+      <input type="search" id="quickInput" maxlength="100" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="quickHits" aria-label="Search everything" placeholder="Order, return or case id, tracking number, e-mail, SKU, code, instance key…">
+      <ul id="quickHits" role="listbox" aria-label="Found"></ul>
+      <p class="muted small" id="quickNote" aria-live="polite"></p>
+    </div>
   </dialog>
 
   <dialog id="customerDialog" class="wide" aria-labelledby="customerDialogTitle">

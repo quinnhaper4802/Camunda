@@ -522,6 +522,73 @@ async function saveProduct(event) {
 
 // ---------- Orders: CSV export ----------
 
+// --- Quick search (Ctrl+K) ---
+
+const QUICK_KIND = { ORDER: "Order", RETURN: "Return", CASE: "Support case", SUBSCRIPTION: "Subscription", RECALL: "Recall",
+  CUSTOMER: "Customer", PRODUCT: "Product", PROMO_CODE: "Promo code", GIFT_CARD: "Gift card" };
+const QUICK_HELP = "↑ ↓ to choose, Enter to open. A process instance key from Operate finds its order, also the key of a shipping instance.";
+
+function openQuick() {
+  if (document.querySelector("dialog[open]")) return; // never over a form somebody is filling in
+  $("quickInput").value = "";
+  renderQuick([], QUICK_HELP);
+  $("quickDialog").showModal();
+  $("quickInput").focus();
+}
+
+async function runQuick() {
+  const q = $("quickInput").value.trim();
+  const ask = state.quickAsk = {}; // an older answer must not replace a newer one
+  if (q.length < 2) { renderQuick([], QUICK_HELP); return; }
+  try {
+    const hits = await api(`/search?q=${encodeURIComponent(q)}`);
+    if (state.quickAsk === ask) renderQuick(hits, hits.length ? QUICK_HELP : "Nothing found.");
+  } catch (e) {
+    if (state.quickAsk === ask) renderQuick([], e.message);
+  }
+}
+
+function renderQuick(hits, note) {
+  state.quickHits = hits;
+  $("quickHits").innerHTML = hits.map((h, i) => {
+    const status = h.status ? badge(h.status, { ORDER: STATUS, RETURN: RETURN_STATUS, CASE: CASE_STATUS, SUBSCRIPTION: SUBSCRIPTION_STATUS, RECALL: RECALL_STATUS }[h.type]) : "";
+    const more = [h.detail, h.why].filter(Boolean).map(escapeHtml).join(" · ");
+    return `<li role="option" id="quick${i}" data-quick="${i}"><span class="kind">${QUICK_KIND[h.type]}</span>
+      <span class="hit">${escapeHtml(h.title)}${more ? `<span class="sub">${more}</span>` : ""}</span>${status}</li>`;
+  }).join("");
+  $("quickNote").textContent = note;
+  pickQuick(0);
+}
+
+function pickQuick(i) {
+  state.quickAt = i;
+  $("quickHits").querySelectorAll("li").forEach((li, n) => {
+    li.setAttribute("aria-selected", String(n === i));
+    if (n === i) li.scrollIntoView({ block: "nearest" });
+  });
+  if (state.quickHits.length) $("quickInput").setAttribute("aria-activedescendant", `quick${i}`);
+  else $("quickInput").removeAttribute("aria-activedescendant");
+}
+
+function openHit(hit) {
+  if (!hit) return;
+  $("quickDialog").close();
+  if (hit.type === "ORDER") { showView("orders"); select(hit.id); }
+  else if (hit.type === "RETURN") selectReturn(hit.id);
+  else if (hit.type === "CASE") selectCase(hit.id);
+  else if (hit.type === "CUSTOMER") openCustomer(hit.id);
+  else showView({ SUBSCRIPTION: "subscriptions", PROMO_CODE: "promotions", GIFT_CARD: "promotions" }[hit.type] || "inventory");
+}
+
+function quickKey(event) {
+  const n = state.quickHits.length;
+  if (event.key === "Enter") { event.preventDefault(); openHit(state.quickHits[state.quickAt]); }
+  else if (n && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+    event.preventDefault();
+    pickQuick((state.quickAt + (event.key === "ArrowDown" ? 1 : n - 1)) % n);
+  }
+}
+
 // --- One customer across orders, returns, cases, subscriptions and messages ---
 
 const CUSTOMER_EVENT = { ORDER: "Order", RETURN: "Return", CASE: "Support case", SUBSCRIPTION: "Subscription", MESSAGE: "Message" };
@@ -3999,6 +4066,16 @@ function init() {
   document.addEventListener("click", (e) => {
     const link = e.target.closest("[data-customer]");
     if (link) openCustomer(link.dataset.customer);
+  });
+  $("quickBtn").addEventListener("click", openQuick);
+  document.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") { e.preventDefault(); openQuick(); }
+  });
+  $("quickInput").addEventListener("input", () => { clearTimeout(state.quickTimer); state.quickTimer = setTimeout(runQuick, 200); });
+  $("quickInput").addEventListener("keydown", quickKey);
+  $("quickHits").addEventListener("click", (e) => {
+    const li = e.target.closest("[data-quick]");
+    if (li) openHit(state.quickHits[Number(li.dataset.quick)]);
   });
   $("openCustomers").addEventListener("click", () => openCustomer(null));
   $("closeCustomer").addEventListener("click", () => $("customerDialog").close());
