@@ -1781,6 +1781,18 @@ Check "most asked for first; a longer window never counts less" ($pdSorted -and 
 Check "days or limit out of range: 400" ((Get-StatusCode GET "$BaseUrl/inventory/demand?days=0") -eq 400 -and (Get-StatusCode GET "$BaseUrl/inventory/demand?limit=201") -eq 400)
 Post-Action $pdOrder "delivery-confirmed"
 
+Write-Host "`n56. Process handbook (a process in words)"
+$hb = Invoke-RestMethod -Uri "$BaseUrl/ops/handbook/order-process" -Headers $auth
+$hbIds = @($hb.steps | ForEach-Object { $_.id })
+Check "the order process in the order of the flow (version $($hb.version), $($hbIds.Count) steps)" ($hbIds[0] -eq "StartEvent_OrderReceived" -and [array]::IndexOf($hbIds, "Task_ReserveStock") -gt 0 -and [array]::IndexOf($hbIds, "Task_ReserveStock") -lt [array]::IndexOf($hbIds, "Task_ChargeCard") -and [array]::IndexOf($hbIds, "Task_ChargeCard") -lt [array]::IndexOf($hbIds, "CallActivity_ShipAndDeliver"))
+$hbCharge = @($hb.steps | Where-Object { $_.id -eq "Task_ChargeCard" })[0]
+Check "a step says its job, the error that can happen and how it is undone" ($hbCharge.text -like "*charge-card*" -and @($hbCharge.events | Where-Object { $_ -like "*CARD_DECLINED*" }).Count -eq 1 -and @($hbCharge.events | Where-Object { $_ -like "Undone by*refund-payment*" }).Count -eq 1)
+$hbFile = Invoke-WebRequest -UseBasicParsing -Uri "$BaseUrl/ops/handbook.md" -Headers $auth
+$hbText = if ($hbFile.Content -is [byte[]]) { [Text.Encoding]::UTF8.GetString($hbFile.Content) } else { $hbFile.Content }
+$hbMissing = @("order-process", "shipping-process", "restock-process", "return-process", "recall-process", "subscription-process", "stock-report", "support-case" | Where-Object { -not $hbText.Contains("``$_``, version ") })
+Check "one Markdown file with all eight processes" ("$($hbFile.Headers['Content-Disposition'])" -like "*process-handbook.md*" -and $hbMissing.Count -eq 0) "missing: $hbMissing"
+Check "one process as a file; unknown process: 404" ((Get-StatusCode GET "$BaseUrl/ops/handbook/support-case.md") -eq 200 -and (Get-StatusCode GET "$BaseUrl/ops/handbook/nope") -eq 404 -and (Get-StatusCode GET "$BaseUrl/ops/handbook/nope.md") -eq 404)
+
 Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc repairs=$rp1,$rp2,$rp3 heatmap=$hm1 shipping=$sc1 photos=$phRet bulk=$bk1,$bk2,$bk3 tasks=$tk1 rates=$rtOrder messages=$msgOrder variables=$varOrder path=$pathOrder outbox=$nbOrder find=$fdOrder incidents=$icOrder"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."
 if ($script:failures -gt 0) { Write-Host "`n$($script:failures) check(s) FAILED" -ForegroundColor Red; exit 1 }

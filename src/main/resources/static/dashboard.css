@@ -624,3 +624,11 @@ a.button { display: inline-flex; align-items: center; padding: 6px 12px; border:
 .tp-tip i { display: inline-block; width: 12px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: 7px; }
 .tp-table { margin: 6px 0 14px; }
 .tp-table summary { cursor: pointer; color: var(--info); }
+.handbook summary { cursor: pointer; color: var(--info); font-size: 13.5px; }
+#hbBody { max-height: 560px; overflow: auto; margin-top: 8px; padding: 4px 14px; border: 1px solid var(--border); border-radius: 10px; font-size: 13.5px; }
+#hbBody ol { padding-left: 30px; margin: 8px 0; }
+#hbBody ul { padding-left: 18px; margin: 4px 0; color: var(--muted); }
+#hbBody li { margin-bottom: 8px; overflow-wrap: anywhere; }
+#hbBody ul li { margin-bottom: 2px; }
+.hb-kind { color: var(--muted); font-size: 12px; margin-left: 4px; }
+.hb-doc { border-left: 3px solid var(--border); padding-left: 10px; margin: 5px 0; color: var(--muted); }

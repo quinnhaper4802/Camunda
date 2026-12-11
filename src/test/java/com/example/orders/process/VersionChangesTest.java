@@ -79,7 +79,8 @@ class VersionChangesTest {
     assertThat(m.elements().get("Late").details())
         .containsEntry("timer event", "timeDuration PT5M")
         .containsEntry("attachedToRef", "Charge");
-    assertThat(m.elements().get("Wait").details()).isEmpty();
+    assertThat(m.elements().get("Wait").details()).as("a changed message is a change")
+        .containsExactly(java.util.Map.entry("message", "Paid, key =orderId"));
     assertThat(m.flows().get("F2").condition()).isEqualTo("=total > 10");
     assertThat(BpmnModel.parse(V2).elements().get("Approve").parent()).isEqualTo("Sub");
   }

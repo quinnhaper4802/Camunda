@@ -45,10 +45,17 @@ public final class BpmnModel {
 
   private final Map<String, El> elements;
   private final Map<String, Flow> flows;
+  private final Map<String, String> flowNames;
+  private final Map<String, String> documentation;
+  private final Map<String, String> associations;
 
-  private BpmnModel(Map<String, El> elements, Map<String, Flow> flows) {
+  private BpmnModel(Map<String, El> elements, Map<String, Flow> flows, Map<String, String> flowNames,
+      Map<String, String> documentation, Map<String, String> associations) {
     this.elements = elements;
     this.flows = flows;
+    this.flowNames = flowNames;
+    this.documentation = documentation;
+    this.associations = associations;
   }
 
   public Map<String, El> elements() {
@@ -57,6 +64,21 @@ public final class BpmnModel {
 
   public Map<String, Flow> flows() {
     return flows;
+  }
+
+  /** What is written on a sequence flow, e.g. "Yes" (only flows that have a name). */
+  public Map<String, String> flowNames() {
+    return flowNames;
+  }
+
+  /** The documentation texts, by element id (a process has its own). */
+  public Map<String, String> documentation() {
+    return documentation;
+  }
+
+  /** Source to target of the associations: from an "undo" boundary event to the step that undoes. */
+  public Map<String, String> associations() {
+    return associations;
   }
 
   public static BpmnModel parse(String xml) {
@@ -89,6 +111,9 @@ public final class BpmnModel {
     }
     Map<String, El> elements = new LinkedHashMap<>();
     Map<String, Flow> flows = new LinkedHashMap<>();
+    Map<String, String> flowNames = new HashMap<>();
+    Map<String, String> documentation = new HashMap<>();
+    Map<String, String> associations = new LinkedHashMap<>();
     NodeList all = doc.getElementsByTagNameNS(BPMN_NS, "*");
     for (int i = 0; i < all.getLength(); i++) {
       Element e = (Element) all.item(i);
@@ -97,7 +122,16 @@ public final class BpmnModel {
         continue;
       }
       String type = e.getLocalName();
-      if ("sequenceFlow".equals(type)) {
+      Element text = child(e, BPMN_NS, "documentation");
+      if (text != null && !text.getTextContent().isBlank()) {
+        documentation.put(id, clean(text.getTextContent()));
+      }
+      if ("association".equals(type)) {
+        associations.put(e.getAttribute("sourceRef"), e.getAttribute("targetRef"));
+      } else if ("sequenceFlow".equals(type)) {
+        if (e.hasAttribute("name")) {
+          flowNames.put(id, clean(e.getAttribute("name")));
+        }
         Element cond = child(e, BPMN_NS, "conditionExpression");
         flows.put(id, new Flow(id, e.getAttribute("sourceRef"), e.getAttribute("targetRef"),
             cond == null ? null : clean(cond.getTextContent()), parentOf(e)));
@@ -105,7 +139,7 @@ public final class BpmnModel {
         elements.put(id, new El(id, type, clean(e.getAttribute("name")), parentOf(e), details(e, refNames)));
       }
     }
-    return new BpmnModel(elements, flows);
+    return new BpmnModel(elements, flows, flowNames, documentation, associations);
   }
 
   static Map<String, String> details(Element e, Map<String, String> refNames) {
@@ -114,6 +148,9 @@ public final class BpmnModel {
       if (e.hasAttribute(attr)) {
         collected.computeIfAbsent(attr, k -> new ArrayList<>()).add(e.getAttribute(attr));
       }
+    }
+    if (e.hasAttribute("messageRef")) { // a receive task
+      collected.computeIfAbsent("message", k -> new ArrayList<>()).add(eventDefinition(e, refNames, false));
     }
     for (Node n = e.getFirstChild(); n != null; n = n.getNextSibling()) {
       if (!(n instanceof Element c) || !BPMN_NS.equals(c.getNamespaceURI())) {
@@ -124,7 +161,7 @@ public final class BpmnModel {
         zeebe(c, collected);
       } else if (name.endsWith("EventDefinition")) {
         collected.computeIfAbsent(name.replace("EventDefinition", " event"), k -> new ArrayList<>())
-            .add(eventDefinition(c, refNames));
+            .add(eventDefinition(c, refNames, true));
       } else if ("multiInstanceLoopCharacteristics".equals(name)) {
         collected.computeIfAbsent("multi-instance", k -> new ArrayList<>())
             .add("true".equals(c.getAttribute("isSequential")) ? "sequential" : "parallel");
@@ -172,7 +209,7 @@ public final class BpmnModel {
     }
   }
 
-  private static String eventDefinition(Element def, Map<String, String> refNames) {
+  private static String eventDefinition(Element def, Map<String, String> refNames, boolean withChildren) {
     List<String> parts = new ArrayList<>();
     for (String ref : List.of("messageRef", "signalRef", "errorRef", "escalationRef")) {
       if (def.hasAttribute(ref)) {
@@ -183,7 +220,7 @@ public final class BpmnModel {
         }
       }
     }
-    for (Node n = def.getFirstChild(); n != null; n = n.getNextSibling()) {
+    for (Node n = withChildren ? def.getFirstChild() : null; n != null; n = n.getNextSibling()) {
       if (n instanceof Element c) {
         parts.add(c.getLocalName() + " " + clean(c.getTextContent()));
       }

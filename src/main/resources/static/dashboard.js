@@ -1569,6 +1569,37 @@ function renderDemand(r) {
   $("demandBody").querySelectorAll("[data-width]").forEach((i) => { i.style.width = `${i.dataset.width}%`; });
 }
 
+// ---------- Heatmap: handbook ----------
+
+function loadHandbook() {
+  const id = state.hmProcess;
+  $("hbFile").href = `/ops/handbook/${id}.md`;
+  if (!$("hbBox").open || $("hbBody").dataset.process === id) return;
+  $("hbBody").innerHTML = `<p class="muted small">Loading…</p>`;
+  delete $("hbBody").dataset.process;
+  api(`/ops/handbook/${id}`).then((g) => {
+    if (id !== state.hmProcess) return;
+    $("hbBody").dataset.process = id;
+    $("hbBody").innerHTML = `<p class="small"><strong>${escapeHtml(g.name)}</strong> <span class="muted">version ${count.format(g.version)}</span></p>
+      ${g.documentation ? `<p class="small">${codeText(g.documentation)}</p>` : ""}${handbookSteps(g.steps)}`;
+  }).catch((e) => { if (id === state.hmProcess) $("hbBody").innerHTML = `<p class="small bad-text">${escapeHtml(e.message)}</p>`; });
+}
+
+// `text` in backticks as code; everything else stays text
+function codeText(text) {
+  return text.split("`").map((t, i) => (i % 2 ? `<code>${escapeHtml(t)}</code>` : escapeHtml(t))).join("");
+}
+
+function handbookSteps(steps) {
+  const points = (list) => list.map((t) => `<li>${codeText(t)}</li>`).join("");
+  return `<ol>${steps.map((s) => `
+    <li><strong>${escapeHtml(s.name)}</strong> <span class="hb-kind">${escapeHtml(s.kind)}</span>
+      ${s.text ? `<div>${codeText(s.text)}</div>` : ""}
+      ${s.documentation ? `<div class="hb-doc">${escapeHtml(s.documentation)}</div>` : ""}
+      ${s.ways.length || s.events.length ? `<ul>${points(s.ways)}${points(s.events)}</ul>` : ""}
+      ${s.steps.length ? handbookSteps(s.steps) : ""}</li>`).join("")}</ol>`;
+}
+
 // ---------- Ops: deployed resources ----------
 
 const RES_TYPE = { PROCESS: "Process", DECISION: "Decisions", FORM: "Form" };
@@ -3232,6 +3263,7 @@ const HEAT_WINDOW_LABEL = { RUNNING: "running now", DAY: "started in the last 24
 function loadHeatmap(withDiagram) {
   loadThroughput();
   loadCycleTimes();
+  loadHandbook();
   const processId = state.hmProcess;
   const diagram = withDiagram || !state.hmDiagram || state.hmDiagram.processId !== processId
     ? fetch(new URL(`/ops/heatmap/${encodeURIComponent(processId)}/diagram`, location.origin),
@@ -4061,6 +4093,7 @@ function init() {
   });
   $("opsRefresh").addEventListener("click", loadOps);
   $("demandDays").addEventListener("change", loadDemand);
+  $("hbBox").addEventListener("toggle", loadHandbook);
   $("resBody").addEventListener("click", (e) => {
     const button = e.target.closest("[data-res]");
     if (button) fetchResource(button);

@@ -148,6 +148,7 @@ support-case:     (customer complained) → [Tell customer: we're on it]
 | Incidents by cause: every open incident (`newIncidentSearchRequest` with state ACTIVE, paged with the `after` cursor), grouped by process, step, error type and the message without ids and stack trace; each version's BPMN for the step names | `process/IncidentGroups.java`, `api/IncidentController.java` |
 | Started and finished per hour or day: only the totals of process instance searches with `startDate` and `endDate` ranges; what was in progress is worked out back from now | `process/Throughput.java`, `api/ThroughputController.java` |
 | Deployed resources: every process and decision model version (`newProcessDefinitionSearchRequest`, `newDecisionRequirementsSearchRequest`) and its XML, forms through the user tasks that show them (`newUserTaskGetFormRequest`), compared with the files in the app | `process/DeployedResources.java`, `api/DeployedController.java` |
+| A process in words, worked out from its BPMN: steps in the order of the flow, job types, timers, errors, conditions, undo | `process/Handbook.java`, `api/HandbookController.java` |
 | Product demand: every order line the "Reserve stock" job recorded, also those it couldn't serve, grouped by product; how long the stock lasts at that rate | `inventory/ProductDemand.java`, `api/DemandController.java` |
 | Receipt of a paid order: a page rendered by the app from the order, its stock lines, returns and support refunds, with its own print style | `receipt/Receipts.java`, `api/ReceiptController.java`, `static/receipt.css` |
 | Team notes on orders: kept in the app's database, not in process variables, so no worker or customer message can see them and they outlive the instance | `notes/OrderNotes.java`, `api/NoteController.java` |
@@ -254,6 +255,7 @@ Open **http://localhost:8081/** and log in when the browser asks (`api` / `api-s
 - **export orders as CSV** for a spreadsheet, filtered like the order list but over every order in the database (Orders tab)
 - open **one customer**: everything they ordered, spent, returned and asked, where their running orders are now, and the messages they got (click an e-mail address, or **Customers…** in the Orders tab)
 - see **what is deployed** in Camunda, whether it is still the file this app ships, and read or download any version (Ops tab)
+- read any process as a **handbook** in the **Heatmap** tab, or download all of them as one Markdown document
 - see the **demand per product** in the **Inventory** tab: units shipped, missed for lack of stock and returned, and how long today's stock lasts
 - open the **receipt** of a paid order, to print or save as PDF: discounts, how it was paid, and every refund since (order details)
 - leave **team notes** on an order: who called, what was promised (order details; the list marks orders that have notes)
@@ -793,6 +795,14 @@ Under the heatmap, **How long it takes** answers "how long do orders take, and w
 
 Up to 5,000 of the latest completed instances are measured (all are counted); steps and outcomes are read for the same period, up to 10,000 step instances per type. The result is kept for 15 seconds.
 
+### Handbook
+
+**Handbook** at the bottom of the Heatmap tab tells the process in words: each step in the order of the flow, which job, connector, person or decision does it, what can interrupt it (timers, errors, escalations), where each choice leads and under which condition, and how a step is undone. **Download** gives it as Markdown, for one process (`GET /ops/handbook/{processId}.md`) or all of them (`GET /ops/handbook.md`).
+
+- It is worked out from the BPMN of the newest version in Camunda, also when somebody deployed that from the Modeler. Nobody has to keep it up to date.
+- What a modeler writes into an element's **documentation** is quoted with the step, so that is the place for the *why*; the rest of the text is only what the model says.
+- A step comes after everything that leads to it. Where the flow jumps back or ahead, the step says **Goes on with**.
+
 ## Shipping carrier and cost
 
 Shipping-process starts with **Choose carrier**, a business rule task that calls `shipping-carrier`. That decision is the top of a small **decision requirements graph** (DRD, in `shipping-carrier.dmn`): it needs two other decisions, and Camunda evaluates those first and hands their results in under their decision ids.
@@ -857,6 +867,8 @@ The first order is placed right away. Requests are messages correlated by `subsc
 | `GET /orders/{id}/receipt` | The receipt of a paid order: items, discounts, payments, refunds | 200, 404, 409 if it wasn't paid |
 | `GET /orders/{id}/receipt.html?zone=UTC` | The same as a page to print | 200, 400, 404, 409 |
 | `GET /inventory/demand?days=30&limit=15` | Units shipped, reserved, missed and returned per product for orders of the last `days` (1-365), and how long the stock lasts | 200, 400 |
+| `GET /ops/handbook/{processId}` | The newest version of one of the app's processes in words, step by step | 200, 404 |
+| `GET /ops/handbook/{processId}.md`, `GET /ops/handbook.md` | One process, or all of them, as a Markdown file | 200, 404 |
 | `GET /ops/resources` | What is deployed in Camunda: processes, decision models and forms, with versions, what uses what, and whether the newest version is this app's file | 200 |
 | `GET /ops/resources/{type}/{key}` | One version as a file. `type`: PROCESS, DECISION, FORM; `key`: its key in Camunda | 200, 400, 404 |
 | `GET /customers?q=&limit=25` | Customers whose e-mail address contains `q`, the latest to order first (limit 1-100) | 200, 400 |
