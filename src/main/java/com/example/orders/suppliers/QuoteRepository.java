@@ -11,5 +11,9 @@ public interface QuoteRepository extends JpaRepository<QuoteEntity, Long> {
 
   List<QuoteEntity> findByRfqIdOrderByIdAsc(String rfqId);
 
+  @org.springframework.data.jpa.repository.Query("select q from QuoteEntity q where exists "
+      + "(select 1 from RfqEntity r where r.rfqId = q.rfqId and r.createdAt > :from) order by q.id")
+  List<QuoteEntity> ofRequestsAfter(@org.springframework.data.repository.query.Param("from") java.time.Instant from);
+
   List<QuoteEntity> findByRfqIdIn(Collection<String> rfqIds);
 }

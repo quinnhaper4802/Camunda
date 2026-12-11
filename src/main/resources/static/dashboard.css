@@ -675,3 +675,4 @@ a.button { display: inline-flex; align-items: center; padding: 6px 12px; border:
 .dec-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 14px; }
 .dec-head label { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
 .dec-head label select { width: auto; }
+.score-head { margin-top: 14px; }

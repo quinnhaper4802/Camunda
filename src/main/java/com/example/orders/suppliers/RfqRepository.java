@@ -18,5 +18,7 @@ public interface RfqRepository extends JpaRepository<RfqEntity, String> {
 
   List<RfqEntity> findAllByOrderByCreatedAtDesc(Pageable pageable);
 
+  List<RfqEntity> findByCreatedAtAfter(java.time.Instant from);
+
   List<RfqEntity> findBySkuOrderByCreatedAtDesc(String sku, Pageable pageable);
 }

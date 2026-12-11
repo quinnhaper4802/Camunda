@@ -148,6 +148,7 @@ support-case:     (customer complained) → [Tell customer: we're on it]
 | Incidents by cause: every open incident (`newIncidentSearchRequest` with state ACTIVE, paged with the `after` cursor), grouped by process, step, error type and the message without ids and stack trace; each version's BPMN for the step names | `process/IncidentGroups.java`, `api/IncidentController.java` |
 | Started and finished per hour or day: only the totals of process instance searches with `startDate` and `endDate` ranges; what was in progress is worked out back from now | `process/Throughput.java`, `api/ThroughputController.java` |
 | Deployed resources: every process and decision model version (`newProcessDefinitionSearchRequest`, `newDecisionRequirementsSearchRequest`) and its XML, forms through the user tasks that show them (`newUserTaskGetFormRequest`), compared with the files in the app | `process/DeployedResources.java`, `api/DeployedController.java` |
+| Supplier scorecard: answers in time, time to answer, price against the lowest quote, orders won | `suppliers/SupplierScorecard.java` |
 | Returns report: share of delivered orders that came back, by reason and product | `returns/ReturnsReport.java`, `api/ReturnsReportController.java` |
 | Sales report: orders and revenue per day, tier, country and source, compared with the days before | `order/SalesReport.java`, `api/SalesReportController.java` |
 | Import of orders from a CSV file: a check first, all or nothing, and sending the same file twice places nothing twice (the order id is a hash of file and row) | `orderimport/OrderImport.java`, `process/OrderPlacement.java` |
@@ -265,6 +266,7 @@ Open **http://localhost:8081/** and log in when the browser asks (`api` / `api-s
 - **export orders as CSV** for a spreadsheet, filtered like the order list but over every order in the database (Orders tab)
 - open **one customer**: everything they ordered, spent, returned and asked, where their running orders are now, and the messages they got (click an e-mail address, or **Customers…** in the Orders tab)
 - see **what is deployed** in Camunda, whether it is still the file this app ships, and read or download any version (Ops tab)
+- **compare the suppliers**: who answers in time, how fast, at what price, and who gets the orders (Inventory tab)
 - see **why orders come back**: the share returned, by reason and by product, what was paid back and how long a decision takes (Returns tab)
 - see the **sales report**: orders and revenue per day, compared with the days before, by customer tier, country and source, with the best customers
 - **import orders** from a CSV file: every line is checked first, then one process instance starts per line
@@ -522,6 +524,14 @@ A restock no longer orders blindly from one supplier. It asks three for a quote 
 In practice: ACME and Bolt answer first. Cargo is the cheapest, but it's usually too late. With nobody waiting, ACME wins on price. With a back-order waiting, Bolt wins on speed, so the waiting customer gets the item sooner.
 
 Suppliers answer through the API, `POST /quotes/{rfqId}/{supplier}` with `{"unitPrice": 4.5, "leadTimeSeconds": 30}`. The three suppliers are simulated by the app, which calls the same code as that endpoint. To be the supplier yourself, start the app with `APP_SIMULATE_SUPPLIERS=false`, start a restock, and answer within the deadline (or don't, and watch the deadline path).
+
+### Suppliers compared
+
+Under the quotes in the **Inventory** tab (`GET /suppliers/scorecard?days=30`), from the requests closed in that time:
+
+- **Price above lowest** compares only quotes of the same request. Average prices would mislead, because the suppliers are not always asked for the same products.
+- **Answered in time** depends on the process as much as on the supplier: the request closes after 2 answers, so a supplier that is cheap but slow to answer (Cargo Direct) is usually too late. Its late quote is kept and shown, and the time to answer includes it. To give it a chance, raise `app.quotes.enough` (`APP_QUOTES_ENOUGH`) or `app.quotes.deadline`.
+- The line above the table says what choosing speed over price cost. That choice is the decision **supplier-choice**, so the number shows what changing that table would be worth.
 
 ## Promotions
 
@@ -998,6 +1008,7 @@ The first order is placed right away. Requests are messages correlated by `subsc
 | `POST /orders/import` | Place its orders; the same file again places nothing twice | 200, 400, 413, 422 if a line is wrong, 503 if Camunda stopped answering |
 | `GET /reports/sales?days=30&zone=UTC` | Orders and revenue per day and by tier, country, source and customer, with the period before | 200, 400 |
 | `GET /reports/returns?days=30&limit=10` | Returns of the orders delivered in this time, by reason and product | 200, 400 |
+| `GET /suppliers/scorecard?days=30` | Suppliers compared: answers in time, time to answer, price against the lowest, orders won | 200, 400 |
 | `GET /ops/resources` | What is deployed in Camunda: processes, decision models and forms, with versions, what uses what, and whether the newest version is this app's file | 200 |
 | `GET /ops/resources/{type}/{key}` | One version as a file. `type`: PROCESS, DECISION, FORM; `key`: its key in Camunda | 200, 400, 404 |
 | `GET /customers?q=&limit=25` | Customers whose e-mail address contains `q`, the latest to order first (limit 1-100) | 200, 400 |

@@ -2006,6 +2006,22 @@ do { Start-Sleep -Milliseconds 1000; $rr2 = Get-ReturnsReport; $rrP = $rr2.produ
 Check "once refunded: 3 of 6 units came back (50%), with the reason" ($rrP.delivered -eq 6 -and $rrP.returned -eq 3 -and [double]$rrP.rate -eq 50 -and $rrP.topReason -eq "NOT_AS_DESCRIBED" -and $rr2.refunded -eq $rr1.refunded + 1)
 Check "0 days is 400" ((Get-StatusCode GET "$BaseUrl/reports/returns?days=0") -eq 400)
 
+Write-Host "`n67. Suppliers compared"
+$scSku = "E2E-SC-$(Get-Random -Maximum 99999999)"
+Invoke-RestMethod -Method Put -Uri "$BaseUrl/inventory/$scSku" -Headers $auth -ContentType "application/json" -Body '{"name":"E2E product (scorecard)","stock":5,"reorderLevel":1,"reorderQuantity":4}' | Out-Null
+function Get-Scorecard { Invoke-RestMethod -Uri "$BaseUrl/suppliers/scorecard?days=1" -Headers $auth }
+$sc0 = Get-Scorecard
+Invoke-RestMethod -Method Post -Uri "$BaseUrl/inventory/$scSku/restock" -Headers $auth | Out-Null
+$scBy = (Get-Date).AddSeconds(60)
+do { Start-Sleep -Milliseconds 1000; $scQ = @(Invoke-RestMethod -Uri "$BaseUrl/quotes?limit=5&sku=$scSku" -Headers $auth | ForEach-Object { $_ })[0] } while ((-not $scQ -or $scQ.status -ne "ORDERED") -and (Get-Date) -lt $scBy)
+$sc = Get-Scorecard
+$scWon0 = ($sc0.suppliers | Where-Object { $_.supplier -eq $scQ.chosenSupplier }).won
+$scWon = $sc.suppliers | Where-Object { $_.supplier -eq $scQ.chosenSupplier }
+$scTotal = [double]($scQ.quotes | Where-Object { $_.supplier -eq $scQ.chosenSupplier }).total
+Check "a restock adds an order to $($scQ.chosenSupplier) and its $scTotal EUR to the spending" ($scQ.status -eq "ORDERED" -and $scWon.won -ge $scWon0 + 1 -and $sc.requests -ge $sc0.requests + 1 -and [double]$sc.spent -ge [double]$sc0.spent + $scTotal - 0.01)
+Check "every supplier is compared; each was asked in every request" (@($sc.suppliers).Count -eq 3 -and @($sc.suppliers | Where-Object { $_.asked -ne $sc.requests -or $_.inTime + $_.late + $_.noAnswer -ne $_.asked }).Count -eq 0)
+Check "0 days is 400" ((Get-StatusCode GET "$BaseUrl/suppliers/scorecard?days=0") -eq 400)
+
 Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc repairs=$rp1,$rp2,$rp3 heatmap=$hm1 shipping=$sc1 photos=$phRet bulk=$bk1,$bk2,$bk3 tasks=$tk1 rates=$rtOrder messages=$msgOrder variables=$varOrder path=$pathOrder outbox=$nbOrder find=$fdOrder incidents=$icOrder"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."
 if ($script:failures -gt 0) { Write-Host "`n$($script:failures) check(s) FAILED" -ForegroundColor Red; exit 1 }

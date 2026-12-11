@@ -298,7 +298,7 @@ function showView(view) {
   $("viewDecisions").hidden = view !== "decisions";
   if (view === "ops") loadOps();
   if (view === "tasks") { loadTasks(); loadApprovals(); }
-  if (view === "inventory") loadDemand();
+  if (view === "inventory") { loadDemand(); loadScorecard(); }
   if (view === "returns") loadReturnsReport();
   if (view === "heatmap") loadHeatmap(false);
   if (view === "decisions") loadDecisions();
@@ -1250,6 +1250,25 @@ function renderReturns() {
       <td>${badge(r.status, RETURN_STATUS)}</td>
       <td title="${escapeHtml(r.createdAt)}">${escapeHtml(ago(r.createdAt))}</td>
     </tr>`).join("");
+}
+
+function loadScorecard() {
+  const days = $("scoreDays").value;
+  api(`/suppliers/scorecard?days=${days}`).then((r) => { if ($("scoreDays").value === days) renderScorecard(r); })
+    .catch((e) => { $("scoreBody").innerHTML = `<p class="small bad-text">${escapeHtml(e.message)}</p>`; });
+}
+
+function renderScorecard(c) {
+  if (!c.requests) { $("scoreBody").innerHTML = `<p class="muted small">No closed request in this time.</p>`; return; }
+  const n = (v) => count.format(v);
+  $("scoreBody").innerHTML = `
+    <p class="small">${n(c.requests)} request${c.requests === 1 ? "" : "s"}, ${n(c.ordered)} ended in an order${c.withoutQuote ? `, ${n(c.withoutQuote)} got no quote in time` : ""}. Spent ${eur.format(c.spent)}${c.paidForSpeed > 0 ? `; ${eur.format(c.paidForSpeed)} of it because speed mattered more than the lowest quote` : ""}.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Supplier</th><th class="num">Asked</th><th class="num">Answered in time</th><th class="num" title="Half of its answers came at least this fast, late ones included">Time to answer</th><th class="num" title="Average, against the lowest quote of the same request">Price above lowest</th><th class="num">Delivers in</th><th class="num">Got the order</th><th class="num">Spent</th></tr></thead>
+      <tbody>${c.suppliers.map((s) => `<tr><td>${escapeHtml(s.name)}</td><td class="num">${n(s.asked)}</td>
+        <td class="num">${s.onTime == null ? "–" : `${n(s.onTime)}%`}${s.late + s.noAnswer ? `<span class="sub">${[s.late && `${n(s.late)} late`, s.noAnswer && `${n(s.noAnswer)} none`].filter(Boolean).join(", ")}</span>` : ""}</td>
+        <td class="num">${duration(s.medianAnswerMillis)}</td><td class="num">${s.abovePercent == null ? "–" : s.abovePercent === 0 ? "lowest" : `+${n(s.abovePercent)}%`}</td>
+        <td class="num">${s.leadTimeSeconds == null ? "–" : duration(s.leadTimeSeconds * 1000)}</td><td class="num">${n(s.won)}</td><td class="num">${eur.format(s.spent)}</td></tr>`).join("")}</tbody></table></div>`;
 }
 
 function loadReturnsReport() {
@@ -4582,6 +4601,7 @@ function init() {
   });
   $("opsRefresh").addEventListener("click", loadOps);
   $("demandDays").addEventListener("change", loadDemand);
+  $("scoreDays").addEventListener("change", loadScorecard);
   $("retDays").addEventListener("change", loadReturnsReport);
   $("alertsBody").addEventListener("click", alertClick);
   $("apDays").addEventListener("change", loadApprovals);

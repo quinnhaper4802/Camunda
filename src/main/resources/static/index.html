@@ -303,6 +303,13 @@
             <tbody id="quoteRows"></tbody>
           </table>
         </div>
+        <div class="dec-head score-head">
+          <h3>Suppliers compared <span class="muted">(requests that are closed)</span></h3>
+          <label>Last
+            <select id="scoreDays"><option value="7">7 days</option><option value="30" selected>30 days</option><option value="90">90 days</option></select>
+          </label>
+        </div>
+        <div id="scoreBody"><p class="muted small">Loading…</p></div>
       </div>
       <div class="deals recalls">
         <h3>Recalls <span class="muted">(recall-process broadcasts the signal ProductRecalled to every running order)</span></h3>
