@@ -76,7 +76,7 @@ function Post-Action($orderId, $action) {
 }
 
 $item = @(@{ sku = "SKU-1"; quantity = 1 })
-$email = "anna@example.com"
+$email = "anna.e2e@example.com"   # only this script orders with it, so it can tell its own older orders apart
 # The script places many orders from $email within minutes, which the fraud velocity check (from 500 EUR)
 # would flag; the VIP order that must skip approval therefore gets an address of its own.
 $vipEmail = "vip-$(Get-Random -Maximum 99999999)@example.com"
