@@ -4119,8 +4119,39 @@ function applyPreset(name) {
   document.querySelectorAll("#presets .chip").forEach((c) => c.classList.toggle("active", c.dataset.preset === name));
 }
 
+/** Fills the order form from an old order. The server says what it left out and what may go wrong. */
+async function orderAgain() {
+  const id = state.selectedId;
+  if (!id) return;
+  let draft;
+  try {
+    draft = await api(`/orders/${encodeURIComponent(id)}/again`);
+  } catch (e) {
+    toast(e.message, true);
+    return;
+  }
+  openDialog();
+  const form = $("orderForm");
+  form.customerEmail.value = draft.customerEmail;
+  form.customerTier.value = draft.customerTier;
+  form.amount.value = draft.amount;
+  form.shippingAddress.value = draft.shippingAddress || "";
+  const country = draft.shippingCountry || "DE";
+  if (![...form.shippingCountry.options].some((o) => o.value === country)) form.shippingCountry.add(new Option(country, country));
+  form.shippingCountry.value = country;
+  form.expressShipping.checked = draft.expressShipping;
+  $("itemRows").innerHTML = "";
+  (draft.items.length ? draft.items : [{ sku: "", quantity: 1 }]).forEach((i) => addItemRow(i.sku, i.quantity));
+  document.querySelectorAll("#presets .chip").forEach((c) => c.classList.remove("active"));
+  $("againBox").hidden = false;
+  $("againBox").innerHTML = `<strong>Copied from ${escapeHtml(draft.copyOf)}.</strong> Change what you like, then place it.${draft.notes.length
+    ? `<ul>${draft.notes.map((n) => `<li>${escapeHtml(n)}</li>`).join("")}</ul>` : ""}`;
+  scheduleQuote();
+}
+
 function openDialog() {
   $("formErrors").hidden = true;
+  $("againBox").hidden = true;
   applyPreset("happy");
   if (!$("orderForm").shippingAddress.value) $("orderForm").shippingAddress.value = "Main Street 1, 10115 Berlin";
   $("orderDialog").showModal();
@@ -4284,6 +4315,7 @@ function init() {
   });
   $("btnRequestReturn").addEventListener("click", openReturnDialog);
   $("btnSupportCase").addEventListener("click", openCaseDialog);
+  $("btnAgain").addEventListener("click", orderAgain);
   $("dRepairOptions").addEventListener("click", (e) => {
     const button = e.target.closest("button[data-repair]");
     if (button) runRepair(button, button.dataset.repair);

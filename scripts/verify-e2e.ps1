@@ -1916,6 +1916,20 @@ Check "each starts where the one before ended, the last one is the stock" ($smCh
 Check "unknown product: 404; limit out of range: 400" ((Get-StatusCode GET "$BaseUrl/inventory/E2E-NOPE/movements") -eq 404 -and (Get-StatusCode GET "$BaseUrl/inventory/$smSku/movements?limit=0") -eq 400)
 Post-Action $smKept "delivery-confirmed"
 
+Write-Host "`n62. Order again"
+$agRun = Get-Random -Maximum 99999999
+$agBody = @{ customerEmail = "again-$agRun@example.com"; customerTier = "VIP"; amount = 60; items = @(@{ sku = "SKU-1"; quantity = 2 }, @{ sku = "AGAIN-NOPE-$agRun"; quantity = 1 }); shippingAddress = "Again Street 1, Wien"; shippingCountry = "AT"; expressShipping = $true }
+$agOld = New-Order $agBody
+Wait-Order $agOld { param($o) @($o.reservations).Count -eq 2 -and $o.order.status -notin @("RECEIVED") } | Out-Null
+$ag = Invoke-RestMethod -Uri "$BaseUrl/orders/$agOld/again" -Headers $auth
+Check "copies customer, delivery and amount; leaves out a product that doesn't exist and says so" ($ag.customerEmail -eq $agBody.customerEmail -and $ag.customerTier -eq "VIP" -and [double]$ag.amount -eq 60 -and $ag.shippingCountry -eq "AT" -and $ag.expressShipping -and @($ag.items).Count -eq 1 -and $ag.items[0].sku -eq "SKU-1" -and $ag.items[0].quantity -eq 2 -and "$($ag.notes)" -like "*AGAIN-NOPE-$agRun is not a product*")
+$agNew = New-Order @{ customerEmail = $ag.customerEmail; customerTier = $ag.customerTier; amount = $ag.amount; items = @($ag.items); shippingCountry = $ag.shippingCountry; expressShipping = $ag.expressShipping }
+Wait-Order $agNew { param($o) Has-Step $o "ReceiveTask_AwaitDelivery" } | Out-Null
+$agO = Get-Order $agNew
+Check "the copy can be placed as it is, as an order of its own" ($agNew -ne $agOld -and $agO.order.shipping.country -eq "AT" -and $agO.order.trackingNumber)
+Post-Action $agNew "delivery-confirmed"
+Check "an unknown order is 404; asking places nothing" ((Get-StatusCode GET "$BaseUrl/orders/ORD-NOPE/again") -eq 404 -and @(Invoke-RestMethod -Uri "$BaseUrl/orders?limit=200" -Headers $auth | ForEach-Object { $_ } | Where-Object { $_.customerEmail -eq $agBody.customerEmail }).Count -eq 2)
+
 Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc repairs=$rp1,$rp2,$rp3 heatmap=$hm1 shipping=$sc1 photos=$phRet bulk=$bk1,$bk2,$bk3 tasks=$tk1 rates=$rtOrder messages=$msgOrder variables=$varOrder path=$pathOrder outbox=$nbOrder find=$fdOrder incidents=$icOrder"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."
 if ($script:failures -gt 0) { Write-Host "`n$($script:failures) check(s) FAILED" -ForegroundColor Red; exit 1 }

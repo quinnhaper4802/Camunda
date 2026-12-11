@@ -287,6 +287,8 @@ button.link.customer-link { padding: 0; font: inherit; text-align: left; overflo
 .item-row { display: grid; grid-template-columns: 1fr 110px auto; gap: 8px; }
 .check { display: flex; align-items: center; gap: 8px; margin-top: 14px; font-size: 13px; }
 .note { color: var(--muted); font-size: 12.5px; margin: 12px 0 0; }
+.again { border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: 8px; padding: 8px 12px; margin: 0 0 12px; font-size: 13px; }
+.again ul { margin: 6px 0 0; padding-left: 18px; }
 .form-errors { background: var(--bad-bg); color: var(--bad); border-radius: 8px; padding: 10px 14px 10px 30px; margin: 14px 0 0; font-size: 13px; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
 

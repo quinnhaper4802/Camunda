@@ -148,6 +148,7 @@ support-case:     (customer complained) → [Tell customer: we're on it]
 | Incidents by cause: every open incident (`newIncidentSearchRequest` with state ACTIVE, paged with the `after` cursor), grouped by process, step, error type and the message without ids and stack trace; each version's BPMN for the step names | `process/IncidentGroups.java`, `api/IncidentController.java` |
 | Started and finished per hour or day: only the totals of process instance searches with `startDate` and `endDate` ranges; what was in progress is worked out back from now | `process/Throughput.java`, `api/ThroughputController.java` |
 | Deployed resources: every process and decision model version (`newProcessDefinitionSearchRequest`, `newDecisionRequirementsSearchRequest`) and its XML, forms through the user tasks that show them (`newUserTaskGetFormRequest`), compared with the files in the app | `process/DeployedResources.java`, `api/DeployedController.java` |
+| Order again: a new order filled in from an old one, with what can't be copied; placing it is an ordinary `POST /orders` | `order/OrderAgain.java`, `api/OrderAgainController.java` |
 | Stock history: a row per change of a product's stock, written in the transaction that makes the change | `inventory/StockMovementEntity.java`, `inventory/InventoryService.java` |
 | Delivery forecast: what became of the orders that were at the same step before, and how long they still took | `process/DeliveryForecast.java`, `api/ForecastController.java` |
 | Two orders side by side: their element instances matched by step and by how often it ran | `process/OrderComparison.java`, `api/CompareController.java` |
@@ -260,6 +261,7 @@ Open **http://localhost:8081/** and log in when the browser asks (`api` / `api-s
 - **export orders as CSV** for a spreadsheet, filtered like the order list but over every order in the database (Orders tab)
 - open **one customer**: everything they ordered, spent, returned and asked, where their running orders are now, and the messages they got (click an e-mail address, or **Customers…** in the Orders tab)
 - see **what is deployed** in Camunda, whether it is still the file this app ships, and read or download any version (Ops tab)
+- **order again**: fill the order form from an old order, with a warning about recalled products or missing stock (order details)
 - look up the **history of a product's stock**: every change with the order, purchase order or person behind it
 - see a **delivery forecast** for a running order: when it will probably be delivered, and how many orders in its place were
 - **compare** an order with another one: what differs, where their ways part, and which steps took longer (order details)
@@ -315,6 +317,14 @@ There is no customer table: a customer is an e-mail address, whatever its upper 
 - They live in the app's database and **not in process variables**. Variables are for data the process needs: every variable is copied to each job that fetches it, shows in Operate and Tasklist, and is gone from the running instance when it ends. A note can still be added to a finished or cancelled order.
 - Customers never see notes. A note says who wrote it (the name typed, or else the login) and can be deleted, but not changed.
 - The order list marks orders that have notes (✎). Opening such an order shows them straight away.
+
+### Order again
+
+**Order again** in an order's details opens the order form with that order's customer, items, amount and delivery (`GET /orders/{id}/again`). Nothing is ordered until you press **Place order**; then it goes through `POST /orders` like any other order.
+
+- Products that were recalled or no longer exist are left out. The form says so, and also when there is not enough stock.
+- Codes are not copied: a promo code may have run out since, and a gift card belongs to the order it paid.
+- The new order is a new process instance on the **newest version** of the process, whatever version the old one ran on.
 
 ### Receipt
 
@@ -925,6 +935,7 @@ The first order is placed right away. Requests are messages correlated by `subsc
 | `GET /orders/{id}/compare/{other}` | Two orders side by side: differences, where they part, times per step | 200, 404, 409 for the same order twice |
 | `GET /orders/{id}/forecast` | When a running order will probably be delivered, worked out from earlier orders at the same step | 200, 404 |
 | `GET /inventory/{sku}/movements?limit=50` | Every change of a product's stock with its reason, the last one first (limit 1-500) | 200, 400, 404 |
+| `GET /orders/{id}/again` | A new order filled in from this one, with notes on what is different. Places nothing | 200, 404, 409 if it has no items |
 | `GET /ops/resources` | What is deployed in Camunda: processes, decision models and forms, with versions, what uses what, and whether the newest version is this app's file | 200 |
 | `GET /ops/resources/{type}/{key}` | One version as a file. `type`: PROCESS, DECISION, FORM; `key`: its key in Camunda | 200, 400, 404 |
 | `GET /customers?q=&limit=25` | Customers whose e-mail address contains `q`, the latest to order first (limit 1-100) | 200, 400 |
