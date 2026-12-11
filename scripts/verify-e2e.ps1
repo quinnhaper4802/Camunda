@@ -841,7 +841,7 @@ Approve-Order $rp3 "Checked after the re-run" | Out-Null
 # PowerShell 5.1 hands a JSON array over as one object: unroll it
 $procs = @(Invoke-RestMethod -Uri "$BaseUrl/ops/processes" -Headers $auth | ForEach-Object { $_ })
 $op = $procs | Where-Object { $_.processId -eq "order-process" } | Select-Object -First 1
-Check "process versions: every app process, newest version listed" ($procs.Count -eq 8 -and $op.latestVersion -ge 1 -and @($op.versions | Where-Object { $_.version -eq $op.latestVersion }).Count -eq 1)
+Check "process versions: every app process, newest version listed" ($procs.Count -eq 10 -and $op.latestVersion -ge 1 -and @($op.versions | Where-Object { $_.version -eq $op.latestVersion }).Count -eq 1)
 $x = Post-Support "/ops/migrations" @{ processId = "order-process"; fromVersion = $op.latestVersion }
 Check "migrating from the newest version: 409" ($x.code -eq 409)
 Check "a migration batch is capped: 400" ((Post-Support "/ops/migrations" @{ processId = "order-process"; fromVersion = 1; limit = 500 }).code -eq 400)
