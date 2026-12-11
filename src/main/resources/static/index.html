@@ -180,6 +180,17 @@
             <div id="dTimelineBody"><p class="muted small">Loading…</p></div>
           </details>
 
+          <details class="ship-why" id="dCompare">
+            <summary>Compare with another order</summary>
+            <p class="small muted">Why did this order go differently? Both orders step by step: what differs, where they part, and which steps took longer.</p>
+            <form id="compareForm" class="note-row" novalidate>
+              <input id="compareWith" maxlength="64" list="compareOrders" autocomplete="off" spellcheck="false" placeholder="Order id, e.g. ORD-1A2B3C4D" aria-label="Order to compare with">
+              <datalist id="compareOrders"></datalist>
+              <button type="submit">Compare</button>
+            </form>
+            <div id="dCompareBody"></div>
+          </details>
+
           <details class="ship-why" id="dTimers">
             <summary>Timers</summary>
             <p class="small muted">The timers waiting in this order's instances (and the shipping instance it called), and when each fires.</p>

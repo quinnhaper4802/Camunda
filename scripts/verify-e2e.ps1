@@ -1856,6 +1856,25 @@ try {
 }
 Check "unknown rule or negative limit: 400; unknown alert: 404" ((Get-StatusCode PUT "$BaseUrl/ops/alerts/rules/NOPE" '{"limit": 1, "enabled": true}') -eq 400 -and (Get-StatusCode PUT "$BaseUrl/ops/alerts/rules/PRODUCTS_LOW" '{"limit": -1, "enabled": true}') -eq 400 -and (Get-StatusCode POST "$BaseUrl/ops/alerts/ALERT-NOPE/seen") -eq 404)
 
+Write-Host "`n59. Compare two orders"
+$cmShort = New-Order @{ customerEmail = "compare-$(Get-Random -Maximum 99999999)@example.com"; customerTier = "VIP"; amount = 60; items = $item }
+$cmFail = New-Order @{ customerEmail = "compare-$(Get-Random -Maximum 99999999)@example.com"; amount = 60; paymentMethod = "DECLINED-CARD"; items = $item }
+Wait-Order $cmShort { param($o) Has-Step $o "ReceiveTask_AwaitDelivery" } | Out-Null
+Wait-Order $cmFail { param($o) $o.order.status -eq "PAYMENT_FAILED" } | Out-Null
+$cmDeadline = (Get-Date).AddSeconds(30)
+do { # the history lags a moment behind the engine
+  Start-Sleep -Seconds 1
+  try { $cm = Invoke-RestMethod -Uri "$BaseUrl/orders/$cmShort/compare/$cmFail" -Headers $auth } catch { $cm = $null }
+  $cmEnd = @($cm.rows | Where-Object { $_.elementId -eq "End_PaymentFailed" -and $_.right })
+  $cmWait = @($cm.rows | Where-Object { $_.elementId -eq "ReceiveTask_AwaitDelivery" -and $_.left })
+} until (($cmEnd.Count -eq 1 -and $cmWait.Count -eq 1) -or (Get-Date) -gt $cmDeadline)
+$cmRow = @{}; foreach ($r in $cm.rows) { $cmRow["$($r.elementId)#$($r.times)"] = $r }
+Check "both registered and charged; only one waits for delivery, only the other ended unpaid" ($cmRow["Task_RegisterOrder#1"].left -and $cmRow["Task_RegisterOrder#1"].right -and $cmRow["Task_ChargeCard#1"].left -and $cmRow["Task_ChargeCard#1"].right -and -not $cmRow["ReceiveTask_AwaitDelivery#1"].right -and -not $cmRow["End_PaymentFailed#1"].left)
+Check "says where they part and what differs in the orders" ($cm.splitAt -and $cm.onlyLeft -gt 0 -and $cm.onlyRight -gt 0 -and @($cm.differences | Where-Object { $_.what -eq "Customer tier" -and $_.left -eq "VIP" }).Count -eq 1 -and @($cm.differences | Where-Object { $_.what -eq "Status" }).Count -eq 1) "split at $($cm.splitAt)"
+Check "one still runs, the other ended" ($cm.left.running -and -not $cm.right.running)
+Check "the same order twice: 409; unknown order: 404" ((Get-StatusCode GET "$BaseUrl/orders/$cmShort/compare/$cmShort") -eq 409 -and (Get-StatusCode GET "$BaseUrl/orders/$cmShort/compare/ORD-NOPE") -eq 404)
+Post-Action $cmShort "delivery-confirmed"
+
 Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc repairs=$rp1,$rp2,$rp3 heatmap=$hm1 shipping=$sc1 photos=$phRet bulk=$bk1,$bk2,$bk3 tasks=$tk1 rates=$rtOrder messages=$msgOrder variables=$varOrder path=$pathOrder outbox=$nbOrder find=$fdOrder incidents=$icOrder"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."
 if ($script:failures -gt 0) { Write-Host "`n$($script:failures) check(s) FAILED" -ForegroundColor Red; exit 1 }

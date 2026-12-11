@@ -148,6 +148,7 @@ support-case:     (customer complained) → [Tell customer: we're on it]
 | Incidents by cause: every open incident (`newIncidentSearchRequest` with state ACTIVE, paged with the `after` cursor), grouped by process, step, error type and the message without ids and stack trace; each version's BPMN for the step names | `process/IncidentGroups.java`, `api/IncidentController.java` |
 | Started and finished per hour or day: only the totals of process instance searches with `startDate` and `endDate` ranges; what was in progress is worked out back from now | `process/Throughput.java`, `api/ThroughputController.java` |
 | Deployed resources: every process and decision model version (`newProcessDefinitionSearchRequest`, `newDecisionRequirementsSearchRequest`) and its XML, forms through the user tasks that show them (`newUserTaskGetFormRequest`), compared with the files in the app | `process/DeployedResources.java`, `api/DeployedController.java` |
+| Two orders side by side: their element instances matched by step and by how often it ran | `process/OrderComparison.java`, `api/CompareController.java` |
 | Alerts: a scheduled check reads a few values and keeps one alert per rule while the value is above its limit | `alerts/Alerts.java`, `alerts/AlertValues.java`, `api/AlertController.java` |
 | Approvals report: completed user tasks with their dates and assignees, the decision from a process variable, the amount from the order | `process/ApprovalReport.java`, `api/ApprovalReportController.java` |
 | A process in words, worked out from its BPMN: steps in the order of the flow, job types, timers, errors, conditions, undo | `process/Handbook.java`, `api/HandbookController.java` |
@@ -257,6 +258,7 @@ Open **http://localhost:8081/** and log in when the browser asks (`api` / `api-s
 - **export orders as CSV** for a spreadsheet, filtered like the order list but over every order in the database (Orders tab)
 - open **one customer**: everything they ordered, spent, returned and asked, where their running orders are now, and the messages they got (click an e-mail address, or **Customers…** in the Orders tab)
 - see **what is deployed** in Camunda, whether it is still the file this app ships, and read or download any version (Ops tab)
+- **compare** an order with another one: what differs, where their ways part, and which steps took longer (order details)
 - get an **alert** on the **Ops** tab when there are too many open incidents, overdue approvals, failed orders or low products, or when Camunda doesn't answer
 - see **how approvals go** under the task inbox: approved and rejected, by whom, how long it took, and how many were late
 - read any process as a **handbook** in the **Heatmap** tab, or download all of them as one Markdown document
@@ -628,6 +630,13 @@ The order details have a **Timeline**: the history Operate shows for an instance
 - **Longest**: the three steps that took longest. Sub-processes and call activities are left out, since their time is the time of the steps inside them.
 - Event sub-processes that ran (a recall check, a late-delivery escalation) appear where they happened.
 
+### Compare two orders
+
+**Compare with another order** in an order's details (`GET /orders/{id}/compare/{other}`) puts the two histories next to each other: what differs in the orders (status, tier, amount, discount...), the first step that only one of them went through, the steps with the largest time difference, and every step with both times.
+
+- Steps are matched by process, element id and how often the step ran, so "Reserve stock" of a back-ordered order has a second row. The shipping instances are included.
+- Two orders can run on different versions of the process. The versions are in the head of the table; a step that was added later then shows as "not run".
+
 ## Customer messages (outbox)
 
 Camunda hands a job to a worker **at least once**. When the worker takes longer than the job's timeout, or completing the job fails (the app restarts, the connection drops), Camunda hands the same job out again. A worker that sends an e-mail would then send it twice.
@@ -893,6 +902,7 @@ The first order is placed right away. Requests are messages correlated by `subsc
 | `GET /ops/alerts`, `GET /ops/alerts/unseen` | Active and earlier alerts with the rules and their values now; how many are new | 200 |
 | `PUT /ops/alerts/rules/{rule}` | Set a rule's limit or turn it off: `{"limit": 10, "enabled": true}` | 200, 400 |
 | `POST /ops/alerts/{alertId}/seen`, `POST /ops/alerts/check` | Mark an alert as seen; check every rule now | 200, 404 |
+| `GET /orders/{id}/compare/{other}` | Two orders side by side: differences, where they part, times per step | 200, 404, 409 for the same order twice |
 | `GET /ops/resources` | What is deployed in Camunda: processes, decision models and forms, with versions, what uses what, and whether the newest version is this app's file | 200 |
 | `GET /ops/resources/{type}/{key}` | One version as a file. `type`: PROCESS, DECISION, FORM; `key`: its key in Camunda | 200, 400, 404 |
 | `GET /customers?q=&limit=25` | Customers whose e-mail address contains `q`, the latest to order first (limit 1-100) | 200, 400 |

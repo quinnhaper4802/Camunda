@@ -643,3 +643,7 @@ a.button { display: inline-flex; align-items: center; padding: 6px 12px; border:
 .alert-list li.seen { border-left-color: var(--border); }
 .alert-list .sub, .alert-past .sub { display: block; color: var(--muted); font-size: 12.5px; }
 .alert-rules input[type=number] { width: 100px; }
+.compare th, .compare td { white-space: normal; overflow-wrap: anywhere; font-size: 13px; padding: 6px 8px; vertical-align: top; }
+.compare th .sub { display: block; font-weight: 400; }
+.compare .one-side { background: var(--hover); }
+#dCompareBody .table-wrap { margin-top: 8px; max-height: 420px; }

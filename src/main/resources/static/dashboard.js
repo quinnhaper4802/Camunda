@@ -779,6 +779,9 @@ function select(orderId) {
   state.repair = null;
   $("dRepair").hidden = true;
   $("dShipWhy").hidden = true;
+  $("dCompare").open = false;
+  $("compareWith").value = "";
+  $("dCompareBody").innerHTML = "";
   $("dTimeline").open = false;
   $("dTimelineBody").innerHTML = "";
   $("dMessages").open = false;
@@ -1568,6 +1571,39 @@ function renderDemand(r) {
     ${r.more ? `<p class="muted small">and ${count.format(r.more)} more products, less asked for</p>` : ""}`;
   // Set from script: the content security policy ignores style attributes in markup
   $("demandBody").querySelectorAll("[data-width]").forEach((i) => { i.style.width = `${i.dataset.width}%`; });
+}
+
+// ---------- Order details: compare with another order ----------
+
+function fillCompareOrders() {
+  if (!$("dCompare").open) return;
+  $("compareOrders").innerHTML = state.orders.filter((o) => o.orderId !== state.selectedId).slice(0, 100)
+    .map((o) => `<option value="${escapeHtml(o.orderId)}">${escapeHtml(o.customerEmail)}, ${escapeHtml(eur.format(o.amount))}</option>`).join("");
+}
+
+function compareOrders(e) {
+  e.preventDefault();
+  const id = state.selectedId;
+  const other = $("compareWith").value.trim().toUpperCase();
+  if (!id || !other) { $("compareWith").focus(); return; }
+  $("dCompareBody").innerHTML = `<p class="muted small">Loading…</p>`;
+  api(`/orders/${encodeURIComponent(id)}/compare/${encodeURIComponent(other)}`)
+    .then((c) => { if (state.selectedId === id) renderComparison(c); })
+    .catch((err) => { if (state.selectedId === id) $("dCompareBody").innerHTML = `<p class="small bad-text">${escapeHtml(err.message)}</p>`; });
+}
+
+function renderComparison(c) {
+  const value = (v) => (v == null ? `<span class="muted">none</span>` : escapeHtml(v));
+  const head = (s) => `${escapeHtml(s.orderId)}<span class="sub">v${escapeHtml(s.version)}, ${s.running ? "running for" : "took"} ${duration(s.durationMs)}</span>`;
+  const cell = (at) => (at ? `${duration(at.durationMs)}${at.incident ? ` <span class="badge bad">incident</span>` : ""}${at.state === "TERMINATED" ? ` <span class="badge warn">cancelled</span>` : at.state === "ACTIVE" ? ` <span class="badge info">now</span>` : ""}` : `<span class="muted">not run</span>`);
+  const split = c.splitAt ? `They part at <strong>${escapeHtml(c.splitAt)}</strong>: ${count.format(c.onlyLeft)} step${c.onlyLeft === 1 ? "" : "s"} only here, ${count.format(c.onlyRight)} only in ${escapeHtml(c.right.orderId)}.` : "Both went through the same steps.";
+  const gaps = c.slowerOrFaster.length ? ` Largest time differences: ${c.slowerOrFaster.map((r) => `${escapeHtml(r.name)} (${duration(r.left.durationMs)} and ${duration(r.right.durationMs)})`).join(", ")}.` : "";
+  $("dCompareBody").innerHTML = `
+    <p class="small">${split}${gaps}${c.left.truncated || c.right.truncated ? ' <span class="bad-text">Very long history: only the first 1000 entries per instance were read.</span>' : ""}</p>
+    ${c.differences.length ? `<div class="table-wrap"><table class="compare"><thead><tr><th>Different in the order</th><th>${escapeHtml(c.left.orderId)}</th><th>${escapeHtml(c.right.orderId)}</th></tr></thead>
+      <tbody>${c.differences.map((d) => `<tr><td>${escapeHtml(d.what)}</td><td>${value(d.left)}</td><td>${value(d.right)}</td></tr>`).join("")}</tbody></table></div>` : ""}
+    <div class="table-wrap"><table class="compare"><thead><tr><th>Step</th><th>${head(c.left)}</th><th>${head(c.right)}</th></tr></thead>
+      <tbody>${c.rows.map((r) => `<tr class="${r.left && r.right ? "" : "one-side"}"><td>${escapeHtml(r.name)}${r.times > 1 ? ` <span class="muted">(${count.format(r.times)}.)</span>` : ""}</td><td>${cell(r.left)}</td><td>${cell(r.right)}</td></tr>`).join("")}</tbody></table></div>`;
 }
 
 // ---------- Ops: alerts ----------
@@ -4205,6 +4241,8 @@ function init() {
   $("taskMe").addEventListener("change", () => { localStorage.setItem("deskUser", taskMe()); loadTasks(); });
   $("taskGroup").addEventListener("change", loadTasks);
   $("dTimeline").addEventListener("toggle", loadTimeline);
+  $("dCompare").addEventListener("toggle", fillCompareOrders);
+  $("compareForm").addEventListener("submit", compareOrders);
   $("dMessages").addEventListener("toggle", loadOrderMessages);
   $("dVariables").addEventListener("toggle", loadVariables);
   $("dPath").addEventListener("toggle", () => loadPath());
