@@ -1615,6 +1615,38 @@ Post-Action $trOrder "delivery-confirmed"
 $trFinal = Wait-Order $trOrder { param($o) $o.order.status -eq "COMPLETED" }
 Check "the test order completes" ($trFinal.order.status -eq "COMPLETED")
 
+Write-Host "`n49. Started and finished (throughput per hour or day)"
+$tpOrder = New-Order @{ customerEmail = "throughput-$(Get-Random -Maximum 99999999)@example.com"; amount = 40; items = $item }
+Wait-Order $tpOrder { param($o) Has-Step $o "ReceiveTask_AwaitDelivery" } | Out-Null
+Post-Action $tpOrder "delivery-confirmed"
+$tpDone = Wait-Order $tpOrder { param($o) $o.order.status -eq "COMPLETED" }
+Start-Sleep -Seconds 16   # past the 15-second cache, and time for the search data to catch up
+function Get-CamundaCount($filter) {
+  (Invoke-RestMethod -Method Post -Uri "$CamundaUrl/v2/process-instances/search" -ContentType "application/json" -Body (@{ filter = $filter; page = @{ limit = 1 } } | ConvertTo-Json -Depth 5)).page.totalItems
+}
+function Get-Stamp($t) { if ($t -is [DateTime]) { $t.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ") } else { ([DateTimeOffset]::Parse($t)).UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fffZ") } }
+$tpDay = Invoke-RestMethod -Uri "$BaseUrl/ops/throughput/order-process?window=DAY" -Headers $auth
+$tpWeek = Invoke-RestMethod -Uri "$BaseUrl/ops/throughput/order-process?window=WEEK" -Headers $auth
+$tpRun = Get-CamundaCount @{ processDefinitionId = "order-process"; state = "ACTIVE" }
+Check "24 hours or 7 days, the last one ending now with what is in progress now" ($tpDay.buckets.Count -eq 24 -and $tpWeek.buckets.Count -eq 7 -and $tpDay.buckets[-1].runningAtEnd -eq $tpDay.runningNow -and [math]::Abs($tpDay.runningNow - $tpRun) -le 1) "app=$($tpDay.runningNow) camunda=$tpRun"
+$tpLast = @($tpDay.buckets | Select-Object -Last 2)
+Check "our order counts as started and completed in the latest hours" ((($tpLast | Measure-Object started -Sum).Sum -ge 1) -and (($tpLast | Measure-Object completed -Sum).Sum -ge 1))
+$tpWrong = @()
+foreach ($b in @($tpWeek.buckets | Select-Object -Last 4)) {
+  $range = @{ '$gte' = (Get-Stamp $b.from); '$lt' = (Get-Stamp $b.to) }
+  $s = Get-CamundaCount @{ processDefinitionId = "order-process"; startDate = $range }
+  $c = Get-CamundaCount @{ processDefinitionId = "order-process"; state = "COMPLETED"; endDate = $range }
+  $x = Get-CamundaCount @{ processDefinitionId = "order-process"; state = "TERMINATED"; endDate = $range }
+  if ([math]::Abs($s - $b.started) -gt 1 -or [math]::Abs($c - $b.completed) -gt 1 -or [math]::Abs($x - $b.cancelled) -gt 1) { $tpWrong += "$($b.from): app $($b.started)/$($b.completed)/$($b.cancelled) camunda $s/$c/$x" }
+}
+Check "each day has as many started, completed and cancelled as Camunda finds" ($tpWrong.Count -eq 0) ($tpWrong -join "; ")
+$tpFlow = $true; $tpPrev = $tpWeek.runningBefore
+foreach ($b in $tpWeek.buckets) { $tpPrev = $tpPrev + $b.started - $b.completed - $b.cancelled; if ($tpPrev -ne $b.runningAtEnd) { $tpFlow = $false } }
+Check "what is in progress follows from what started and ended" ($tpFlow -and $tpPrev -eq $tpWeek.runningNow)
+$tpTokyo = Invoke-RestMethod -Uri "$BaseUrl/ops/throughput/order-process?window=WEEK&zone=Asia/Tokyo" -Headers $auth
+Check "days start at midnight in the caller's time zone" ((Get-Stamp $tpWeek.buckets[2].from) -like "*T00:00:00.000Z" -and (Get-Stamp $tpTokyo.buckets[2].from) -like "*T15:00:00.000Z")
+Check "an unknown process, window or time zone is refused" ((Get-StatusCode GET "$BaseUrl/ops/throughput/nope") -eq 404 -and (Get-StatusCode GET "$BaseUrl/ops/throughput/order-process?window=YEAR") -eq 400 -and (Get-StatusCode GET "$BaseUrl/ops/throughput/order-process?zone=Mars/Base") -eq 400)
+
 Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc repairs=$rp1,$rp2,$rp3 heatmap=$hm1 shipping=$sc1 photos=$phRet bulk=$bk1,$bk2,$bk3 tasks=$tk1 rates=$rtOrder messages=$msgOrder variables=$varOrder path=$pathOrder outbox=$nbOrder find=$fdOrder incidents=$icOrder"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."
 if ($script:failures -gt 0) { Write-Host "`n$($script:failures) check(s) FAILED" -ForegroundColor Red; exit 1 }

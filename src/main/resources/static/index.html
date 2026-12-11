@@ -538,6 +538,15 @@
         </div>
       </div>
 
+      <h3 class="ops-sub">Started and finished <span class="muted small">(the process picked above)</span></h3>
+      <p class="muted small">How many instances started and ended in each hour or day, and how many were in progress at the end of it. When more start than end, the second chart climbs: work piles up.</p>
+      <div class="hm-controls">
+        <label class="inline-label">Window
+          <select id="tpWindow"><option value="DAY">Last 24 hours, by the hour</option><option value="WEEK" selected>Last 7 days</option><option value="MONTH">Last 30 days</option></select>
+        </label>
+      </div>
+      <div id="tpBody"><p class="muted small">Loading…</p></div>
+
       <h3 class="ops-sub">How long it takes <span class="muted small">(cycle times of the process picked above)</span></h3>
       <p class="muted small">Instances that completed in the window: how long they took from start to end, by the end event they reached (the outcome), the slowest, how the running ones compare and which steps the time goes to (tasks and waits, measured on their own element instances). Long waits are normal where a person or the customer acts, such as the approval or the delivery confirmation.</p>
       <div class="hm-controls">

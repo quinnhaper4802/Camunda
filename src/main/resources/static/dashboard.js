@@ -1980,6 +1980,165 @@ function renderPath(p, model) {
 
 // ---------- Heatmap tab: cycle times ----------
 
+// ---------- Heatmap tab: started and finished per hour or day ----------
+
+const TP_SERIES = [["started", "Started", "tp-started"], ["completed", "Completed", "tp-completed"], ["cancelled", "Cancelled", "tp-cancelled"]];
+
+function loadThroughput() {
+  const processId = state.hmProcess;
+  const window_ = $("tpWindow").value;
+  const params = new URLSearchParams({ window: window_, zone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC" });
+  $("tpBody").classList.add("tp-loading"); // the old charts stay until the new ones are there
+  return api(`/ops/throughput/${encodeURIComponent(processId)}?${params}`)
+    .then((r) => { if (processId === state.hmProcess && window_ === $("tpWindow").value) { state.tp = r; renderThroughput(); } })
+    .catch((e) => { state.tp = null; $("tpBody").innerHTML = `<p class="bad-text small">${escapeHtml(e.message)}</p>`; })
+    .finally(() => $("tpBody").classList.remove("tp-loading"));
+}
+
+const tpHour = new Intl.DateTimeFormat("en", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+const tpDay = new Intl.DateTimeFormat("en", { month: "short", day: "numeric" });
+const tpWeekday = new Intl.DateTimeFormat("en", { weekday: "short", month: "short", day: "numeric" });
+
+function tpLabel(r, b, long) {
+  const from = new Date(b.from);
+  if (r.window !== "DAY") return long ? tpWeekday.format(from) : tpDay.format(from);
+  return long ? `${tpWeekday.format(from)}, ${tpHour.format(from)}–${tpHour.format(new Date(b.to))}` : tpHour.format(from);
+}
+
+/** 0 and up to 4 clean steps that reach the maximum (whole numbers: these are counts). */
+function countTicks(max) {
+  const raw = Math.max(1, max) / 4;
+  const power = 10 ** Math.floor(Math.log10(raw));
+  const step = Math.max(1, [1, 2, 2.5, 5, 10].map((m) => m * power).find((v) => v >= raw && (v >= 1 ? Number.isInteger(v) : true)));
+  const ticks = [];
+  for (let v = 0; v < Math.max(1, max) + step; v += step) { ticks.push(v); if (v >= max && v > 0) break; }
+  return ticks;
+}
+
+function renderThroughput() {
+  const r = state.tp;
+  if (!r) return;
+  const change = r.runningNow - r.runningBefore;
+  const body = $("tpBody");
+  const tableOpen = body.querySelector("details")?.open;
+  // The tab refreshes by itself: keep what the reader points at or has the focus on
+  const focused = document.activeElement === $("tpCharts");
+  const at = state.tpAt;
+  body.innerHTML = `
+    <div class="ct-tiles">
+      <div class="ct-tile"><span class="muted small">Started</span><strong>${count.format(r.started)}</strong></div>
+      <div class="ct-tile"><span class="muted small">Completed</span><strong>${count.format(r.completed)}</strong></div>
+      <div class="ct-tile"><span class="muted small">Cancelled</span><strong>${count.format(r.cancelled)}</strong></div>
+      <div class="ct-tile"><span class="muted small">In progress now</span><strong>${count.format(r.runningNow)}</strong><span class="muted small">${change > 0 ? "+" : change < 0 ? "−" : "±"}${count.format(Math.abs(change))} since the window began</span></div>
+    </div>
+    <div class="tp-charts" id="tpCharts" tabindex="0" role="group" aria-label="Charts per ${r.window === "DAY" ? "hour" : "day"}. Left and right arrow keys read one ${r.window === "DAY" ? "hour" : "day"} after the other; the table below has every number.">
+      <div class="tp-title small"><strong>Started and ended per ${r.window === "DAY" ? "hour" : "day"}</strong>
+        <span class="tp-legend">${TP_SERIES.map(([, label, css]) => `<span><i class="${css}"></i>${label}</span>`).join("")}</span></div>
+      <div id="tpFlow"></div>
+      <div class="tp-title small"><strong>In progress at the end of each ${r.window === "DAY" ? "hour" : "day"}</strong></div>
+      <div id="tpRunning"></div>
+      <div class="tp-tip small" id="tpTip" role="status" hidden></div>
+    </div>
+    <details class="tp-table" ${tableOpen ? "open" : ""}><summary class="small">Show the numbers as a table</summary>
+      <div class="table-wrap"><table class="small"><thead><tr><th>${r.window === "DAY" ? "Hour" : "Day"}</th><th class="num">Started</th><th class="num">Completed</th><th class="num">Cancelled</th><th class="num">In progress at the end</th></tr></thead><tbody>
+        ${r.buckets.map((b, i) => `<tr><td>${escapeHtml(tpLabel(r, b, true))}${i === r.buckets.length - 1 ? ' <span class="muted">so far</span>' : ""}</td><td class="num">${count.format(b.started)}</td><td class="num">${count.format(b.completed)}</td><td class="num">${count.format(b.cancelled)}</td><td class="num">${count.format(b.runningAtEnd)}</td></tr>`).join("")}
+      </tbody></table></div></details>`;
+  drawThroughput();
+  const charts = $("tpCharts");
+  charts.addEventListener("pointermove", (e) => showThroughputTip(tpIndexAt(e.clientX)));
+  charts.addEventListener("pointerleave", () => showThroughputTip(null));
+  charts.addEventListener("blur", () => showThroughputTip(null));
+  charts.addEventListener("focus", () => { if (charts.matches(":focus-visible")) showThroughputTip(r.buckets.length - 1); });
+  charts.addEventListener("keydown", (e) => {
+    const step = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+    if (e.key === "Escape") showThroughputTip(null);
+    if (!step) return;
+    e.preventDefault();
+    const current = state.tpAt ?? (step > 0 ? -1 : r.buckets.length);
+    showThroughputTip(Math.min(r.buckets.length - 1, Math.max(0, current + step)));
+  });
+  if (focused) charts.focus({ preventScroll: true });
+  showThroughputTip(at != null && at < r.buckets.length ? at : null);
+}
+
+const TP = { left: 46, right: 14, top: 24, flow: 170, running: 120, axis: 20 };
+
+function drawThroughput() {
+  const r = state.tp;
+  const width = Math.max(280, Math.floor($("tpFlow").clientWidth));
+  const n = r.buckets.length;
+  const band = (width - TP.left - TP.right) / n;
+  state.tpWidth = width;
+  const mid = (i) => TP.left + band * (i + 0.5);
+  const every = Math.max(1, Math.ceil((r.window === "DAY" ? 44 : 50) / band));
+  // Counted back from the newest, which always has its label
+  const xLabels = (height) => r.buckets.map((b, i) => (n - 1 - i) % every ? ""
+    : `<text x="${mid(i)}" y="${height - 5}" text-anchor="middle">${escapeHtml(tpLabel(r, b))}</text>`).join("");
+  const frame = (ticks, y) => ticks.map((v) => `<line class="${v ? "tp-grid" : "tp-base"}" x1="${TP.left}" x2="${width - TP.right}" y1="${y(v)}" y2="${y(v)}"></line>
+    <text x="${TP.left - 8}" y="${y(v) + 4}" text-anchor="end">${count.format(v)}</text>`).join("");
+  const svg = (height, label, inner) => `<svg class="tp-svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-label="${escapeHtml(label)}">${inner}</svg>`;
+
+  const flowTicks = countTicks(Math.max(...r.buckets.map((b) => Math.max(b.started, b.completed + b.cancelled))));
+  const flowTop = flowTicks[flowTicks.length - 1];
+  const flowHeight = TP.flow + TP.top + TP.axis;
+  const yFlow = (v) => TP.top + TP.flow * (1 - v / flowTop);
+  const thick = Math.max(2, Math.min(24, (band * 0.76 - 2) / 2));
+  // A column: round at its data end, square at the baseline
+  const column = (x, from, to, css, round) => {
+    if (to <= from) return "";
+    const y0 = yFlow(from) - (from > 0 ? 2 : 0); // 2px of surface between the stacked parts
+    const y1 = Math.min(yFlow(to), y0 - 1);
+    const c = round ? Math.min(4, thick / 2, y0 - y1) : 0;
+    return `<path class="${css}" d="M${x},${y0}V${y1 + c}Q${x},${y1} ${x + c},${y1}H${x + thick - c}Q${x + thick},${y1} ${x + thick},${y1 + c}V${y0}Z"></path>`;
+  };
+  $("tpFlow").innerHTML = svg(flowHeight, `Started ${r.started}, completed ${r.completed}, cancelled ${r.cancelled}`, `${frame(flowTicks, yFlow)}
+    ${r.buckets.map((b, i) => `<g class="tp-bucket" data-tp="${i}">
+      ${column(mid(i) - thick - 1, 0, b.started, "tp-started", true)}
+      ${column(mid(i) + 1, 0, b.completed, "tp-completed", !b.cancelled)}
+      ${column(mid(i) + 1, b.completed, b.completed + b.cancelled, "tp-cancelled", true)}</g>`).join("")}${xLabels(flowHeight)}`);
+
+  const runTicks = countTicks(Math.max(...r.buckets.map((b) => b.runningAtEnd)));
+  const runTop = runTicks[runTicks.length - 1];
+  const runHeight = TP.running + TP.top + TP.axis;
+  const yRun = (v) => TP.top + TP.running * (1 - v / runTop);
+  const line = r.buckets.map((b, i) => `${mid(i)},${yRun(b.runningAtEnd)}`).join("L");
+  const last = r.buckets[n - 1];
+  $("tpRunning").innerHTML = svg(runHeight, `In progress now: ${r.runningNow}`, `${frame(runTicks, yRun)}
+    <path class="tp-area" d="M${mid(0)},${yRun(0)}L${line}L${mid(n - 1)},${yRun(0)}Z"></path><path class="tp-line" d="M${line}"></path>
+    <line class="tp-cross" id="tpCross" y1="${TP.top}" y2="${yRun(0)}" hidden></line>
+    <circle class="tp-dot" id="tpDot" r="4.5" hidden></circle>
+    <circle class="tp-dot" r="4.5" cx="${mid(n - 1)}" cy="${yRun(last.runningAtEnd)}"></circle>
+    <text class="tp-end" x="${Math.min(mid(n - 1) + 12, width - 2)}" y="${yRun(last.runningAtEnd) - 10}" text-anchor="end">${count.format(last.runningAtEnd)}</text>${xLabels(runHeight)}`);
+  state.tpPlace = { mid, yRun, band, gap: thick + 12 };
+}
+
+function tpIndexAt(clientX) {
+  const { band } = state.tpPlace;
+  const i = Math.floor((clientX - $("tpFlow").getBoundingClientRect().left - TP.left) / band);
+  return i >= 0 && i < state.tp.buckets.length ? i : null;
+}
+
+function showThroughputTip(i) {
+  state.tpAt = i;
+  const tip = $("tpTip");
+  if (!tip || !$("tpCross")) return;
+  document.querySelectorAll("#tpFlow [data-tp]").forEach((g) => g.classList.toggle("tp-off", i != null && Number(g.dataset.tp) !== i));
+  [tip, $("tpCross"), $("tpDot")].forEach((el) => el.toggleAttribute("hidden", i == null));
+  if (i == null) return;
+  const r = state.tp;
+  const b = r.buckets[i];
+  const { mid, yRun, gap } = state.tpPlace;
+  $("tpCross").setAttribute("x1", mid(i));
+  $("tpCross").setAttribute("x2", mid(i));
+  $("tpDot").setAttribute("cx", mid(i));
+  $("tpDot").setAttribute("cy", yRun(b.runningAtEnd));
+  tip.innerHTML = `<div class="muted">${escapeHtml(tpLabel(r, b, true))}${i === r.buckets.length - 1 ? " so far" : ""}</div>
+    ${TP_SERIES.map(([key, label, css]) => `<div><i class="${css}"></i><strong>${count.format(b[key])}</strong> ${label.toLowerCase()}</div>`).join("")}
+    <div><i class="tp-run"></i><strong>${count.format(b.runningAtEnd)}</strong> in progress at the end</div>`;
+  const right = mid(i) + gap + tip.offsetWidth > state.tpWidth;
+  tip.style.left = `${Math.max(0, right ? mid(i) - gap - tip.offsetWidth : mid(i) + gap)}px`;
+}
+
 function loadCycleTimes() {
   const processId = state.hmProcess;
   const params = new URLSearchParams({ window: $("ctWindow").value });
@@ -2721,6 +2880,7 @@ const HEAT_REFRESH_MS = 15000;
 const HEAT_WINDOW_LABEL = { RUNNING: "running now", DAY: "started in the last 24 hours", ALL: "all time" };
 
 function loadHeatmap(withDiagram) {
+  loadThroughput();
   loadCycleTimes();
   const processId = state.hmProcess;
   const diagram = withDiagram || !state.hmDiagram || state.hmDiagram.processId !== processId
@@ -3602,6 +3762,10 @@ function init() {
   });
   $("bulkRetry").addEventListener("click", () => runBulk("RETRY_INCIDENTS"));
   $("bulkMove").addEventListener("click", () => runBulk("MOVE_TO_LATEST"));
+  $("tpWindow").addEventListener("change", () => { showThroughputTip(null); loadThroughput(); });
+  new ResizeObserver(() => {
+    if (state.tp && $("tpFlow") && $("tpFlow").clientWidth && Math.abs($("tpFlow").clientWidth - state.tpWidth) > 1) { drawThroughput(); showThroughputTip(null); }
+  }).observe($("tpBody"));
   $("ctWindow").addEventListener("change", loadCycleTimes);
   $("ctTarget").addEventListener("change", loadCycleTimes);
   $("hmProcess").addEventListener("change", (e) => {

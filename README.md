@@ -146,6 +146,7 @@ support-case:     (customer complained) → [Tell customer: we're on it]
 | Find instances: the process instance search's variable filter (`ProcessInstanceFilter.variables` with `eq`/`like`), the variable search with a value filter, `processInstanceKey in (...)` | `process/InstanceFinder.java`, `api/FindController.java` |
 | Waiting longer than usual: active element instances per step type, each step's completed runs as its baseline (`newElementInstanceSearchRequest` with state, type, element and end date filters) | `process/SlowSteps.java`, `api/SlowStepsController.java` |
 | Incidents by cause: every open incident (`newIncidentSearchRequest` with state ACTIVE, paged with the `after` cursor), grouped by process, step, error type and the message without ids and stack trace; each version's BPMN for the step names | `process/IncidentGroups.java`, `api/IncidentController.java` |
+| Started and finished per hour or day: only the totals of process instance searches with `startDate` and `endDate` ranges; what was in progress is worked out back from now | `process/Throughput.java`, `api/ThroughputController.java` |
 | Try a decision: any version evaluated with your own inputs, or two versions compared (`newEvaluateDecisionCommand().decisionKey(...)`); the variables it needs read from the DMN, example values from the instance that evaluated it last | `process/DecisionTrial.java`, `api/DecisionController.java` |
 | Timers: timer definitions from each version's BPMN, the element they wait on from the element instance search, expressions evaluated with the instance's variables | `process/TimerSchedule.java`, `api/TimerController.java` |
 | Cluster: status, topology and usage metrics (`newStatusRequest`, `newTopologyRequest`, `newUsageMetricsRequest`), the client's configuration (`CamundaClient.getConfiguration()`) | `process/ClusterInfo.java`, `api/ClusterController.java` |
@@ -246,6 +247,7 @@ Open **http://localhost:8081/** and log in when the browser asks (`api` / `api-s
 - group every open **incident by its cause**, see the instances each one stops and retry the orders among them in one go (Ops tab)
 - **export orders as CSV** for a spreadsheet, filtered like the order list but over every order in the database (Orders tab)
 - **try a decision** with inputs of your own, on any version, or compare what two versions decide (Decisions tab)
+- see **how many instances started and finished** per hour or day, and whether work piles up (Heatmap tab)
 - see the **timers** waiting in running instances (Ops tab, and per order) and when each fires
 - check the **cluster** in the Ops tab: status, brokers, partitions and their leaders, usage, and the job worker settings
 - see what each customer was told in **Customer messages** (order details and Ops), sent once per job by the outbox even when Camunda hands a job out again
@@ -710,6 +712,14 @@ The **Heatmap** tab answers "where are my orders, and where do they get stuck?" 
 
 Two things to know about the statistics: an element that has an incident is counted under `incidents`, not under `active`, so "here" is active + incidents; and steps can't be added up to the number of instances (a sub-process and the task inside it both count), so the instance totals come from a process instance search. Like all search data, the counts lag a moment behind the engine. The tab refreshes every 15 seconds while it's open.
 
+### Started and finished
+
+Two charts under the heatmap show whether the process keeps up (`GET /ops/throughput/{processId}`): how many instances started and ended (completed or cancelled) in each hour of the last 24, or each day of the last 7 or 30, and how many were in progress at the end of each. Point at an hour or day, or use the arrow keys, for its numbers; a table below the charts has all of them.
+
+- **No instance is read**: each bar is the total of a process instance search (`startDate` or `endDate` in a range, page size 1), so the numbers are exact however many instances there are.
+- **What was in progress** isn't stored anywhere. The app starts with what is in progress now and goes back bucket by bucket: without the instances that started in it, with those that ended in it.
+- Days are those of your browser's time zone; a day is 23 or 25 hours long when the clocks change. The last bar is the current hour or day, so far.
+
 ### How long it takes (cycle times)
 
 Under the heatmap, **How long it takes** answers "how long do orders take, and where does the time go?" for the process picked above (`GET /ops/cycle-times/{processId}?window=DAY|WEEK|MONTH&targetMinutes=15`):
@@ -852,6 +862,7 @@ The first order is placed right away. Requests are messages correlated by `subsc
 | `GET /ops/messages/declared` | The elements of the BPMN files that receive a message | 200 |
 | `POST /ops/messages/correlate` | Correlate a message: `{"messageName": "DeliveryConfirmed", "correlationKey": "ORD-…", "variables": {}}`. Returns the instance that got it. 404 when nobody waits, 400 for start messages and unknown names | 200, 400, 404 |
 | `GET /ops/cycle-times/{processId}?window=WEEK&targetMinutes=` | Cycle times of the instances completed in the window (`DAY`, `WEEK`, `MONTH`): percentiles, distribution, by end event, slowest, running (oldest, older than p90), steps by total time, share within the target (1-43200 minutes) | 200, 400, 404 |
+| `GET /ops/throughput/{processId}?window=WEEK&zone=UTC` | Instances started, completed and cancelled in each hour (`DAY`) or day (`WEEK`, `MONTH`) of the time zone, and in progress at the end of it; the last bucket ends now | 200, 400, 404 |
 | `GET /ops/processes/{processId}/changes?from=&to=` | What changed between two versions (default: the newest against the one before): elements added, removed, changed field by field, flows, whether the BPMN is identical, and the running instances of `from` a migration by id couldn't map | 200, 400, 404 |
 | `GET /ops/find?name=&value=&match=EXACT\|CONTAINS&state=&processId=&limit=25` | Process instances of all processes with a variable of this value (any variable without `name`), newest first, with the matching variables and the order, return or case each is about | 200, 400 |
 | `GET /ops/slow-steps?factor=2` | Instances waiting in a step longer than factor × the step's usual time (90th percentile of its completed runs in the last 30 days): per step and the 50 furthest over. 400 for a factor outside 1.5–10 | 200, 400 |
