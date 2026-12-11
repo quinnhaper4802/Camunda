@@ -1926,6 +1926,7 @@ function loadOps() {
   loadAlerts();
   loadModelCheck();
   loadBlocklist();
+  loadActivity();
   loadBulk();
   loadJobs();
   loadMessages();
@@ -2095,6 +2096,33 @@ function renderModelCheck(r) {
 }
 
 // ---------- Ops: fraud blocklist ----------
+
+// ---------- Change history ----------
+
+function loadActivity(older) {
+  const q = $("actSearch").value.trim(), failed = $("actFailed").checked;
+  const key = `${q}|${failed}`;
+  const before = older && state.activity ? `&before=${state.activity.at(-1).id}` : "";
+  api(`/activity?limit=30&q=${encodeURIComponent(q)}&failed=${failed}${before}`).then((page) => {
+    if (`${$("actSearch").value.trim()}|${$("actFailed").checked}` !== key) return;
+    state.activity = older ? state.activity.concat(page.entries) : page.entries;
+    $("actMore").hidden = !page.more;
+    renderActivity();
+  }).catch((e) => { $("actBody").innerHTML = `<p class="small bad-text">${escapeHtml(e.message)}</p>`; });
+}
+
+function renderActivity() {
+  const rows = state.activity;
+  if (!rows.length) { $("actBody").innerHTML = `<p class="muted small">No changes${$("actSearch").value.trim() || $("actFailed").checked ? " like that" : " yet"}.</p>`; return; }
+  $("actBody").innerHTML = `<div class="table-wrap"><table class="small">
+    <thead><tr><th>When</th><th>Who</th><th>Change</th><th>About</th><th>Answer</th></tr></thead>
+    <tbody>${rows.map((a) => `<tr>
+      <td title="${escapeHtml(dateTime.format(new Date(a.at)))}">${escapeHtml(ago(a.at))}</td>
+      <td>${escapeHtml(a.user || "–")}<span class="sub">${escapeHtml(a.client)}</span></td>
+      <td>${escapeHtml(a.action)}<span class="sub"><code>${escapeHtml(a.method)} ${escapeHtml(a.pattern)}</code></span></td>
+      <td>${!a.subject ? "–" : /^ORD-/.test(a.subject) ? `<button type="button" class="link" data-act-order="${escapeHtml(a.subject)}">${escapeHtml(a.subject)}</button>` : `<code>${escapeHtml(a.subject)}</code>`}</td>
+      <td><span class="badge ${a.status >= 400 ? "bad" : "ok"}">${a.status}</span><span class="sub">${count.format(a.millis)} ms</span></td></tr>`).join("")}</tbody></table></div>`;
+}
 
 function loadBlocklist() {
   api("/fraud/blocklist").then(renderBlocklist)
@@ -4886,6 +4914,13 @@ function init() {
   $("blForm").addEventListener("submit", addBlocklistEntry);
   $("mcSeverity").addEventListener("change", loadModelCheck);
   $("blBody").addEventListener("click", blocklistClick);
+  $("actSearch").addEventListener("input", () => { clearTimeout(state.activityTimer); state.activityTimer = setTimeout(() => loadActivity(), 250); });
+  $("actFailed").addEventListener("change", () => loadActivity());
+  $("actMore").addEventListener("click", () => loadActivity(true));
+  $("actBody").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-act-order]");
+    if (b) { showView("orders"); select(b.dataset.actOrder); }
+  });
   $("apDays").addEventListener("change", loadApprovals);
   $("apBody").addEventListener("click", (e) => {
     const b = e.target.closest("[data-ap-order]");

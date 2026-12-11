@@ -152,6 +152,7 @@ feedback-process: (message OrderDelivered, key orderId) → (timer: askAfter) �
 | Customer feedback: a message start event whose correlation key allows one instance per order, a receive task with a boundary timer, a DMN result that picks the way, one process starting another through the app | `feedback-process.bpmn`, `feedback-followup.dmn`, `workers/FeedbackWorker.java` |
 | Model check: the app's BPMN and DMN read as XML and checked against its own job workers (found by classpath scanning for `@JobWorker`) | `process/ModelCheck.java` |
 | Customer tracking page: a public page whose link is signed with an HMAC of the order id, so it needs no login and no account | `tracking/OrderTracking.java`, `static/track.html` |
+| Change history: a Spring MVC interceptor writes every POST, PUT, PATCH and DELETE after the answer | `activity/ActivityLog.java` |
 | Customer segments (RFM): recency, frequency and spend scored in fifths of the customers | `customers/CustomerSegments.java` |
 | Possible duplicate orders: the same customer and amount minutes apart, compared item by item from the stock reservations | `order/DuplicateOrders.java` |
 | Repair a running instance: process instance modification (terminate one element, activate another, from your own app), incident retry (set a variable, update the job's retries, resolve the incident) | `process/OpsProcessService.java` (`skipShipping`, `rerunAiReview`, `retryShipping`), `ops/RepairService.java` |
@@ -285,6 +286,7 @@ Open **http://localhost:8081/** and log in when the browser asks (`api` / `api-s
 - **export orders as CSV** for a spreadsheet, filtered like the order list but over every order in the database (Orders tab)
 - open **one customer**: everything they ordered, spent, returned and asked, where their running orders are now, and the messages they got (click an e-mail address, or **Customers…** in the Orders tab)
 - see **what is deployed** in Camunda, whether it is still the file this app ships, and read or download any version (Ops tab)
+- see **who changed what**: every change made through the API or the dashboard, in the **Ops** tab
 - sort customers into **segments** (Champions, Loyal, New, At risk, Lost, …) by when, how often and how much they bought: **Customers…** in the Orders tab
 - find **orders placed twice** (a double click, a request sent again) and cancel the extra ones: **Duplicates…** in the Orders tab
 - give the customer a **tracking page** that opens without a login: **Tracking link** in an order's details
@@ -613,6 +615,16 @@ After every delivered order the customer is asked how it went. This is **feedbac
 5. An apology creates a single-use code `SORRY-<order>` for 10% off, valid 60 days. A case opens a support case for the order, which starts **support-case**: the agent sees it in the Support tab. If the order already has an open case, that one is used.
 
 The Support tab shows the stars given, the answer rate and the follow-ups. A rating can be given once (409 after that, or when the time is over).
+
+## Change history
+
+The **Ops** tab's **Change history** (`GET /activity`) lists every change made through the API or the dashboard, newest first: when, who (the logged-in user), from where (`dashboard` when the browser sent an `Origin` or `Sec-Fetch-Site: same-origin`, otherwise `api`), the endpoint, what it was about and the answer, also when it was refused.
+
+- A Spring MVC `HandlerInterceptor` writes the entry after the answer, so it knows the status. It takes every `POST`, `PUT`, `PATCH` and `DELETE` that reached a controller, except those that only read: quotes, counts, the CSV check, trying a decision.
+- **About** is the first path variable (the order, return, product, code…) or, for something new, the id at the end of the `Location` header: `POST /orders` shows the order it placed.
+- What was sent isn't kept: bodies can hold addresses and payment details. The endpoint and the subject say what was changed; the order's history and the operator log say how.
+- Search finds text in the subject, the path and the action (`?q=ORD-1A2B3C4D`, `?q=promo`); `?failed=true` shows only refused changes; `?before=<id>` pages back. Entries older than `APP_ACTIVITY_KEEP_DAYS` (90) are removed once an hour.
+- Writing the entry can't make the change fail: if the database refuses it, the app logs a warning.
 
 ## Customer segments
 
@@ -1136,6 +1148,7 @@ The first order is placed right away. Requests are messages correlated by `subsc
 | `GET /fraud/blocklist` | The blocklist, with the configured domains first | 200 |
 | `POST /fraud/blocklist` | Add an entry: `{"value": "example.com", "action": "BLOCK", "reason": "chargebacks", "days": 30}` (`FLAG` puts it on watch; no `days`: until removed) | 201, 400, 409 if it is there |
 | `DELETE /fraud/blocklist/{id}` | Remove an entry | 204, 404 |
+| `GET /activity?q=&user=&failed=false&before=&limit=50` | The change history, newest first: `{"entries": [...], "more"}` | 200, 400 |
 | `GET /customers/segments?days=365&members=10` | Customers by recency, frequency and spend: per segment the count, spend, share and the customers who spent the most | 200, 400 |
 | `GET /orders/duplicates?days=7&withinMinutes=10` | Orders that look like the same order placed twice: groups by customer and amount, with "same items" | 200, 400 |
 | `GET /orders/{id}/tracking-link` | The customer's tracking link: `{"orderId", "token", "path"}` | 200, 404 |
@@ -1373,6 +1386,7 @@ All settings are in `src/main/resources/application.yaml` and can be overridden 
 | `APP_STOCK_REPORT_SLOW_AFTER` | `1h` | The stock report lists a product with stock as "not selling" when nothing sold for this long |
 | `APP_STOCK_REPORT_KEEP` | `20` | How many stock reports to keep |
 | `APP_FRAUD_BLOCKED_DOMAINS` | `blocked.test` | E-mail domains whose orders are blocked (comma-separated) |
+| `APP_ACTIVITY_KEEP_DAYS` | `90` | How many days the change history keeps |
 | `APP_TRACKING_SECRET` | (derived from the API password) | Key that signs the customers' tracking links |
 | `APP_FEEDBACK_ASK_AFTER` | `PT20S` | How long after the delivery feedback-process asks the customer (ISO 8601 duration; a day in a real shop: `P1D`) |
 | `APP_FEEDBACK_ANSWER_WITHIN` | `P7D` | How long the answer may take before the feedback ends without one |

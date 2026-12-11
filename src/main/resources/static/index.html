@@ -730,6 +730,16 @@
         </form>
         <div id="blBody"></div>
       </div>
+      <div class="alerts-box activity">
+        <h2 class="panel-title">Change history</h2>
+        <p class="muted small">Every change made through the API or this dashboard: who, which endpoint, about which order, product or code, and the answer. Requests that only read aren't kept, nor what was sent. The operator log below has the details of repairs and migrations.</p>
+        <div class="bl-form">
+          <input type="search" id="actSearch" maxlength="100" placeholder="Order, product, code or endpoint" aria-label="Search the change history" autocomplete="off" spellcheck="false">
+          <label class="small"><input type="checkbox" id="actFailed"> Only refused</label>
+        </div>
+        <div id="actBody"><p class="muted small">Loading…</p></div>
+        <button type="button" id="actMore" hidden>Older changes</button>
+      </div>
       <div class="panel-head">
         <div>
           <h2 class="panel-title">Process versions</h2>

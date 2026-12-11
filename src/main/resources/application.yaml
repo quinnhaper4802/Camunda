@@ -81,6 +81,9 @@ app:
   tracking:
     # Signs the customers' tracking links; empty: a key derived from the API password
     secret: ${APP_TRACKING_SECRET:}
+  activity:
+    # The change history (every write through the API) keeps this many days
+    keep-days: ${APP_ACTIVITY_KEEP_DAYS:90}
   feedback:
     # feedback-process: how long after the delivery the customer is asked, and how long the answer may take
     ask-after: ${APP_FEEDBACK_ASK_AFTER:PT20S}

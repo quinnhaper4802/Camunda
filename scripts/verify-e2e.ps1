@@ -2145,6 +2145,21 @@ Check "a customer who just bought once is scored, most recent fifth, in one segm
 $segSum = ($segR.segments | Measure-Object -Property customers -Sum).Sum
 Check "every customer is in exactly one of the seven segments; bad periods are 400" ($segR.segments.Count -eq 7 -and $segSum -eq $segR.customers -and (Get-StatusCode GET "$BaseUrl/customers/segments?days=1") -eq 400 -and (Get-StatusCode GET "$BaseUrl/customers/segments?members=999") -eq 400)
 
+Write-Host "`n76. Change history"
+$actEmail = "act-$(Get-Random)@example.com"
+$actOrder = New-Order @{ customerEmail = $actEmail; amount = 22; items = $item }
+Invoke-RestMethod -Method Post -Uri "$BaseUrl/orders/$actOrder/tags" -Headers $auth -ContentType "application/json" -Body '{"tag":"activity-check"}' | Out-Null
+$actBad = Get-StatusCode POST "$BaseUrl/orders/$actOrder/approval"
+Invoke-RestMethod -Method Post -Uri "$BaseUrl/promotions/quote" -Headers $auth -ContentType "application/json" -Body (@{ customerEmail = $actEmail; amount = 22; items = $item } | ConvertTo-Json -Depth 5) | Out-Null
+$actR = Invoke-RestMethod -Uri "$BaseUrl/activity?q=$actOrder&limit=50" -Headers $auth
+$actPatterns = @($actR.entries | ForEach-Object { "$($_.method) $($_.pattern) $($_.status)" })
+Check "placing the order and tagging it are in the history, about the order, by the API user" ($actPatterns -contains "POST /orders 201" -and $actPatterns -contains "POST /orders/{orderId}/tags 200" -and @($actR.entries | Where-Object { $_.subject -ne $actOrder -or $_.user -ne "api" -or $_.client -ne "api" }).Count -eq 0)
+$actFailed = Invoke-RestMethod -Uri "$BaseUrl/activity?q=$actOrder&failed=true" -Headers $auth
+$actQuotes = Invoke-RestMethod -Uri "$BaseUrl/activity?q=promotions/quote&limit=5" -Headers $auth
+Check "a refused change is there with its status; a quote, which only reads, isn't" ($actBad -ge 400 -and @($actFailed.entries).Count -ge 1 -and @($actFailed.entries | Where-Object { $_.status -lt 400 }).Count -eq 0 -and @($actQuotes.entries).Count -eq 0 -and (Get-StatusCode GET "$BaseUrl/activity?limit=501") -eq 400)
+Wait-Order $actOrder { param($o) Has-Step $o "ReceiveTask_AwaitDelivery" } | Out-Null
+Post-Action $actOrder "delivery-confirmed"
+
 Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc repairs=$rp1,$rp2,$rp3 heatmap=$hm1 shipping=$sc1 photos=$phRet bulk=$bk1,$bk2,$bk3 tasks=$tk1 rates=$rtOrder messages=$msgOrder variables=$varOrder path=$pathOrder outbox=$nbOrder find=$fdOrder incidents=$icOrder"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."
 if ($script:failures -gt 0) { Write-Host "`n$($script:failures) check(s) FAILED" -ForegroundColor Red; exit 1 }
