@@ -218,6 +218,7 @@ async function refresh() {
         api("/stock-reports"), api("/support-cases?limit=200")]);
     renderTiles();
     renderTable();
+    if (state.orders.map((o) => o.orderId).join() !== state.noteIds) loadNoteCounts();
     renderInventory();
     renderQuotes();
     renderStockReport();
@@ -758,7 +759,7 @@ function renderTable() {
   }
   $("orderRows").innerHTML = rows.map((o) => `
     <tr data-id="${escapeHtml(o.orderId)}" tabindex="0" class="${o.orderId === state.selectedId ? "selected" : ""}">
-      <td><span class="order-id">${escapeHtml(o.orderId)}</span></td>
+      <td><span class="order-id">${escapeHtml(o.orderId)}</span>${(state.noteCounts || {})[o.orderId] ? `<span class="note-mark" title="Team notes">✎ ${state.noteCounts[o.orderId]}</span>` : ""}</td>
       <td>${escapeHtml(o.customerEmail)}<span class="sub">${escapeHtml(o.customerTier)}</span></td>
       <td class="num" title="${o.discount > 0 ? escapeHtml(`Ordered ${eur.format(o.amount)}, discount ${eur.format(o.discount)}`) : ""}">${eur.format(toPay(o))}${o.discount > 0
         ? `<span class="sub saving">−${eur.format(o.discount)}</span>`
@@ -785,6 +786,12 @@ function select(orderId) {
   $("dVariablesBody").innerHTML = "";
   $("dPath").open = false;
   $("dPathBody").innerHTML = "";
+  $("dNotes").open = false;
+  $("noteList").innerHTML = "";
+  $("noteText").value = "";
+  $("noteAuthor").value = localStorage.getItem("approverName") || "";
+  showNoteCount(0);
+  loadNotes();
   $("dNotifications").open = false;
   $("dNotificationsBody").innerHTML = "";
   $("dTimers").open = false;
@@ -2042,6 +2049,62 @@ function loadOrderNotifications() {
         </li>`).join("") || '<li class="muted small">Nothing sent yet.</li>'}</ul>`;
     })
     .catch((e) => { $("dNotificationsBody").innerHTML = `<p class="small bad-text">${escapeHtml(e.message)}</p>`; });
+}
+
+// ---------- Order details: team notes ----------
+
+/** Loaded once per order (and after a change), so typing is never interrupted by the refresh. */
+function loadNotes() {
+  const id = state.selectedId;
+  api(`/orders/${encodeURIComponent(id)}/notes`)
+    .then((notes) => { if (state.selectedId === id) renderNotes(notes); })
+    .catch((e) => { if (state.selectedId === id && e.status !== 404) $("noteList").innerHTML = `<li class="small bad-text">${escapeHtml(e.message)}</li>`; });
+}
+
+function showNoteCount(n) {
+  $("dNotesCount").hidden = n === 0;
+  $("dNotesCount").textContent = n;
+}
+
+function renderNotes(notes) {
+  showNoteCount(notes.length);
+  if (notes.length) $("dNotes").open = true; // somebody wrote it down for whoever opens the order next
+  $("noteList").innerHTML = notes.map((n) => `
+    <li><span class="note-text">${escapeHtml(n.text)}</span>
+      <div class="muted small">${escapeHtml(n.author)} · <span title="${escapeHtml(n.createdAt)}">${escapeHtml(ago(n.createdAt))}</span> ·
+        <button type="button" class="link" data-note="${escapeHtml(n.noteId)}">Delete</button></div></li>`).join("");
+}
+
+function addNote(event) {
+  event.preventDefault();
+  const id = state.selectedId;
+  const text = $("noteText").value.trim();
+  if (!text) { $("noteText").focus(); return; }
+  const author = $("noteAuthor").value.trim();
+  if (author) localStorage.setItem("approverName", author);
+  $("noteAdd").disabled = true;
+  api(`/orders/${encodeURIComponent(id)}/notes`, { method: "POST", body: { text, author: author || null } })
+    .then(() => { if (state.selectedId === id) { $("noteText").value = ""; loadNotes(); } loadNoteCounts(); })
+    .catch((e) => toast(e.message, true))
+    .finally(() => { $("noteAdd").disabled = false; });
+}
+
+function deleteNote(button) {
+  if (!confirm("Delete this note? It can't be brought back.")) return;
+  button.disabled = true;
+  api(`/orders/${encodeURIComponent(state.selectedId)}/notes/${encodeURIComponent(button.dataset.note)}`, { method: "DELETE" })
+    .then(() => { loadNotes(); loadNoteCounts(); })
+    .catch((e) => { button.disabled = false; toast(e.message, true); });
+}
+
+/** The marks in the order list. Asked again only when the list has other orders than last time. */
+function loadNoteCounts() {
+  const orderIds = state.orders.map((o) => o.orderId);
+  state.noteIds = orderIds.join();
+  if (!orderIds.length) return;
+  api("/orders/notes/count", { method: "POST", body: { orderIds } })
+    .then((counts) => { state.noteCounts = counts; renderTable(); })
+    .catch(() => { /* only a mark: the next change of the list asks again */ });
 }
 
 // ---------- Ops: message subscriptions ----------
@@ -3969,6 +4032,8 @@ function init() {
   $("dVariables").addEventListener("toggle", loadVariables);
   $("dPath").addEventListener("toggle", () => loadPath());
   $("dNotifications").addEventListener("toggle", loadOrderNotifications);
+  $("noteForm").addEventListener("submit", addNote);
+  $("noteList").addEventListener("click", (e) => { const b = e.target.closest("[data-note]"); if (b) deleteNote(b); });
   $("dTimers").addEventListener("toggle", loadOrderTimers);
   $("dMove").addEventListener("toggle", () => loadMove());
   $("slowFactor").addEventListener("change", loadSlowSteps);

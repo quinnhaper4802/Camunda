@@ -1729,6 +1729,25 @@ Check "and by the key of the shipping instance it called" ($h.Count -eq 1 -and $
 Check "products too; nothing for an unknown text; one character is refused" (@(Find-Quick "SKU-1" | Where-Object { $_.type -eq "PRODUCT" -and $_.id -eq "SKU-1" }).Count -eq 1 -and @(Find-Quick "no-such-thing-%").Count -eq 0 -and (Get-StatusCode GET "$BaseUrl/search?q=a") -eq 400)
 Post-Action $qsOrder "delivery-confirmed"
 
+Write-Host "`n53. Team notes on an order"
+$noOrder = New-Order @{ customerEmail = "notes-$(Get-Random -Maximum 99999999)@example.com"; amount = 40; items = $item }
+Wait-Order $noOrder { param($o) Has-Step $o "ReceiveTask_AwaitDelivery" } | Out-Null
+function Add-Note($orderId, $text, $author) { Invoke-RestMethod -Method Post -Uri "$BaseUrl/orders/$orderId/notes" -Headers $auth -ContentType "application/json; charset=utf-8" -Body ([Text.Encoding]::UTF8.GetBytes((@{ text = $text; author = $author } | ConvertTo-Json))) }
+function Get-Notes($orderId) { @(Invoke-RestMethod -Uri "$BaseUrl/orders/$orderId/notes" -Headers $auth | ForEach-Object { $_ }) }
+$n1 = Add-Note $noOrder "Customer called: leave it with the neighbour" "Anna"
+$n2 = Add-Note $noOrder "<b>Second</b> note" $null
+$no = @(Get-Notes $noOrder)
+Check "two notes, newest first, with who wrote them" ($no.Count -eq 2 -and $no[0].noteId -eq $n2.noteId -and $no[0].author -and $no[1].author -eq "Anna" -and $no[1].text -like "Customer called*")
+$noCount = Invoke-RestMethod -Method Post -Uri "$BaseUrl/orders/notes/count" -Headers $auth -ContentType "application/json" -Body (@{ orderIds = @($noOrder, "ORD-NOPE") } | ConvertTo-Json)
+Check "counted for the order list, only where there are any" ($noCount.$noOrder -eq 2 -and @($noCount.PSObject.Properties).Count -eq 1)
+Post-Action $noOrder "delivery-confirmed"
+Wait-Order $noOrder { param($o) $o.order.status -eq "COMPLETED" } | Out-Null
+Add-Note $noOrder "Written after the process ended" "Anna" | Out-Null
+$noVars = Invoke-RestMethod -Method Post -Uri "$CamundaUrl/v2/variables/search" -ContentType "application/json" -Body (@{ filter = @{ processInstanceKey = "$((Get-Order $noOrder).order.processInstanceKey)" } } | ConvertTo-Json)
+Check "a finished order still takes notes; Camunda never sees them" (@(Get-Notes $noOrder).Count -eq 3 -and @($noVars.items | Where-Object { "$($_.value)" -like "*neighbour*" }).Count -eq 0)
+Check "deleted once; through another order or twice: 404" ((Get-StatusCode DELETE "$BaseUrl/orders/ORD-NOPE/notes/$($n1.noteId)") -eq 404 -and (Get-StatusCode DELETE "$BaseUrl/orders/$noOrder/notes/$($n1.noteId)") -eq 204 -and (Get-StatusCode DELETE "$BaseUrl/orders/$noOrder/notes/$($n1.noteId)") -eq 404)
+Check "an empty or too long note is 400, an unknown order 404" ((Get-StatusCode POST "$BaseUrl/orders/$noOrder/notes" '{"text":" "}') -eq 400 -and (Get-StatusCode POST "$BaseUrl/orders/$noOrder/notes" (@{ text = "x" * 1001 } | ConvertTo-Json)) -eq 400 -and (Get-StatusCode POST "$BaseUrl/orders/ORD-NOPE/notes" '{"text":"x"}') -eq 404)
+
 Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc repairs=$rp1,$rp2,$rp3 heatmap=$hm1 shipping=$sc1 photos=$phRet bulk=$bk1,$bk2,$bk3 tasks=$tk1 rates=$rtOrder messages=$msgOrder variables=$varOrder path=$pathOrder outbox=$nbOrder find=$fdOrder incidents=$icOrder"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."
 if ($script:failures -gt 0) { Write-Host "`n$($script:failures) check(s) FAILED" -ForegroundColor Red; exit 1 }

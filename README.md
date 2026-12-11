@@ -148,6 +148,7 @@ support-case:     (customer complained) → [Tell customer: we're on it]
 | Incidents by cause: every open incident (`newIncidentSearchRequest` with state ACTIVE, paged with the `after` cursor), grouped by process, step, error type and the message without ids and stack trace; each version's BPMN for the step names | `process/IncidentGroups.java`, `api/IncidentController.java` |
 | Started and finished per hour or day: only the totals of process instance searches with `startDate` and `endDate` ranges; what was in progress is worked out back from now | `process/Throughput.java`, `api/ThroughputController.java` |
 | Deployed resources: every process and decision model version (`newProcessDefinitionSearchRequest`, `newDecisionRequirementsSearchRequest`) and its XML, forms through the user tasks that show them (`newUserTaskGetFormRequest`), compared with the files in the app | `process/DeployedResources.java`, `api/DeployedController.java` |
+| Team notes on orders: kept in the app's database, not in process variables, so no worker or customer message can see them and they outlive the instance | `notes/OrderNotes.java`, `api/NoteController.java` |
 | Quick search: ids, numbers, addresses and codes in the app's tables; a process instance key is followed up to the instance that called it (`newProcessInstanceGetRequest`, `getParentProcessInstanceKey`) | `search/QuickSearch.java`, `api/SearchController.java` |
 | One customer across orders, returns, cases, subscriptions and messages: the app's tables, plus where each running order is right now (active element instances and incidents) | `customers/CustomerService.java`, `api/CustomerController.java` |
 | Try a decision: any version evaluated with your own inputs, or two versions compared (`newEvaluateDecisionCommand().decisionKey(...)`); the variables it needs read from the DMN, example values from the instance that evaluated it last | `process/DecisionTrial.java`, `api/DecisionController.java` |
@@ -251,6 +252,7 @@ Open **http://localhost:8081/** and log in when the browser asks (`api` / `api-s
 - **export orders as CSV** for a spreadsheet, filtered like the order list but over every order in the database (Orders tab)
 - open **one customer**: everything they ordered, spent, returned and asked, where their running orders are now, and the messages they got (click an e-mail address, or **Customers…** in the Orders tab)
 - see **what is deployed** in Camunda, whether it is still the file this app ships, and read or download any version (Ops tab)
+- leave **team notes** on an order: who called, what was promised (order details; the list marks orders that have notes)
 - **find anything** with **Ctrl+K**: an order, return, case, recall or subscription id, a tracking or payment number, an e-mail, a product, a code, or a process instance key from Operate
 - **try a decision** with inputs of your own, on any version, or compare what two versions decide (Decisions tab)
 - see **how many instances started and finished** per hour or day, and whether work piles up (Heatmap tab)
@@ -289,6 +291,14 @@ There is no customer table: a customer is an e-mail address, whatever its upper 
 
 - Part of the text is enough (at least 2 characters), in upper or lower case. Up to 5 of each kind are listed, exact matches first; when another field than the id matched, the result says which.
 - A **process instance key** copied from Operate finds the order, return, case, recall or subscription it belongs to. The key of a called instance works too: the search follows the parent keys in Camunda, so a shipping instance leads to its order.
+
+### Team notes
+
+**Team notes** in an order's details (`GET` and `POST /orders/{id}/notes`) keep what the process doesn't know: who called, what was promised, why somebody waits.
+
+- They live in the app's database and **not in process variables**. Variables are for data the process needs: every variable is copied to each job that fetches it, shows in Operate and Tasklist, and is gone from the running instance when it ends. A note can still be added to a finished or cancelled order.
+- Customers never see notes. A note says who wrote it (the name typed, or else the login) and can be deleted, but not changed.
+- The order list marks orders that have notes (✎). Opening such an order shows them straight away.
 
 ## Inventory
 
@@ -821,6 +831,10 @@ The first order is placed right away. Requests are messages correlated by `subsc
 | `GET /orders/stats` | Counts per status, in progress, completed, not completed and revenue over **all** orders (computed by the database) | 200 |
 | `GET /orders/export.csv?status=all&q=&from=&to=&zone=UTC` | Orders as a CSV file, newest first. `status`: all, running, completed, failed, backorder; `q`: part of the id, e-mail, source or status; `from`/`to`: days (yyyy-MM-dd, both included) in `zone`. `GET /orders/export/count` with the same parameters says how many | 200, 400 |
 | `GET /search?q=` | Quick search over ids, numbers, addresses, products, codes and process instance keys (2-100 characters; up to 5 of each kind) | 200, 400 |
+| `GET /orders/{id}/notes` | Team notes on an order, newest first | 200, 404 |
+| `POST /orders/{id}/notes` | Adds a note. Body: `text` (up to 1000 characters), optional `author` | 201, 400, 404, 409 with 100 notes already |
+| `DELETE /orders/{id}/notes/{noteId}` | Deletes a note | 204, 404 |
+| `POST /orders/notes/count` | How many notes these orders have (`orderIds`, up to 200; orders without notes are left out) | 200, 400 |
 | `GET /ops/resources` | What is deployed in Camunda: processes, decision models and forms, with versions, what uses what, and whether the newest version is this app's file | 200 |
 | `GET /ops/resources/{type}/{key}` | One version as a file. `type`: PROCESS, DECISION, FORM; `key`: its key in Camunda | 200, 400, 404 |
 | `GET /customers?q=&limit=25` | Customers whose e-mail address contains `q`, the latest to order first (limit 1-100) | 200, 400 |

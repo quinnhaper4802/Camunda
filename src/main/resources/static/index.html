@@ -145,6 +145,20 @@
             </form>
           </div>
 
+          <details class="ship-why" id="dNotes">
+            <summary>Team notes <span class="badge info" id="dNotesCount" hidden></span></summary>
+            <p class="small muted">For the team only: customers never see them, and no process reads them. They stay with the order after its process ended.</p>
+            <form id="noteForm" novalidate>
+              <label for="noteText">Add a note</label>
+              <textarea id="noteText" rows="2" maxlength="1000" placeholder="Who called, what was promised…"></textarea>
+              <div class="note-row">
+                <input id="noteAuthor" maxlength="60" autocomplete="name" placeholder="Your name (optional)" aria-label="Your name">
+                <button type="submit" id="noteAdd">Add note</button>
+              </div>
+            </form>
+            <ul class="stock-lines" id="noteList"></ul>
+          </details>
+
           <h3>Details</h3>
           <dl class="facts" id="dFacts"></dl>
 

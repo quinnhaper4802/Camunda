@@ -549,6 +549,12 @@ a.button { display: inline-flex; align-items: center; padding: 6px 12px; border:
 .inc-group > summary .badge { margin-left: 0; }
 .inc-cause { font-weight: 600; overflow-wrap: anywhere; }
 .inc-body { margin-top: 8px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+#noteForm textarea { width: 100%; }
+.note-row { display: flex; gap: 8px; margin: 6px 0 10px; }
+.note-row input { flex: 1; min-width: 0; }
+#noteList li { display: block; }
+#noteList .note-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.note-mark { margin-left: 6px; font-size: 11px; color: var(--muted); white-space: nowrap; }
 .res-file { margin-top: 12px; border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }
 .res-file .row-actions { justify-content: space-between; align-items: center; }
 .res-file pre { margin: 8px 0 0; max-height: 420px; overflow: auto; white-space: pre; font-family: ui-monospace, "Cascadia Code", Consolas, monospace; font-size: 12px; background: var(--neutral-bg); padding: 8px 10px; border-radius: 8px; }
