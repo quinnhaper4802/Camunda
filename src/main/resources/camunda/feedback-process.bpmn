@@ -1,0 +1,194 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+                  xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+                  xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
+                  xmlns:zeebe="http://camunda.org/schema/zeebe/1.0"
+                  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                  xmlns:modeler="http://camunda.org/schema/modeler/1.0"
+                  id="Definitions_Feedback"
+                  targetNamespace="http://example.com/orders"
+                  exporter="Camunda Modeler" exporterVersion="5.40.0"
+                  modeler:executionPlatform="Camunda Cloud" modeler:executionPlatformVersion="8.8.0">
+  <!--
+    Asks the customer about a delivered order and follows up on the answer. One instance per order.
+
+    Patterns shown:
+    - A MESSAGE START EVENT with a correlation key: order-process doesn't call this process. The app
+      publishes OrderDelivered (key = orderId), and Camunda starts one instance per order: while one
+      runs for the order, another message with the same key starts no second one.
+    - A RECEIVE TASK with an interrupting BOUNDARY TIMER: wait for the answer, but not forever.
+    - A BUSINESS RULE TASK (DMN feedback-followup) whose single output picks the way at a gateway.
+    - A job that opens a support case, which starts support-case: one process starting another
+      through the app.
+  -->
+  <bpmn:process id="feedback-process" name="Customer feedback" isExecutable="true">
+    <bpmn:startEvent id="StartEvent_Delivered" name="Order delivered">
+      <bpmn:documentation>Started by the message OrderDelivered, which the app publishes when it tells the customer an order is completed. The correlation key is the orderId: while an instance for the order runs, Camunda starts no second one.</bpmn:documentation>
+      <bpmn:outgoing>Flow_Start_Timer</bpmn:outgoing>
+      <bpmn:messageEventDefinition id="MessageEventDefinition_Delivered" messageRef="Message_OrderDelivered" />
+    </bpmn:startEvent>
+    <bpmn:intermediateCatchEvent id="Timer_WaitBeforeAsking" name="Wait before asking">
+      <bpmn:documentation>askAfter (APP_FEEDBACK_ASK_AFTER): a day in a real shop, 20 seconds in the demo.</bpmn:documentation>
+      <bpmn:incoming>Flow_Start_Timer</bpmn:incoming>
+      <bpmn:outgoing>Flow_Timer_Ask</bpmn:outgoing>
+      <bpmn:timerEventDefinition id="TimerEventDefinition_WaitBeforeAsking"><bpmn:timeDuration xsi:type="bpmn:tFormalExpression">=askAfter</bpmn:timeDuration></bpmn:timerEventDefinition>
+    </bpmn:intermediateCatchEvent>
+    <bpmn:serviceTask id="Task_AskForFeedback" name="Ask for feedback">
+      <bpmn:documentation>Sends the question and records that the order waits for an answer.</bpmn:documentation>
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="feedback-ask" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_Timer_Ask</bpmn:incoming>
+      <bpmn:outgoing>Flow_Ask_Await</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:receiveTask id="ReceiveTask_AwaitAnswer" name="Wait for the answer" messageRef="Message_FeedbackGiven">
+      <bpmn:documentation>The answer comes as the message FeedbackGiven (POST /orders/{id}/feedback) with rating and comment.</bpmn:documentation>
+      <bpmn:incoming>Flow_Ask_Await</bpmn:incoming>
+      <bpmn:outgoing>Flow_Await_Decide</bpmn:outgoing>
+    </bpmn:receiveTask>
+    <bpmn:boundaryEvent id="Timer_NoAnswer" name="No answer in time" attachedToRef="ReceiveTask_AwaitAnswer">
+      <bpmn:outgoing>Flow_NoAnswer_Record</bpmn:outgoing>
+      <bpmn:timerEventDefinition id="TimerEventDefinition_NoAnswer"><bpmn:timeDuration xsi:type="bpmn:tFormalExpression">=answerWithin</bpmn:timeDuration></bpmn:timerEventDefinition>
+    </bpmn:boundaryEvent>
+    <bpmn:serviceTask id="Task_RecordNoAnswer" name="Record: no answer">
+      <bpmn:documentation>Only records it: no reminder.</bpmn:documentation>
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="feedback-notify" retries="3" />
+        <zeebe:taskHeaders><zeebe:header key="template" value="FEEDBACK_NO_ANSWER" /></zeebe:taskHeaders>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_NoAnswer_Record</bpmn:incoming>
+      <bpmn:outgoing>Flow_Record_End</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:endEvent id="End_NoAnswer" name="No answer">
+      <bpmn:incoming>Flow_Record_End</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:businessRuleTask id="Task_DecideFollowUp" name="Decide the follow-up">
+      <bpmn:documentation>DMN feedback-followup: THANK, APOLOGY or CASE from the rating and the customer tier.</bpmn:documentation>
+      <bpmn:extensionElements>
+        <zeebe:calledDecision decisionId="feedback-followup" resultVariable="followUp" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_Await_Decide</bpmn:incoming>
+      <bpmn:outgoing>Flow_Decide_Gateway</bpmn:outgoing>
+    </bpmn:businessRuleTask>
+    <bpmn:exclusiveGateway id="Gateway_FollowUp" name="Follow-up?" default="Flow_FollowUp_Thanks">
+      <bpmn:incoming>Flow_Decide_Gateway</bpmn:incoming>
+      <bpmn:outgoing>Flow_FollowUp_Thanks</bpmn:outgoing>
+      <bpmn:outgoing>Flow_FollowUp_Apology</bpmn:outgoing>
+      <bpmn:outgoing>Flow_FollowUp_Case</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:serviceTask id="Task_NotifyThanks" name="Notify customer: thanks">
+      <bpmn:documentation>Thanks the customer.</bpmn:documentation>
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="feedback-notify" retries="3" />
+        <zeebe:taskHeaders><zeebe:header key="template" value="FEEDBACK_THANKS" /></zeebe:taskHeaders>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_FollowUp_Thanks</bpmn:incoming>
+      <bpmn:outgoing>Flow_Thanks_End</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:endEvent id="End_Thanked" name="Thanked">
+      <bpmn:incoming>Flow_Thanks_End</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:serviceTask id="Task_ApologyCode" name="Create an apology code">
+      <bpmn:documentation>Creates a single-use promo code for 10% (SORRY-...), valid 60 days. Creating it again (a retried job) changes nothing.</bpmn:documentation>
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="feedback-apology-code" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_FollowUp_Apology</bpmn:incoming>
+      <bpmn:outgoing>Flow_Code_Notify</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:serviceTask id="Task_NotifyApology" name="Notify customer: sorry, with the code">
+      <bpmn:documentation>Apologizes and sends the code.</bpmn:documentation>
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="feedback-notify" retries="3" />
+        <zeebe:taskHeaders><zeebe:header key="template" value="FEEDBACK_APOLOGY" /></zeebe:taskHeaders>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_Code_Notify</bpmn:incoming>
+      <bpmn:outgoing>Flow_Apology_End</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:endEvent id="End_Apologized" name="Apologized">
+      <bpmn:incoming>Flow_Apology_End</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:serviceTask id="Task_OpenCase" name="Open a support case">
+      <bpmn:documentation>Opens a support case for the order (starts support-case), or uses the open one the order already has.</bpmn:documentation>
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="feedback-open-case" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_FollowUp_Case</bpmn:incoming>
+      <bpmn:outgoing>Flow_Case_Notify</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:serviceTask id="Task_NotifyCase" name="Notify customer: we will call">
+      <bpmn:documentation>Tells the customer that somebody will get in touch.</bpmn:documentation>
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="feedback-notify" retries="3" />
+        <zeebe:taskHeaders><zeebe:header key="template" value="FEEDBACK_CASE" /></zeebe:taskHeaders>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_Case_Notify</bpmn:incoming>
+      <bpmn:outgoing>Flow_CaseNotify_End</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:endEvent id="End_CaseOpened" name="Support case opened">
+      <bpmn:incoming>Flow_CaseNotify_End</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="Flow_Start_Timer" sourceRef="StartEvent_Delivered" targetRef="Timer_WaitBeforeAsking" />
+    <bpmn:sequenceFlow id="Flow_Timer_Ask" sourceRef="Timer_WaitBeforeAsking" targetRef="Task_AskForFeedback" />
+    <bpmn:sequenceFlow id="Flow_Ask_Await" sourceRef="Task_AskForFeedback" targetRef="ReceiveTask_AwaitAnswer" />
+    <bpmn:sequenceFlow id="Flow_Await_Decide" sourceRef="ReceiveTask_AwaitAnswer" targetRef="Task_DecideFollowUp" />
+    <bpmn:sequenceFlow id="Flow_NoAnswer_Record" sourceRef="Timer_NoAnswer" targetRef="Task_RecordNoAnswer" />
+    <bpmn:sequenceFlow id="Flow_Record_End" sourceRef="Task_RecordNoAnswer" targetRef="End_NoAnswer" />
+    <bpmn:sequenceFlow id="Flow_Decide_Gateway" sourceRef="Task_DecideFollowUp" targetRef="Gateway_FollowUp" />
+    <bpmn:sequenceFlow id="Flow_FollowUp_Thanks" name="thank" sourceRef="Gateway_FollowUp" targetRef="Task_NotifyThanks" />
+    <bpmn:sequenceFlow id="Flow_Thanks_End" sourceRef="Task_NotifyThanks" targetRef="End_Thanked" />
+    <bpmn:sequenceFlow id="Flow_FollowUp_Apology" name="apologize" sourceRef="Gateway_FollowUp" targetRef="Task_ApologyCode">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=followUp = &quot;APOLOGY&quot;</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_Code_Notify" sourceRef="Task_ApologyCode" targetRef="Task_NotifyApology" />
+    <bpmn:sequenceFlow id="Flow_Apology_End" sourceRef="Task_NotifyApology" targetRef="End_Apologized" />
+    <bpmn:sequenceFlow id="Flow_FollowUp_Case" name="call back" sourceRef="Gateway_FollowUp" targetRef="Task_OpenCase">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=followUp = &quot;CASE&quot;</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_Case_Notify" sourceRef="Task_OpenCase" targetRef="Task_NotifyCase" />
+    <bpmn:sequenceFlow id="Flow_CaseNotify_End" sourceRef="Task_NotifyCase" targetRef="End_CaseOpened" />
+  </bpmn:process>
+
+  <bpmn:message id="Message_OrderDelivered" name="OrderDelivered" />
+  <bpmn:message id="Message_FeedbackGiven" name="FeedbackGiven">
+    <bpmn:extensionElements><zeebe:subscription correlationKey="=orderId" /></bpmn:extensionElements>
+  </bpmn:message>
+
+  <bpmndi:BPMNDiagram id="BPMNDiagram_Feedback">
+    <bpmndi:BPMNPlane id="BPMNPlane_Feedback" bpmnElement="feedback-process">
+      <bpmndi:BPMNShape id="StartEvent_Delivered_di" bpmnElement="StartEvent_Delivered"><dc:Bounds x="172" y="202" width="36" height="36" /><bpmndi:BPMNLabel><dc:Bounds x="142" y="245" width="96" height="27" /></bpmndi:BPMNLabel></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Timer_WaitBeforeAsking_di" bpmnElement="Timer_WaitBeforeAsking"><dc:Bounds x="262" y="202" width="36" height="36" /><bpmndi:BPMNLabel><dc:Bounds x="232" y="245" width="96" height="27" /></bpmndi:BPMNLabel></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_AskForFeedback_di" bpmnElement="Task_AskForFeedback"><dc:Bounds x="350" y="180" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="ReceiveTask_AwaitAnswer_di" bpmnElement="ReceiveTask_AwaitAnswer"><dc:Bounds x="510" y="180" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Timer_NoAnswer_di" bpmnElement="Timer_NoAnswer"><dc:Bounds x="542" y="242" width="36" height="36" /><bpmndi:BPMNLabel><dc:Bounds x="512" y="285" width="96" height="27" /></bpmndi:BPMNLabel></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_RecordNoAnswer_di" bpmnElement="Task_RecordNoAnswer"><dc:Bounds x="610" y="300" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="End_NoAnswer_di" bpmnElement="End_NoAnswer"><dc:Bounds x="772" y="322" width="36" height="36" /><bpmndi:BPMNLabel><dc:Bounds x="742" y="365" width="96" height="27" /></bpmndi:BPMNLabel></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_DecideFollowUp_di" bpmnElement="Task_DecideFollowUp"><dc:Bounds x="670" y="180" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Gateway_FollowUp_di" bpmnElement="Gateway_FollowUp" isMarkerVisible="true"><dc:Bounds x="825" y="195" width="50" height="50" /><bpmndi:BPMNLabel><dc:Bounds x="815" y="167" width="70" height="27" /></bpmndi:BPMNLabel></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_NotifyThanks_di" bpmnElement="Task_NotifyThanks"><dc:Bounds x="940" y="60" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="End_Thanked_di" bpmnElement="End_Thanked"><dc:Bounds x="1102" y="82" width="36" height="36" /><bpmndi:BPMNLabel><dc:Bounds x="1072" y="125" width="96" height="27" /></bpmndi:BPMNLabel></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_ApologyCode_di" bpmnElement="Task_ApologyCode"><dc:Bounds x="940" y="180" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_NotifyApology_di" bpmnElement="Task_NotifyApology"><dc:Bounds x="1090" y="180" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="End_Apologized_di" bpmnElement="End_Apologized"><dc:Bounds x="1252" y="202" width="36" height="36" /><bpmndi:BPMNLabel><dc:Bounds x="1222" y="245" width="96" height="27" /></bpmndi:BPMNLabel></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_OpenCase_di" bpmnElement="Task_OpenCase"><dc:Bounds x="940" y="300" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_NotifyCase_di" bpmnElement="Task_NotifyCase"><dc:Bounds x="1090" y="300" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="End_CaseOpened_di" bpmnElement="End_CaseOpened"><dc:Bounds x="1252" y="322" width="36" height="36" /><bpmndi:BPMNLabel><dc:Bounds x="1222" y="365" width="96" height="27" /></bpmndi:BPMNLabel></bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Flow_Start_Timer_di" bpmnElement="Flow_Start_Timer"><di:waypoint x="208" y="220" /><di:waypoint x="262" y="220" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Timer_Ask_di" bpmnElement="Flow_Timer_Ask"><di:waypoint x="298" y="220" /><di:waypoint x="350" y="220" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Ask_Await_di" bpmnElement="Flow_Ask_Await"><di:waypoint x="450" y="220" /><di:waypoint x="510" y="220" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Await_Decide_di" bpmnElement="Flow_Await_Decide"><di:waypoint x="610" y="220" /><di:waypoint x="670" y="220" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_NoAnswer_Record_di" bpmnElement="Flow_NoAnswer_Record"><di:waypoint x="560" y="278" /><di:waypoint x="560" y="340" /><di:waypoint x="610" y="340" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Record_End_di" bpmnElement="Flow_Record_End"><di:waypoint x="710" y="340" /><di:waypoint x="772" y="340" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Decide_Gateway_di" bpmnElement="Flow_Decide_Gateway"><di:waypoint x="770" y="220" /><di:waypoint x="825" y="220" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_FollowUp_Thanks_di" bpmnElement="Flow_FollowUp_Thanks"><di:waypoint x="850" y="195" /><di:waypoint x="850" y="100" /><di:waypoint x="940" y="100" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Thanks_End_di" bpmnElement="Flow_Thanks_End"><di:waypoint x="1040" y="100" /><di:waypoint x="1102" y="100" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_FollowUp_Apology_di" bpmnElement="Flow_FollowUp_Apology"><di:waypoint x="875" y="220" /><di:waypoint x="940" y="220" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Code_Notify_di" bpmnElement="Flow_Code_Notify"><di:waypoint x="1040" y="220" /><di:waypoint x="1090" y="220" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Apology_End_di" bpmnElement="Flow_Apology_End"><di:waypoint x="1190" y="220" /><di:waypoint x="1252" y="220" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_FollowUp_Case_di" bpmnElement="Flow_FollowUp_Case"><di:waypoint x="850" y="245" /><di:waypoint x="850" y="340" /><di:waypoint x="940" y="340" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Case_Notify_di" bpmnElement="Flow_Case_Notify"><di:waypoint x="1040" y="340" /><di:waypoint x="1090" y="340" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_CaseNotify_End_di" bpmnElement="Flow_CaseNotify_End"><di:waypoint x="1190" y="340" /><di:waypoint x="1252" y="340" /></bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

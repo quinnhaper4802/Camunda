@@ -39,7 +39,8 @@ public class InstanceFinder {
   static final Map<String, String> SUBJECT_VARIABLE = Map.of(
       "order-process", "orderId", "shipping-process", "orderId", "return-process", "returnId",
       "support-case", "caseId", "subscription-process", "subscriptionId", "recall-process", "recallId",
-      "restock-process", "sku", "waitlist-process", "waitlistId");
+      "restock-process", "sku", "waitlist-process", "waitlistId",
+      "feedback-process", "orderId");
   static final Map<String, String> SUBJECT_TYPE = Map.of(
       "orderId", "ORDER", "returnId", "RETURN", "caseId", "CASE", "subscriptionId", "SUBSCRIPTION",
       "recallId", "RECALL", "sku", "PRODUCT", "waitlistId", "WAITLIST");

@@ -100,6 +100,13 @@ waitlist-process: (customer joined) → [Notify: on the waitlist] → <event-bas
                      ├─(message ProductBackInStock, key waitlistId)→ [Notify: back in stock] → (Customer told)
                      ├─(message WaitlistLeft)→ [Record: left] → (Left)
                      └─(timer: date from waitUntil)→ [Notify: waitlist ended] → (Waitlist ended)
+
+feedback-process: (message OrderDelivered, key orderId) → (timer: askAfter) → [Ask for feedback]
+                     → [Wait for the answer] (receive task, message FeedbackGiven) ──(boundary timer: answerWithin)→ [Record: no answer] → (No answer)
+                     → [Decide the follow-up] (DMN feedback-followup) → <Follow-up?>
+                          ├─ thank (4-5 ★) → [Notify: thanks] → (Thanked)
+                          ├─ apologize (2-3 ★) → [Create an apology code] → [Notify: sorry, with the code] → (Apologized)
+                          └─ call back (1 ★, or VIP with 1-2 ★) → [Open a support case] (starts support-case) → [Notify: we will call] → (Support case opened)
 ```
 
 ## What each feature looks like in code
@@ -142,6 +149,7 @@ waitlist-process: (customer joined) → [Notify: on the waitlist] → <event-bas
 | Change the delivery address: a non-interrupting message event subprocess that can run many times, a job in it updating the order's root variable, a row lock that orders it against "Ship order" | `EventSubProcess_ChangeAddress` in `order-process.bpmn`; `workers/AddressWorker.java`, `OrderService.changeAddress` |
 | Support case: an ad-hoc sub-process whose activities an agent picks through the API (`newActivateAdHocSubProcessActivitiesCommand`), each activation with its own local variables, `activeElementsCollection` for the steps a case starts with, a completion condition with `cancelRemainingInstances` | `AdHoc_HandleCase` in `support-case.bpmn`; `process/SupportProcessService.java`, `workers/SupportWorker.java`, `support/SupportCaseService.java` |
 | Back-in-stock waitlist: an event-based gateway (2 messages, 1 timer), one message per waiting instance because a message is correlated to at most one instance of a process, a message TTL and id | `waitlist-process.bpmn`, `process/WaitlistProcessService.java` |
+| Customer feedback: a message start event whose correlation key allows one instance per order, a receive task with a boundary timer, a DMN result that picks the way, one process starting another through the app | `feedback-process.bpmn`, `feedback-followup.dmn`, `workers/FeedbackWorker.java` |
 | Repair a running instance: process instance modification (terminate one element, activate another, from your own app), incident retry (set a variable, update the job's retries, resolve the incident) | `process/OpsProcessService.java` (`skipShipping`, `rerunAiReview`, `retryShipping`), `ops/RepairService.java` |
 | Process instance migration: mapping instructions built from both versions' BPMN (same id and type), one instance at a time, Camunda's refusal shown as the reason | `process/OpsProcessService.java` (`migrateVersion`, `migrateToLatest`), `process/MigrationPlanner.java` |
 | Bulk actions: batch operations (`newCreateBatchOperationCommand`: `resolveIncident`, `migrateProcessInstance` with mapping instructions) filtered by an exact list of instance keys, progress and per-instance results (`newBatchOperationGetRequest`, `newBatchOperationItemsSearchRequest`) | `process/BatchOperations.java`, `ops/BulkActionService.java`, `api/BulkController.java` |
@@ -274,6 +282,7 @@ Open **http://localhost:8081/** and log in when the browser asks (`api` / `api-s
 - open **one customer**: everything they ordered, spent, returned and asked, where their running orders are now, and the messages they got (click an e-mail address, or **Customers…** in the Orders tab)
 - see **what is deployed** in Camunda, whether it is still the file this app ships, and read or download any version (Ops tab)
 - keep a **fraud blocklist** of addresses and domains that block an order or send it to approval, without a deployment (Ops tab)
+- **ask customers for feedback** after delivery and follow up by DMN: thanks, an apology code or a support case (Support tab)
 - let customers **wait for a product that is out of stock** and tell them all when it is back (Inventory tab)
 - **compare the suppliers**: who answers in time, how fast, at what price, and who gets the orders (Inventory tab)
 - see **why orders come back**: the share returned, by reason and by product, what was paid back and how long a decision takes (Returns tab)
@@ -565,7 +574,18 @@ A customer can wait for a product that is out of stock (**Inventory** tab, or `P
 
 Joining is refused (409) for a product that is in stock (it can be ordered now), discontinued, or that the same address already waits for. Everybody waiting is told at the same time, also when fewer items came back than people wait: like a real shop's e-mail, it's a hint and not a reservation.
 
-## Promotions
+## Customer feedback
+
+After every delivered order the customer is asked how it went. This is **feedback-process**, a process of its own: order-process doesn't call it.
+
+1. When "Notify customer: order completed" sends its message, the app publishes **OrderDelivered** with the order id as correlation key. That message starts feedback-process (a **message start event**). While an instance for the order runs, a second message with the same key starts no second one, and the message has a time to live of 0: kept for later, it would start a new instance as soon as the first one ends.
+2. A timer waits `askAfter` (`APP_FEEDBACK_ASK_AFTER`, 20 seconds in the demo, a day in a real shop), then **Ask for feedback** sends the question.
+3. **Wait for the answer** is a **receive task** for the message **FeedbackGiven** (`POST /orders/{id}/feedback` with `{"rating": 4, "comment": "..."}`, or **Record** in the **Support** tab). Its **boundary timer** (`APP_FEEDBACK_ANSWER_WITHIN`, 7 days) ends the wait without a reminder.
+4. **Decide the follow-up** is the DMN table **feedback-followup** (FIRST hit policy): 1 star, or 1-2 stars from a VIP → **CASE**; 2-3 stars → **APOLOGY**; otherwise **THANK**. Its single output is the string itself, so the gateway reads `followUp = "APOLOGY"`.
+5. An apology creates a single-use code `SORRY-<order>` for 10% off, valid 60 days. A case opens a support case for the order, which starts **support-case**: the agent sees it in the Support tab. If the order already has an open case, that one is used.
+
+The Support tab shows the stars given, the answer rate and the follow-ups. A rating can be given once (409 after that, or when the time is over).
+
 ## Promotions
 
 Every order is priced right after it's registered, before stock is reserved:
@@ -1042,6 +1062,9 @@ The first order is placed right away. Requests are messages correlated by `subsc
 | `GET /reports/sales?days=30&zone=UTC` | Orders and revenue per day and by tier, country, source and customer, with the period before | 200, 400 |
 | `GET /reports/returns?days=30&limit=10` | Returns of the orders delivered in this time, by reason and product | 200, 400 |
 | `GET /suppliers/scorecard?days=30` | Suppliers compared: answers in time, time to answer, price against the lowest, orders won | 200, 400 |
+| `GET /feedback?days=30&limit=20` | Customer feedback: asked, answered, answer rate, stars given, follow-ups, latest answers | 200, 400 |
+| `GET /orders/{id}/feedback` | The feedback of an order (`/notifications`: the messages sent about it) | 200, 404 if not asked yet |
+| `POST /orders/{id}/feedback` | The customer's answer: `{"rating": 1-5, "comment": "..."}` (publishes `FeedbackGiven`) | 202, 400, 404, 409 rated already or too late |
 | `POST /waitlist` | Put a customer on the waitlist of a product that is out of stock: `{"sku": "SKU-3", "email": "sam@example.com", "days": 30}` (1-365, default 30); starts `waitlist-process` | 201, 400, 404, 409 in stock, discontinued or waiting already |
 | `GET /waitlist?sku=&status=&limit=50` | How many wait per product, and the latest entries (status `WAITING`, `NOTIFIED`, `EXPIRED`, `LEFT`) | 200, 400 |
 | `GET /waitlist/{id}` | One entry (`GET /waitlist/{id}/notifications`: the messages sent) | 200, 404 |
@@ -1282,6 +1305,9 @@ All settings are in `src/main/resources/application.yaml` and can be overridden 
 | `APP_STOCK_REPORT_SLOW_AFTER` | `1h` | The stock report lists a product with stock as "not selling" when nothing sold for this long |
 | `APP_STOCK_REPORT_KEEP` | `20` | How many stock reports to keep |
 | `APP_FRAUD_BLOCKED_DOMAINS` | `blocked.test` | E-mail domains whose orders are blocked (comma-separated) |
+| `APP_FEEDBACK_ASK_AFTER` | `PT20S` | How long after the delivery feedback-process asks the customer (ISO 8601 duration; a day in a real shop: `P1D`) |
+| `APP_FEEDBACK_ANSWER_WITHIN` | `P7D` | How long the answer may take before the feedback ends without one |
+| `APP_WAITLIST_CHECK_EVERY` | `5s` | How often the app looks for waiting customers whose product is back in stock |
 | `APP_FRAUD_VELOCITY_LIMIT`, `APP_FRAUD_VELOCITY_WINDOW` | `5`, `10m` | This many other orders from one address within the window are a red flag (checked from 500 EUR) |
 
 For Camunda SaaS, set `camunda.client.mode: saas` and the client credentials from the Console.

@@ -446,6 +446,16 @@
             <p>No support cases yet. Open an order and choose “Open support case”.</p>
           </div>
         </div>
+        <div class="feedback-box">
+          <div class="dec-head">
+            <h3>Customer feedback <span class="muted">(feedback-process: asked after each delivery)</span></h3>
+            <label>Last
+              <select id="fbDays"><option value="7">7 days</option><option value="30" selected>30 days</option><option value="90">90 days</option></select>
+            </label>
+          </div>
+          <p class="muted small">A DMN table (feedback-followup) picks the follow-up: thanks for 4-5 stars, an apology with a 10% code for 2-3, a support case for 1 star or an unhappy VIP. Record a customer's answer on an order that waits for one.</p>
+          <div id="fbBody"><p class="muted small">Loading…</p></div>
+        </div>
       </section>
 
       <aside class="panel detail" id="caseDetail" aria-label="Support case details">

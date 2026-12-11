@@ -684,3 +684,13 @@ a.button { display: inline-flex; align-items: center; padding: 6px 12px; border:
 .waitlist td { white-space: normal; overflow-wrap: anywhere; vertical-align: top; cursor: default; }
 .waitlist #wlSku { flex: 1 1 140px; }
 .waitlist #wlEmail { flex: 2 1 200px; }
+.feedback-box { margin-top: 18px; }
+.feedback-box td { white-space: normal; overflow-wrap: anywhere; vertical-align: top; cursor: default; }
+.fb-bars { display: grid; gap: 4px; max-width: 360px; margin: 6px 0 12px; font-size: 12px; }
+.fb-row { display: grid; grid-template-columns: 34px 1fr 40px; gap: 8px; align-items: center; }
+.fb-track { height: 8px; border-radius: 4px; background: var(--neutral-bg); overflow: hidden; }
+.fb-bar { display: block; height: 100%; width: 0; border-radius: 4px; background: var(--accent, #f97316); }
+.fb-form { display: flex; gap: 6px; flex-wrap: wrap; }
+.fb-form select { width: auto; }
+.fb-form input { flex: 1 1 120px; min-width: 0; }
+.stars { color: #f5b301; letter-spacing: 1px; }

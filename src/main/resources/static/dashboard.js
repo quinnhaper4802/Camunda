@@ -299,6 +299,7 @@ function showView(view) {
   if (view === "ops") loadOps();
   if (view === "tasks") { loadTasks(); loadApprovals(); }
   if (view === "inventory") { loadDemand(); loadScorecard(); loadWaitlist(); }
+  if (view === "support") loadFeedback();
   if (view === "returns") loadReturnsReport();
   if (view === "heatmap") loadHeatmap(false);
   if (view === "decisions") loadDecisions();
@@ -1250,6 +1251,55 @@ function renderReturns() {
       <td>${badge(r.status, RETURN_STATUS)}</td>
       <td title="${escapeHtml(r.createdAt)}">${escapeHtml(ago(r.createdAt))}</td>
     </tr>`).join("");
+}
+
+const FOLLOW_UP = { THANK: "thanked", APOLOGY: "apology code", CASE: "support case" };
+
+function loadFeedback() {
+  const days = $("fbDays").value;
+  api(`/feedback?days=${days}&limit=15`).then((s) => { if ($("fbDays").value === days) renderFeedback(s); })
+    .catch((e) => { $("fbBody").innerHTML = `<p class="small bad-text">${escapeHtml(e.message)}</p>`; });
+}
+
+function stars(n) {
+  return `<span class="stars" title="${n} of 5">${"★".repeat(n)}<span class="muted">${"★".repeat(5 - n)}</span></span>`;
+}
+
+function renderFeedback(s) {
+  const n = (v) => count.format(v);
+  if (!s.asked) { $("fbBody").innerHTML = `<p class="muted small">No order was asked in this time. Customers are asked a moment after an order is delivered.</p>`; return; }
+  const most = Math.max(1, ...s.ratings);
+  $("fbBody").innerHTML = `
+    <p class="small">${n(s.asked)} asked: ${n(s.answered)} answered${s.answerRate == null ? "" : ` (${n(s.answerRate)}% of those that ended)`}, ${n(s.waiting)} waiting, ${n(s.noAnswer)} no answer${s.average == null ? "" : `. Average <strong>${s.average.toFixed(1)}</strong> of 5`}.
+      Follow-ups: ${Object.entries(s.followUps).map(([k, v]) => `${n(v)} ${FOLLOW_UP[k]}`).join(", ")}.</p>
+    ${s.answered ? `<div class="fb-bars">${s.ratings.map((c, i) => `<div class="fb-row"><span>${i + 1} ★</span><span class="fb-track"><span class="fb-bar" data-width="${Math.round((100 * c) / most)}"></span></span><span class="num">${n(c)}</span></div>`).join("")}</div>` : ""}
+    <div class="table-wrap"><table class="small">
+      <thead><tr><th>Order</th><th>Customer</th><th>Answer</th><th>Follow-up</th></tr></thead>
+      <tbody>${s.latest.map((f) => `<tr>
+        <td><button type="button" class="link order-id" data-fb-order="${escapeHtml(f.orderId)}">${escapeHtml(f.orderId)}</button><span class="sub">asked ${escapeHtml(ago(f.askedAt))}</span></td>
+        <td>${escapeHtml(f.customerEmail)}${f.customerTier === "VIP" ? ' <span class="badge info">VIP</span>' : ""}</td>
+        <td>${f.status === "ANSWERED" ? `${stars(f.rating)}${f.comment ? `<span class="sub">${escapeHtml(f.comment)}</span>` : ""}`
+          : f.status === "NO_ANSWER" ? '<span class="muted">no answer</span>'
+          : `<form class="fb-form" data-fb-answer="${escapeHtml(f.orderId)}"><select aria-label="Stars"><option value="5">5 ★</option><option value="4">4 ★</option><option value="3">3 ★</option><option value="2">2 ★</option><option value="1">1 ★</option></select><input maxlength="1000" placeholder="Comment" aria-label="Comment"><button type="submit">Record</button></form>`}</td>
+        <td>${f.followUp ? escapeHtml(FOLLOW_UP[f.followUp] || f.followUp) : f.status === "ANSWERED" ? '<span class="muted">deciding…</span>' : ""}${f.promoCode ? `<span class="sub"><code>${escapeHtml(f.promoCode)}</code></span>` : ""}${f.caseId ? `<span class="sub">${escapeHtml(f.caseId)}</span>` : ""}</td></tr>`).join("")}</tbody></table></div>`;
+  $("fbBody").querySelectorAll(".fb-bar").forEach((b) => { b.style.width = `${b.dataset.width}%`; });
+}
+
+function answerFeedback(event) {
+  const form = event.target.closest("[data-fb-answer]");
+  if (!form) return;
+  event.preventDefault();
+  const button = form.querySelector("button");
+  button.disabled = true;
+  api(`/orders/${encodeURIComponent(form.dataset.fbAnswer)}/feedback`, { method: "POST",
+    body: { rating: Number(form.querySelector("select").value), comment: form.querySelector("input").value.trim() || null } })
+    .then(() => { toast("Answer recorded: Camunda decides the follow-up"); loadFeedback(); setTimeout(loadFeedback, 3000); })
+    .catch((e) => { button.disabled = false; toast(e.message, true); });
+}
+
+function feedbackClick(e) {
+  const order = e.target.closest("[data-fb-order]");
+  if (order) { showView("orders"); select(order.dataset.fbOrder); }
 }
 
 const WAITLIST_STATUS = { WAITING: ["waiting", "warn"], NOTIFIED: ["told: back in stock", "ok"], EXPIRED: ["ended", ""], LEFT: ["left", ""] };
@@ -4689,6 +4739,9 @@ function init() {
   $("demandDays").addEventListener("change", loadDemand);
   $("scoreDays").addEventListener("change", loadScorecard);
   $("wlForm").addEventListener("submit", joinWaitlist);
+  $("fbDays").addEventListener("change", loadFeedback);
+  $("fbBody").addEventListener("submit", answerFeedback);
+  $("fbBody").addEventListener("click", feedbackClick);
   $("wlBody").addEventListener("click", waitlistClick);
   $("retDays").addEventListener("change", loadReturnsReport);
   $("alertsBody").addEventListener("click", alertClick);

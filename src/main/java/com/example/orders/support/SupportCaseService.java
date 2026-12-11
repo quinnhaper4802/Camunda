@@ -74,6 +74,13 @@ public class SupportCaseService {
     return "LATE_DELIVERY".equals(topic) ? List.of(CALLBACK) : List.of();
   }
 
+  /** The case of the order that isn't closed, if there is one. */
+  @Transactional(readOnly = true)
+  public java.util.Optional<String> openCaseOf(String orderId) {
+    return cases.findByOrderIdOrderByCreatedAtDesc(orderId).stream()
+        .filter(c -> !SupportCaseEntity.CLOSED.equals(c.getStatus())).map(SupportCaseEntity::getCaseId).findFirst();
+  }
+
   /**
    * Opens a case for an order.
    *

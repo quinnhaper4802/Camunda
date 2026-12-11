@@ -37,7 +37,7 @@ public class NotificationController {
 
   @GetMapping("/notifications")
   public Outbox.Overview overview(
-      @RequestParam(required = false) @Pattern(regexp = "ORDER|RETURN|SUBSCRIPTION|CASE|WAITLIST", message = "ORDER, RETURN, SUBSCRIPTION, CASE or WAITLIST") String subjectType,
+      @RequestParam(required = false) @Pattern(regexp = "ORDER|RETURN|SUBSCRIPTION|CASE|WAITLIST|FEEDBACK", message = "ORDER, RETURN, SUBSCRIPTION, CASE, WAITLIST or FEEDBACK") String subjectType,
       @RequestParam(required = false) @Pattern(regexp = "[A-Z_]{1,40}", message = "a template such as ORDER_COMPLETED") String template,
       @RequestParam(defaultValue = "50") @Min(1) @Max(200) int limit) {
     return outbox.overview(subjectType, template, limit);

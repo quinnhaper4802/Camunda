@@ -1,5 +1,7 @@
 package com.example.orders.workers;
 
+import com.example.orders.process.FeedbackProcessService;
+
 import com.example.orders.model.OrderVariables;
 import com.example.orders.order.OrderService;
 import com.example.orders.notifications.Outbox;
@@ -27,10 +29,12 @@ public class NotificationWorker {
 
   private final OrderService orders;
   private final Outbox outbox;
+  private final FeedbackProcessService feedback;
 
-  public NotificationWorker(OrderService orders, Outbox outbox) {
+  public NotificationWorker(OrderService orders, Outbox outbox, FeedbackProcessService feedback) {
     this.orders = orders;
     this.outbox = outbox;
+    this.feedback = feedback;
   }
 
   @JobWorker(type = "notify-customer")
@@ -83,7 +87,11 @@ public class NotificationWorker {
     }
     orders.recordNotification(order.orderId(), template, order.amountUsd());
     // The outbox sends it once per job (the job key is the deduplication id)
-    outbox.send(job, "ORDER", order.orderId(), order.customerEmail(), template, text);
+    boolean sent = outbox.send(job, "ORDER", order.orderId(), order.customerEmail(), template, text);
+    if (sent && "ORDER_COMPLETED".equals(template)) {
+      // Starts feedback-process (message start event): only the first time, not when the job comes again
+      feedback.orderDelivered(order.orderId(), order.customerEmail(), order.customerTier());
+    }
 
     return Map.of("lastNotification", template);
   }

@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="https://www.omg.org/spec/DMN/20191111/MODEL/"
+             xmlns:dmndi="https://www.omg.org/spec/DMN/20191111/DMNDI/"
+             xmlns:dc="http://www.omg.org/spec/DMN/20180521/DC/"
+             xmlns:modeler="http://camunda.org/schema/modeler/1.0"
+             id="Definitions_FeedbackFollowUp"
+             name="Feedback follow-up"
+             namespace="http://camunda.org/schema/1.0/dmn"
+             exporter="Camunda Modeler"
+             exporterVersion="5.40.0"
+             modeler:executionPlatform="Camunda Cloud"
+             modeler:executionPlatformVersion="8.8.0">
+
+  <decision id="feedback-followup" name="How do we follow up on the feedback?">
+    <!--
+      Called by feedback-process ("Decide the follow-up") with the customer's rating (1-5).
+      FIRST: the first matching rule wins. A single output: the result is the string itself.
+    -->
+    <decisionTable id="DecisionTable_FeedbackFollowUp" hitPolicy="FIRST">
+      <input id="Input_Rating" label="Rating (1-5)">
+        <inputExpression id="InputExpression_Rating" typeRef="number"><text>rating</text></inputExpression>
+      </input>
+      <input id="Input_Tier" label="Customer tier">
+        <inputExpression id="InputExpression_Tier" typeRef="string"><text>customerTier</text></inputExpression>
+      </input>
+      <output id="Output_FollowUp" label="Follow-up" name="followUp" typeRef="string" />
+      <rule id="Rule_VipUnhappy">
+        <description>An unhappy VIP: somebody calls</description>
+        <inputEntry id="UnaryTests_Rule_VipUnhappy_Rating"><text>&lt;= 2</text></inputEntry>
+        <inputEntry id="UnaryTests_Rule_VipUnhappy_Tier"><text>"VIP"</text></inputEntry>
+        <outputEntry id="LiteralExpression_Rule_VipUnhappy"><text>"CASE"</text></outputEntry>
+      </rule>
+      <rule id="Rule_VeryUnhappy">
+        <description>One star: somebody calls</description>
+        <inputEntry id="UnaryTests_Rule_VeryUnhappy_Rating"><text>1</text></inputEntry>
+        <inputEntry id="UnaryTests_Rule_VeryUnhappy_Tier"><text>-</text></inputEntry>
+        <outputEntry id="LiteralExpression_Rule_VeryUnhappy"><text>"CASE"</text></outputEntry>
+      </rule>
+      <rule id="Rule_Unhappy">
+        <description>Two or three stars: sorry, and a code</description>
+        <inputEntry id="UnaryTests_Rule_Unhappy_Rating"><text>&lt;= 3</text></inputEntry>
+        <inputEntry id="UnaryTests_Rule_Unhappy_Tier"><text>-</text></inputEntry>
+        <outputEntry id="LiteralExpression_Rule_Unhappy"><text>"APOLOGY"</text></outputEntry>
+      </rule>
+      <rule id="Rule_Happy">
+        <description>Four or five stars: thanks</description>
+        <inputEntry id="UnaryTests_Rule_Happy_Rating"><text>-</text></inputEntry>
+        <inputEntry id="UnaryTests_Rule_Happy_Tier"><text>-</text></inputEntry>
+        <outputEntry id="LiteralExpression_Rule_Happy"><text>"THANK"</text></outputEntry>
+      </rule>
+    </decisionTable>
+  </decision>
+
+  <dmndi:DMNDI>
+    <dmndi:DMNDiagram id="DMNDiagram_FeedbackFollowUp">
+      <dmndi:DMNShape id="DMNShape_FeedbackFollowUp" dmnElementRef="feedback-followup">
+        <dc:Bounds height="80" width="180" x="160" y="100" />
+      </dmndi:DMNShape>
+    </dmndi:DMNDiagram>
+  </dmndi:DMNDI>
+</definitions>

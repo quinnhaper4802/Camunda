@@ -2065,6 +2065,34 @@ Check "back in stock: the waiting customer is told (3 in stock then)" ($wlA2.sta
 $wlList = Invoke-RestMethod -Uri "$BaseUrl/waitlist?sku=$wlSku" -Headers $auth
 Check "joining while in stock is 409; leaving a finished wait 409; the list has both" ((Get-StatusCode POST "$BaseUrl/waitlist" (@{ sku = $wlSku; email = "late@example.com" } | ConvertTo-Json)) -eq 409 -and (Get-StatusCode DELETE "$BaseUrl/waitlist/$($wlA.waitlistId)") -eq 409 -and @($wlList.entries).Count -eq 2)
 
+Write-Host "`n70. Customer feedback after delivery"
+function Wait-Feedback($orderId, [scriptblock]$condition) {
+  $by = (Get-Date).AddSeconds(90)
+  do {
+    try { $f = Invoke-RestMethod -Uri "$BaseUrl/orders/$orderId/feedback" -Headers $auth; if (& $condition $f) { return $f } } catch { $f = $null }
+    Start-Sleep -Milliseconds 1500
+  } while ((Get-Date) -lt $by)
+  return $f
+}
+$fbMeh = New-Order @{ customerEmail = "fb-meh-$(Get-Random)@example.com"; amount = 30; items = $item }
+$fbBad = New-Order @{ customerEmail = "fb-bad-$(Get-Random)@example.com"; amount = 30; items = $item }
+foreach ($id in @($fbMeh, $fbBad)) { Wait-Order $id { param($o) Has-Step $o "ReceiveTask_AwaitDelivery" } | Out-Null; Post-Action $id "delivery-confirmed" }
+$fbO1 = Wait-Order $fbMeh { param($o) $o.order.status -eq "COMPLETED" }
+$fbO2 = Wait-Order $fbBad { param($o) $o.order.status -eq "COMPLETED" }
+$fb1 = Wait-Feedback $fbMeh { param($f) $f.status -eq "ASKED" }
+$fb2 = Wait-Feedback $fbBad { param($f) $f.status -eq "ASKED" }
+Check "a delivered order starts feedback-process, which asks the customer" ($fbO1.order.status -eq "COMPLETED" -and $fb1.status -eq "ASKED" -and $fb1.processInstanceKey -and $fb2.status -eq "ASKED")
+Invoke-RestMethod -Method Post -Uri "$BaseUrl/orders/$fbMeh/feedback" -Headers $auth -ContentType "application/json" -Body '{"rating":3,"comment":"E2E: late"}' | Out-Null
+Invoke-RestMethod -Method Post -Uri "$BaseUrl/orders/$fbBad/feedback" -Headers $auth -ContentType "application/json" -Body '{"rating":1,"comment":"E2E: broken"}' | Out-Null
+$fb1 = Wait-Feedback $fbMeh { param($f) $f.followUp }
+$fb2 = Wait-Feedback $fbBad { param($f) $f.followUp }
+$fbCode = Invoke-RestMethod -Uri "$BaseUrl/promo-codes/$($fb1.promoCode)" -Headers $auth
+Check "3 stars: DMN says apology, with a single-use 10% code" ($fb1.followUp -eq "APOLOGY" -and $fb1.promoCode -eq ("SORRY-" + $fbMeh.Substring(4)) -and $fbCode.value -eq 10 -and $fbCode.maxRedemptions -eq 1)
+Check "1 star: a support case is opened (support-case runs)" ($fb2.followUp -eq "CASE" -and $fb2.caseId -and ($fbCase = (Invoke-RestMethod -Uri "$BaseUrl/support-cases/$($fb2.caseId)" -Headers $auth).case).orderId -eq $fbBad -and $fbCase.processInstanceKey)
+$fbMsgs = @(Invoke-RestMethod -Uri "$BaseUrl/orders/$fbMeh/feedback/notifications" -Headers $auth | ForEach-Object { $_.template })
+Check "the customer got the question, then the apology; a second answer is 409, 6 stars 400" (($fbMsgs -join ",") -eq "FEEDBACK_REQUEST,FEEDBACK_APOLOGY" -and (Get-StatusCode POST "$BaseUrl/orders/$fbMeh/feedback" '{"rating":5}') -eq 409 -and (Get-StatusCode POST "$BaseUrl/orders/$fbMeh/feedback" '{"rating":6}') -eq 400)
+Invoke-RestMethod -Method Post -Uri "$BaseUrl/support-cases/$($fb2.caseId)/steps" -Headers $auth -ContentType "application/json" -Body '{"kind":"CLOSE","note":"E2E: done"}' | Out-Null
+
 Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc repairs=$rp1,$rp2,$rp3 heatmap=$hm1 shipping=$sc1 photos=$phRet bulk=$bk1,$bk2,$bk3 tasks=$tk1 rates=$rtOrder messages=$msgOrder variables=$varOrder path=$pathOrder outbox=$nbOrder find=$fdOrder incidents=$icOrder"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."
 if ($script:failures -gt 0) { Write-Host "`n$($script:failures) check(s) FAILED" -ForegroundColor Red; exit 1 }

@@ -48,7 +48,7 @@ class HandbookTest {
 
   @ParameterizedTest
   @ValueSource(strings = {"order-process", "shipping-process", "restock-process", "return-process", "recall-process",
-      "subscription-process", "stock-report", "support-case", "waitlist-process"})
+      "subscription-process", "stock-report", "support-case", "waitlist-process", "feedback-process"})
   void everyProcessCanBeTold(String processId) throws IOException {
     Guide g = guide(processId);
     assertThat(g.steps()).isNotEmpty();
