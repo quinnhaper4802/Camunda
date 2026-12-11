@@ -4579,6 +4579,19 @@ function applyPreset(name) {
 }
 
 /** Fills the order form from an old order. The server says what it left out and what may go wrong. */
+async function trackingLink() {
+  const id = state.selectedId;
+  try {
+    const link = await api(`/orders/${encodeURIComponent(id)}/tracking-link`);
+    const url = new URL(link.path, location.origin).href;
+    window.open(url, "_blank", "noopener");
+    await navigator.clipboard.writeText(url).then(() => toast("Tracking link copied: the customer can open it without a login"),
+      () => toast("Tracking link opened in a new tab"));
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
 async function orderAgain() {
   const id = state.selectedId;
   if (!id) return;
@@ -4781,6 +4794,7 @@ function init() {
   $("btnRequestReturn").addEventListener("click", openReturnDialog);
   $("btnSupportCase").addEventListener("click", openCaseDialog);
   $("btnAgain").addEventListener("click", orderAgain);
+  $("btnTrack").addEventListener("click", trackingLink);
   $("dRepairOptions").addEventListener("click", (e) => {
     const button = e.target.closest("button[data-repair]");
     if (button) runRepair(button, button.dataset.repair);

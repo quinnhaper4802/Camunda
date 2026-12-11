@@ -36,6 +36,8 @@ public class SecurityConfig {
             "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; form-action 'self'")))
         .authorizeHttpRequests(auth -> auth
             .requestMatchers("/actuator/health/**", "/actuator/info", "/error").permitAll()
+            // The customer's tracking page: the link is signed, so it needs no login (OrderTracking)
+            .requestMatchers(org.springframework.http.HttpMethod.GET, "/track.html", "/track.js", "/track.css", "/track/*").permitAll()
             .anyRequest().authenticated()) // includes the dashboard: the browser asks for the login
         .httpBasic(Customizer.withDefaults());
     return http.build();

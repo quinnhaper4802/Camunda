@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Your order</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23e8590c'/%3E%3Cpath d='M9 11h14M9 16h14M9 21h9' stroke='white' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="track.css">
+  <script src="track.js" defer></script>
+</head>
+<body>
+  <main class="card" aria-live="polite">
+    <p class="muted" id="tLoading">Loading your order…</p>
+    <div id="tError" hidden>
+      <h1>We can't find this order</h1>
+      <p class="muted">The link may be incomplete. Copy the whole link from the message we sent you.</p>
+    </div>
+    <div id="tOrder" hidden>
+      <p class="muted small">Order <strong id="tId"></strong> · placed <span id="tPlaced"></span></p>
+      <h1 id="tLabel"></h1>
+      <ol class="stages" id="tStages">
+        <li>Received</li><li>Paid</li><li>Shipped</li><li>Delivered</li>
+      </ol>
+      <dl class="facts" id="tFacts"></dl>
+      <h2>What we told you</h2>
+      <ul class="updates" id="tUpdates"></ul>
+      <p class="muted small" id="tUpdated"></p>
+    </div>
+  </main>
+</body>
+</html>

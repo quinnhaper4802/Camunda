@@ -2105,6 +2105,20 @@ $thHtml = (Invoke-WebRequest -UseBasicParsing -Uri "$BaseUrl/" -Headers $auth).C
 $thCss = (Invoke-WebRequest -UseBasicParsing -Uri "$BaseUrl/dashboard.css" -Headers $auth).Content
 Check "the header has the theme button; the CSS has a light, a dark and a system theme" ($thHtml -match 'id="themeBtn"' -and $thCss -match ':root\[data-theme="dark"\]' -and $thCss -match ':root\[data-theme="light"\]' -and $thCss -match 'prefers-color-scheme: dark\) \{\s*:root:not\(\[data-theme="light"\]\)')
 
+Write-Host "`n73. Customer tracking page (signed link, no login)"
+$trEmail = "track-$(Get-Random)@example.com"
+$trOrder = New-Order @{ customerEmail = $trEmail; amount = 30; items = $item }
+$trLink = Invoke-RestMethod -Uri "$BaseUrl/orders/$trOrder/tracking-link" -Headers $auth
+function Get-Anon($url) { try { $r = Invoke-WebRequest -UseBasicParsing -Uri $url; return @{ code = [int]$r.StatusCode; body = $r.Content } } catch { return @{ code = [int]$_.Exception.Response.StatusCode; body = "" } } }
+$trEarly = Invoke-RestMethod -Uri "$BaseUrl/track/$trOrder`?t=$($trLink.token)"
+Check "the link opens without a login and shows where the order is, without the e-mail" ($trLink.path -eq "/track.html?order=$trOrder&t=$($trLink.token)" -and $trEarly.orderId -eq $trOrder -and $trEarly.stage -ge 0 -and -not $trEarly.ended -and ($trEarly | ConvertTo-Json -Depth 5) -notmatch [regex]::Escape($trEmail))
+Wait-Order $trOrder { param($o) Has-Step $o "ReceiveTask_AwaitDelivery" } | Out-Null
+Post-Action $trOrder "delivery-confirmed"
+Wait-Order $trOrder { param($o) $o.order.status -eq "COMPLETED" } | Out-Null
+$trDone = Invoke-RestMethod -Uri "$BaseUrl/track/$trOrder`?t=$($trLink.token)"
+Check "delivered: stage 3 of 3, with the carrier and the messages the customer got" ($trDone.stage -eq 3 -and $trDone.ended -and $trDone.label -eq "Delivered" -and $trDone.deliveredAt -and $trDone.carrier -and @($trDone.updates | Where-Object { $_.text -like "*was delivered*" }).Count -eq 1)
+Check "a wrong token, or the token of another order, is 404; the page needs no login, the staff link does" ((Get-Anon "$BaseUrl/track/$trOrder`?t=AAAAAAAAAAAAAAAA").code -eq 404 -and (Get-Anon "$BaseUrl/track/ORD-NOPE`?t=$($trLink.token)").code -eq 404 -and (Get-Anon "$BaseUrl/track.html").code -eq 200 -and (Get-Anon "$BaseUrl/track.js").code -eq 200 -and (Get-Anon "$BaseUrl/orders/$trOrder/tracking-link").code -eq 401)
+
 Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc repairs=$rp1,$rp2,$rp3 heatmap=$hm1 shipping=$sc1 photos=$phRet bulk=$bk1,$bk2,$bk3 tasks=$tk1 rates=$rtOrder messages=$msgOrder variables=$varOrder path=$pathOrder outbox=$nbOrder find=$fdOrder incidents=$icOrder"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."
 if ($script:failures -gt 0) { Write-Host "`n$($script:failures) check(s) FAILED" -ForegroundColor Red; exit 1 }

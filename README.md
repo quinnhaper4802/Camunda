@@ -151,6 +151,7 @@ feedback-process: (message OrderDelivered, key orderId) → (timer: askAfter) �
 | Back-in-stock waitlist: an event-based gateway (2 messages, 1 timer), one message per waiting instance because a message is correlated to at most one instance of a process, a message TTL and id | `waitlist-process.bpmn`, `process/WaitlistProcessService.java` |
 | Customer feedback: a message start event whose correlation key allows one instance per order, a receive task with a boundary timer, a DMN result that picks the way, one process starting another through the app | `feedback-process.bpmn`, `feedback-followup.dmn`, `workers/FeedbackWorker.java` |
 | Model check: the app's BPMN and DMN read as XML and checked against its own job workers (found by classpath scanning for `@JobWorker`) | `process/ModelCheck.java` |
+| Customer tracking page: a public page whose link is signed with an HMAC of the order id, so it needs no login and no account | `tracking/OrderTracking.java`, `static/track.html` |
 | Repair a running instance: process instance modification (terminate one element, activate another, from your own app), incident retry (set a variable, update the job's retries, resolve the incident) | `process/OpsProcessService.java` (`skipShipping`, `rerunAiReview`, `retryShipping`), `ops/RepairService.java` |
 | Process instance migration: mapping instructions built from both versions' BPMN (same id and type), one instance at a time, Camunda's refusal shown as the reason | `process/OpsProcessService.java` (`migrateVersion`, `migrateToLatest`), `process/MigrationPlanner.java` |
 | Bulk actions: batch operations (`newCreateBatchOperationCommand`: `resolveIncident`, `migrateProcessInstance` with mapping instructions) filtered by an exact list of instance keys, progress and per-instance results (`newBatchOperationGetRequest`, `newBatchOperationItemsSearchRequest`) | `process/BatchOperations.java`, `ops/BulkActionService.java`, `api/BulkController.java` |
@@ -282,6 +283,7 @@ Open **http://localhost:8081/** and log in when the browser asks (`api` / `api-s
 - **export orders as CSV** for a spreadsheet, filtered like the order list but over every order in the database (Orders tab)
 - open **one customer**: everything they ordered, spent, returned and asked, where their running orders are now, and the messages they got (click an e-mail address, or **Customers…** in the Orders tab)
 - see **what is deployed** in Camunda, whether it is still the file this app ships, and read or download any version (Ops tab)
+- give the customer a **tracking page** that opens without a login: **Tracking link** in an order's details
 - switch the dashboard between a **light and a dark theme**, or let it follow the system (the button next to Search; kept in the browser)
 - **check the BPMN and DMN files** for job types without a worker, messages without a key, gateways that can't decide (Ops tab)
 - keep a **fraud blocklist** of addresses and domains that block an order or send it to approval, without a deployment (Ops tab)
@@ -607,6 +609,15 @@ After every delivered order the customer is asked how it went. This is **feedbac
 5. An apology creates a single-use code `SORRY-<order>` for 10% off, valid 60 days. A case opens a support case for the order, which starts **support-case**: the agent sees it in the Support tab. If the order already has an open case, that one is used.
 
 The Support tab shows the stars given, the answer rate and the follow-ups. A rating can be given once (409 after that, or when the time is over).
+
+## Customer tracking page
+
+**Tracking link** in an order's details copies a link like `/track.html?order=ORD-1A2B3C4D&t=Xk3...` and opens it. The customer needs no login and no account:
+
+- The `t` in the link is a signature of the order id (HMAC-SHA256, 16 characters). Only who got the link can open the page; changing the order id in it gives "We can't find this order". A wrong signature and an unknown order give the same 404, so order ids can't be tried out.
+- The page shows what the customer may see: where the order is (received, paid, shipped, delivered, or why it stopped), the total, the carrier and tracking number, and every message sent about the order. No e-mail address and no street.
+- The signing key is `APP_TRACKING_SECRET`. Without it the key is derived from the API password, so links keep working after a restart and stop working when the password changes.
+- `/track.html`, `track.js`, `track.css` and `GET /track/{id}` are the only pages besides the health check that need no login. The page refreshes itself every 20 seconds until the order has ended.
 
 ## Promotions
 
@@ -1095,6 +1106,8 @@ The first order is placed right away. Requests are messages correlated by `subsc
 | `GET /fraud/blocklist` | The blocklist, with the configured domains first | 200 |
 | `POST /fraud/blocklist` | Add an entry: `{"value": "example.com", "action": "BLOCK", "reason": "chargebacks", "days": 30}` (`FLAG` puts it on watch; no `days`: until removed) | 201, 400, 409 if it is there |
 | `DELETE /fraud/blocklist/{id}` | Remove an entry | 204, 404 |
+| `GET /orders/{id}/tracking-link` | The customer's tracking link: `{"orderId", "token", "path"}` | 200, 404 |
+| `GET /track/{id}?t=` | **No login**: the tracking data of the order, if `t` is the right signature | 200, 404 |
 | `GET /ops/resources` | What is deployed in Camunda: processes, decision models and forms, with versions, what uses what, and whether the newest version is this app's file | 200 |
 | `GET /ops/resources/{type}/{key}` | One version as a file. `type`: PROCESS, DECISION, FORM; `key`: its key in Camunda | 200, 400, 404 |
 | `GET /customers?q=&limit=25` | Customers whose e-mail address contains `q`, the latest to order first (limit 1-100) | 200, 400 |
@@ -1328,6 +1341,7 @@ All settings are in `src/main/resources/application.yaml` and can be overridden 
 | `APP_STOCK_REPORT_SLOW_AFTER` | `1h` | The stock report lists a product with stock as "not selling" when nothing sold for this long |
 | `APP_STOCK_REPORT_KEEP` | `20` | How many stock reports to keep |
 | `APP_FRAUD_BLOCKED_DOMAINS` | `blocked.test` | E-mail domains whose orders are blocked (comma-separated) |
+| `APP_TRACKING_SECRET` | (derived from the API password) | Key that signs the customers' tracking links |
 | `APP_FEEDBACK_ASK_AFTER` | `PT20S` | How long after the delivery feedback-process asks the customer (ISO 8601 duration; a day in a real shop: `P1D`) |
 | `APP_FEEDBACK_ANSWER_WITHIN` | `P7D` | How long the answer may take before the feedback ends without one |
 | `APP_WAITLIST_CHECK_EVERY` | `5s` | How often the app looks for waiting customers whose product is back in stock |

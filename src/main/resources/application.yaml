@@ -78,6 +78,9 @@ app:
     # A red flag when the address placed this many other orders within the window (checked from 500 EUR)
     velocity-limit: ${APP_FRAUD_VELOCITY_LIMIT:5}
     velocity-window: ${APP_FRAUD_VELOCITY_WINDOW:10m}
+  tracking:
+    # Signs the customers' tracking links; empty: a key derived from the API password
+    secret: ${APP_TRACKING_SECRET:}
   feedback:
     # feedback-process: how long after the delivery the customer is asked, and how long the answer may take
     ask-after: ${APP_FEEDBACK_ASK_AFTER:PT20S}
