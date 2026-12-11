@@ -538,6 +538,16 @@ a.button { display: inline-flex; align-items: center; padding: 6px 12px; border:
 .inc-group > summary .badge { margin-left: 0; }
 .inc-cause { font-weight: 600; overflow-wrap: anywhere; }
 .inc-body { margin-top: 8px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.res-file { margin-top: 12px; border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }
+.res-file .row-actions { justify-content: space-between; align-items: center; }
+.res-file pre { margin: 8px 0 0; max-height: 420px; overflow: auto; white-space: pre; font-family: ui-monospace, "Cascadia Code", Consolas, monospace; font-size: 12px; background: var(--neutral-bg); padding: 8px 10px; border-radius: 8px; }
+.res-table td { vertical-align: top; }
+.res-table td:nth-child(-n+2), .res-table td:nth-child(-n+2) .sub { white-space: normal; overflow-wrap: anywhere; }
+.res-table td:first-child { min-width: 170px; }
+.res-table td:nth-child(2) { min-width: 130px; }
+.res-table select { max-width: 170px; min-width: 76px; }
+.res-table .row-actions { margin: 0; flex-wrap: nowrap; }
+.cluster-kv td { white-space: normal; overflow-wrap: anywhere; }
 .inc-message { margin: 0; max-height: 220px; overflow: auto; white-space: pre; font-family: ui-monospace, "Cascadia Code", Consolas, monospace; font-size: 12px; background: var(--neutral-bg); padding: 8px 10px; border-radius: 8px; }
 .inc-subjects { margin: 0; padding-left: 18px; columns: 2 260px; font-size: 13px; }
 .inc-subjects li { break-inside: avoid; }

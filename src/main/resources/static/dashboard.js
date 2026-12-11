@@ -1451,7 +1451,79 @@ function loadOps() {
   loadTimers();
   loadSlowSteps();
   loadIncidents();
+  loadResources();
   if (!state.ratesDirty) loadRates();
+}
+
+// ---------- Ops: deployed resources ----------
+
+const RES_TYPE = { PROCESS: "Process", DECISION: "Decisions", FORM: "Form" };
+const RES_MATCH = {
+  SAME: ["ok", "this app's file", "The newest version is the file this app ships"],
+  OLDER: ["warn", "changed after", "The app's file is an older version: something else was deployed on top of it"],
+  DIFFERENT: ["warn", "different", "None of the latest versions is the file this app ships"],
+  NOT_IN_APP: ["", "not from this app", "The app ships no file with this id"],
+  UNKNOWN: ["", "can't tell", "Camunda offers no way to read it: no recent user task has shown this form"],
+};
+
+function loadResources() {
+  api("/ops/resources").then(renderResources)
+    .catch((e) => { $("resBody").innerHTML = `<p class="small bad-text">${escapeHtml(e.message)}</p>`; });
+}
+
+function renderResources(o) {
+  const picked = {}; // a refresh keeps the versions picked
+  $("resBody").querySelectorAll("select[data-res-of]").forEach((s) => { if (s.selectedIndex > 0) picked[s.dataset.resOf] = s.value; });
+  $("resBody").innerHTML = `
+    <div class="table-wrap"><table class="res-table">
+      <thead><tr><th>Resource</th><th>Uses / used by</th><th>Newest version</th><th>Version</th><th></th></tr></thead>
+      <tbody>${o.resources.map((r) => {
+        const of = `${r.type}:${r.id}`;
+        const [tone, label, title] = RES_MATCH[r.match];
+        const uses = r.uses.map((u) => u.id).join(", ");
+        return `<tr>
+          <td>${escapeHtml(r.name)}<span class="sub">${RES_TYPE[r.type]} · ${escapeHtml(r.id)}${r.decisions.length ? ` (${escapeHtml(r.decisions.join(", "))})` : ""}</span></td>
+          <td class="small">${uses ? `uses ${escapeHtml(uses)}` : ""}${uses && r.usedBy.length ? "<br>" : ""}${r.usedBy.length ? `used by ${escapeHtml(r.usedBy.join(", "))}` : ""}${!uses && !r.usedBy.length ? "–" : ""}</td>
+          <td><span class="badge ${tone}" title="${escapeHtml(title)}">${label}</span><span class="sub">${r.match === "OLDER" ? `this app's is v${r.appVersion}` : escapeHtml(r.appFile || "")}</span></td>
+          <td>${r.versions.length === 0 ? `<span class="muted small">not used yet</span>` : `<select data-res-of="${escapeHtml(of)}" aria-label="Version of ${escapeHtml(r.name)}">${r.versions.map((v) =>
+            `<option value="${escapeHtml(v.key)}" ${picked[of] === String(v.key) ? "selected" : ""}>v${escapeHtml(v.version)}${v.versionTag ? ` (${escapeHtml(v.versionTag)})` : ""}${v.fileName && v.fileName !== r.appFile ? ` · ${escapeHtml(v.fileName)}` : ""}${v.state === "ACTIVE" ? "" : ` · ${escapeHtml(v.state.toLowerCase())}`}</option>`).join("")}</select>`}</td>
+          <td>${r.versions.length === 0 ? "" : `<div class="row-actions"><button type="button" data-res="view">View</button><button type="button" data-res="download">Download</button></div>`}</td>
+        </tr>`;
+      }).join("")}</tbody></table></div>
+    ${o.more ? `<p class="muted small">There are more versions in Camunda than are listed; the oldest are left out.</p>` : ""}`;
+}
+
+/** Shows or saves the version picked in the button's row. The server always sends it as a download. */
+async function fetchResource(button) {
+  const select = button.closest("tr").querySelector("select");
+  const type = select.dataset.resOf.slice(0, select.dataset.resOf.indexOf(":"));
+  const url = new URL(`/ops/resources/${type}/${encodeURIComponent(select.value)}`, location.origin);
+  if (button.dataset.res === "download") {
+    const link = document.createElement("a");
+    link.href = url.href;
+    link.download = "";
+    document.body.append(link);
+    link.click();
+    link.remove();
+    return;
+  }
+  button.disabled = true;
+  try {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error(`Camunda could not return the file (HTTP ${response.status})`);
+    const name = (/filename="([^"]+)"/.exec(response.headers.get("Content-Disposition") || "") || [])[1] || "";
+    const text = await response.text();
+    $("resFile").innerHTML = `
+      <div class="row-actions"><strong>${escapeHtml(name)}</strong><button type="button" class="icon" aria-label="Close">×</button></div>
+      <pre tabindex="0">${escapeHtml(text)}</pre>`;
+    $("resFile").querySelector("button").addEventListener("click", () => { $("resFile").hidden = true; });
+    $("resFile").hidden = false;
+    $("resFile").scrollIntoView({ block: "nearest" });
+  } catch (e) {
+    toast(e.message, true);
+  } finally {
+    button.disabled = false;
+  }
 }
 
 // ---------- Order details: move to another step (process instance modification) ----------
@@ -3818,6 +3890,10 @@ function init() {
     if (button) runRepair(button, button.dataset.repair);
   });
   $("opsRefresh").addEventListener("click", loadOps);
+  $("resBody").addEventListener("click", (e) => {
+    const button = e.target.closest("[data-res]");
+    if (button) fetchResource(button);
+  });
   $("taskMe").value = localStorage.getItem("deskUser") || "Anna";
   $("taskMe").addEventListener("change", () => { localStorage.setItem("deskUser", taskMe()); loadTasks(); });
   $("taskGroup").addEventListener("change", loadTasks);

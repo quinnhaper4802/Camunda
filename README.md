@@ -147,6 +147,7 @@ support-case:     (customer complained) → [Tell customer: we're on it]
 | Waiting longer than usual: active element instances per step type, each step's completed runs as its baseline (`newElementInstanceSearchRequest` with state, type, element and end date filters) | `process/SlowSteps.java`, `api/SlowStepsController.java` |
 | Incidents by cause: every open incident (`newIncidentSearchRequest` with state ACTIVE, paged with the `after` cursor), grouped by process, step, error type and the message without ids and stack trace; each version's BPMN for the step names | `process/IncidentGroups.java`, `api/IncidentController.java` |
 | Started and finished per hour or day: only the totals of process instance searches with `startDate` and `endDate` ranges; what was in progress is worked out back from now | `process/Throughput.java`, `api/ThroughputController.java` |
+| Deployed resources: every process and decision model version (`newProcessDefinitionSearchRequest`, `newDecisionRequirementsSearchRequest`) and its XML, forms through the user tasks that show them (`newUserTaskGetFormRequest`), compared with the files in the app | `process/DeployedResources.java`, `api/DeployedController.java` |
 | One customer across orders, returns, cases, subscriptions and messages: the app's tables, plus where each running order is right now (active element instances and incidents) | `customers/CustomerService.java`, `api/CustomerController.java` |
 | Try a decision: any version evaluated with your own inputs, or two versions compared (`newEvaluateDecisionCommand().decisionKey(...)`); the variables it needs read from the DMN, example values from the instance that evaluated it last | `process/DecisionTrial.java`, `api/DecisionController.java` |
 | Timers: timer definitions from each version's BPMN, the element they wait on from the element instance search, expressions evaluated with the instance's variables | `process/TimerSchedule.java`, `api/TimerController.java` |
@@ -248,6 +249,7 @@ Open **http://localhost:8081/** and log in when the browser asks (`api` / `api-s
 - group every open **incident by its cause**, see the instances each one stops and retry the orders among them in one go (Ops tab)
 - **export orders as CSV** for a spreadsheet, filtered like the order list but over every order in the database (Orders tab)
 - open **one customer**: everything they ordered, spent, returned and asked, where their running orders are now, and the messages they got (click an e-mail address, or **Customers…** in the Orders tab)
+- see **what is deployed** in Camunda, whether it is still the file this app ships, and read or download any version (Ops tab)
 - **try a decision** with inputs of your own, on any version, or compare what two versions decide (Decisions tab)
 - see **how many instances started and finished** per hour or day, and whether work piles up (Heatmap tab)
 - see the **timers** waiting in running instances (Ops tab, and per order) and when each fires
@@ -725,6 +727,15 @@ The **Heatmap** tab answers "where are my orders, and where do they get stuck?" 
 
 Two things to know about the statistics: an element that has an incident is counted under `incidents`, not under `active`, so "here" is active + incidents; and steps can't be added up to the number of instances (a sub-process and the task inside it both count), so the instance totals come from a process instance search. Like all search data, the counts lag a moment behind the engine. The tab refreshes every 15 seconds while it's open.
 
+### Deployed resources
+
+**Deployed resources** in the Ops tab (`GET /ops/resources`) lists every process, decision model and form in Camunda with all its versions.
+
+- **Newest version** says whether what new instances use is still the file this app ships. *Changed after* means that the app's file is an older version and something else was deployed on top of it, from the Modeler or with the shipping rates editor. The app deploys its own files again when it starts, so a restart puts the app's version back on top: take the change into `src/main/resources/camunda` if you want to keep it. The latest 25 versions are compared; line ends don't count.
+- **Uses / used by** comes from the newest versions: the processes they call, the decisions they evaluate and the forms they show. Ids that are FEEL expressions are only known when a process runs, so they are not listed.
+- **View** and **Download** return any version as the file it was deployed as, for example to open an old version in the Modeler.
+- Camunda 8.8 has no search for forms. They are found through the latest 100 user tasks of each step that shows one, so a form that no task has used yet has no versions here.
+
 ### Started and finished
 
 Two charts under the heatmap show whether the process keeps up (`GET /ops/throughput/{processId}`): how many instances started and ended (completed or cancelled) in each hour of the last 24, or each day of the last 7 or 30, and how many were in progress at the end of each. Point at an hour or day, or use the arrow keys, for its numbers; a table below the charts has all of them.
@@ -800,6 +811,8 @@ The first order is placed right away. Requests are messages correlated by `subsc
 | `GET /orders?limit=20` | Latest orders from the database (limit 1-200) | 200, 400 |
 | `GET /orders/stats` | Counts per status, in progress, completed, not completed and revenue over **all** orders (computed by the database) | 200 |
 | `GET /orders/export.csv?status=all&q=&from=&to=&zone=UTC` | Orders as a CSV file, newest first. `status`: all, running, completed, failed, backorder; `q`: part of the id, e-mail, source or status; `from`/`to`: days (yyyy-MM-dd, both included) in `zone`. `GET /orders/export/count` with the same parameters says how many | 200, 400 |
+| `GET /ops/resources` | What is deployed in Camunda: processes, decision models and forms, with versions, what uses what, and whether the newest version is this app's file | 200 |
+| `GET /ops/resources/{type}/{key}` | One version as a file. `type`: PROCESS, DECISION, FORM; `key`: its key in Camunda | 200, 400, 404 |
 | `GET /customers?q=&limit=25` | Customers whose e-mail address contains `q`, the latest to order first (limit 1-100) | 200, 400 |
 | `GET /customers/one?email=` | One customer: totals, running orders with their step in Camunda, what is open, and a history | 200, 400, 404 |
 | `GET /orders/{id}` | The order record plus live process status (active steps, incidents) from Camunda | 200, 404 |

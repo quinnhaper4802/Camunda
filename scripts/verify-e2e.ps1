@@ -1680,6 +1680,36 @@ $cuTypes = @($cu.history | ForEach-Object { "$($_.type)/$($_.what)" })
 Check "the history has the orders, the return and the messages, newest first" ($cuSorted -and $cuTypes -contains "ORDER/PLACED" -and $cuTypes -contains "ORDER/COMPLETED" -and $cuTypes -contains "RETURN/REFUNDED" -and @($cu.history | Where-Object { $_.type -eq "MESSAGE" }).Count -ge 2)
 Check "an unknown address is 404, none or an oversized limit 400" ((Get-StatusCode GET "$BaseUrl/customers/one?email=nobody-$cuName@example.com") -eq 404 -and (Get-StatusCode GET "$BaseUrl/customers/one?email=") -eq 400 -and (Get-StatusCode GET "$BaseUrl/customers?limit=500") -eq 400)
 
+Write-Host "`n51. Deployed resources (files in Camunda against this app's)"
+$drAll = Invoke-RestMethod -Uri "$BaseUrl/ops/resources" -Headers $auth
+$drProcesses = @($drAll.resources | Where-Object { $_.type -eq "PROCESS" })
+$drModels = @($drAll.resources | Where-Object { $_.type -eq "DECISION" })
+function Get-Deployed($type, $id) { $drAll.resources | Where-Object { $_.type -eq $type -and $_.id -eq $id } }
+function Get-CamundaTotal($what) { (Invoke-RestMethod -Method Post -Uri "$CamundaUrl/v2/$what/search" -ContentType "application/json" -Body '{"page":{"limit":1}}').page.totalItems }
+function Get-Text($uri, $headers) {
+  $r = Invoke-WebRequest -UseBasicParsing -Uri $uri -Headers $headers
+  $script:drHeader = "$($r.Headers['Content-Disposition'])"
+  $r.RawContentStream.Position = 0
+  (New-Object System.IO.StreamReader($r.RawContentStream, [Text.Encoding]::UTF8)).ReadToEnd().Replace("`r", "").Trim()
+}
+$drVersions = ($drProcesses | ForEach-Object { @($_.versions).Count } | Measure-Object -Sum).Sum
+$drModelVersions = ($drModels | ForEach-Object { @($_.versions).Count } | Measure-Object -Sum).Sum
+Check "every process and decision version Camunda has is listed ($drVersions + $drModelVersions)" ($drVersions -eq (Get-CamundaTotal "process-definitions") -and $drModelVersions -eq (Get-CamundaTotal "decision-requirements"))
+$drOrder = Get-Deployed "PROCESS" "order-process"
+Check "the newest order-process (version $($drOrder.versions[0].version)) is this app's file" ($drOrder.match -eq "SAME" -and $drOrder.appFile -eq "order-process.bpmn" -and $drOrder.appVersion -eq $drOrder.versions[0].version)
+$drFile = [IO.File]::ReadAllText((Join-Path $PSScriptRoot "..\src\main\resources\camunda\order-process.bpmn"), [Text.Encoding]::UTF8).Replace("`r", "").Trim()
+$drGot = Get-Text "$BaseUrl/ops/resources/PROCESS/$($drOrder.versions[0].key)" $auth
+Check "downloaded, it is the file in the project" ($drGot -ceq $drFile -and $drHeader -like "attachment*order-process-v$($drOrder.versions[0].version).bpmn*") $drHeader
+$drOld = @($drOrder.versions)[-1]
+Check "an old version ($($drOld.version)) is what Camunda has for it" ((Get-Text "$BaseUrl/ops/resources/PROCESS/$($drOld.key)" $auth) -ceq (Get-Text "$CamundaUrl/v2/process-definitions/$($drOld.key)/xml" @{}))
+Check "the order process uses the shipping process and the approval form, and they say so" (@($drOrder.uses | Where-Object { $_.type -eq "PROCESS" -and $_.id -eq "shipping-process" }).Count -eq 1 -and (Get-Deployed "PROCESS" "shipping-process").usedBy -contains "order-process" -and (Get-Deployed "FORM" "approve-order").usedBy -contains "order-process")
+$drCarrier = Get-Deployed "DECISION" "Definitions_ShippingCarrier"
+Check "a decision model lists its decisions and who uses them" (@($drCarrier.decisions).Count -ge 1 -and @($drCarrier.usedBy).Count -ge 1) "$($drCarrier.decisions) used by $($drCarrier.usedBy)"
+$drForm = Get-Deployed "FORM" "approve-order"
+$drFormFile = if (@($drForm.versions).Count) { Get-Text "$BaseUrl/ops/resources/FORM/$($drForm.versions[0].key)" $auth | ConvertFrom-Json }
+Check "the approval form, found through the tasks that use it, can be downloaded" ($drFormFile.id -eq "approve-order" -and @($drFormFile.components).Count -gt 0)
+Check "an unknown key is 404, an unknown type 400" ((Get-StatusCode GET "$BaseUrl/ops/resources/PROCESS/1") -eq 404 -and (Get-StatusCode GET "$BaseUrl/ops/resources/DECISION/1") -eq 404 -and (Get-StatusCode GET "$BaseUrl/ops/resources/FORM/1") -eq 404 -and (Get-StatusCode GET "$BaseUrl/ops/resources/SCRIPT/1") -eq 400)
+
 Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc repairs=$rp1,$rp2,$rp3 heatmap=$hm1 shipping=$sc1 photos=$phRet bulk=$bk1,$bk2,$bk3 tasks=$tk1 rates=$rtOrder messages=$msgOrder variables=$varOrder path=$pathOrder outbox=$nbOrder find=$fdOrder incidents=$icOrder"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."
 if ($script:failures -gt 0) { Write-Host "`n$($script:failures) check(s) FAILED" -ForegroundColor Red; exit 1 }

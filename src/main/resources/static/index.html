@@ -755,6 +755,11 @@
       <div class="chips outbox-chips" id="outboxTemplates"></div>
       <ul class="stock-lines" id="outboxList"></ul>
 
+      <h3 class="ops-sub">Deployed resources <span class="muted small">(the files in Camunda)</span></h3>
+      <p class="muted small">Every process, decision model and form deployed in Camunda, with its versions. The app deploys its own files when it starts; somebody who deploys from the Modeler, or changes the shipping rates above, puts a newer version on top, and new instances use that one. Camunda has no search for forms: they are found through the latest user tasks that show them.</p>
+      <div id="resBody"><p class="muted small">Loading…</p></div>
+      <div id="resFile" class="res-file" hidden></div>
+
       <h3 class="ops-sub">Cluster <span class="muted small">(Camunda topology, status and usage)</span></h3>
       <p class="muted small">The Camunda cluster the app runs against. Process instances live on <strong>partitions</strong>; each partition has one <strong>leader</strong> broker that processes its commands and, with replication, followers that keep copies. A partition without a leader stops until a follower takes over.</p>
       <div id="clusterBody"><p class="muted small">Loading…</p></div>

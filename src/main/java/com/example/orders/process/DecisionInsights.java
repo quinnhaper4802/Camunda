@@ -276,7 +276,7 @@ public class DecisionInsights {
     return result;
   }
 
-  private static Document parse(String xml) {
+  static Document parse(String xml) {
     try {
       DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
       factory.setNamespaceAware(true);
