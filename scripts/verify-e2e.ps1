@@ -1558,6 +1558,37 @@ Post-Action $icOrder "delivery-confirmed"
 $icFinal = Wait-Order $icOrder { param($o) $o.order.status -eq "COMPLETED" }
 Check "the test order completes" ($icFinal.order.status -eq "COMPLETED")
 
+Write-Host "`n47. Order export (CSV)"
+$exTag = "export-$(Get-Random -Maximum 99999999)"
+$ex1 = New-Order @{ customerEmail = "$exTag@example.com"; amount = 40; items = $item }
+$ex2 = New-Order @{ customerEmail = "$exTag@example.com"; amount = 55.5; items = $item }
+Wait-Order $ex1 { param($o) Has-Step $o "ReceiveTask_AwaitDelivery" } | Out-Null
+Wait-Order $ex2 { param($o) Has-Step $o "ReceiveTask_AwaitDelivery" } | Out-Null
+Post-Action $ex1 "delivery-confirmed"
+Wait-Order $ex1 { param($o) $o.order.status -eq "COMPLETED" } | Out-Null
+function Get-Export($query) {
+  $r = Invoke-WebRequest -Uri "$BaseUrl/orders/export.csv?$query" -Headers $auth -UseBasicParsing
+  $text = [Text.Encoding]::UTF8.GetString($r.RawContentStream.ToArray())
+  [pscustomobject]@{ type = $r.Headers["Content-Type"]; file = $r.Headers["Content-Disposition"]; bom = $text[0] -eq [char]0xFEFF; rows = @($text.TrimStart([char]0xFEFF) | ConvertFrom-Csv) }
+}
+$exAll = Get-Export "q=$exTag"
+Check "the export is a UTF-8 CSV download with our two orders, newest first" ($exAll.type -like "text/csv*" -and $exAll.file -like 'attachment; filename="orders-all-*.csv"' -and $exAll.bom -and $exAll.rows.Count -eq 2 -and $exAll.rows[0].order_id -eq $ex2 -and $exAll.rows[1].order_id -eq $ex1)
+$exOrder = (Get-Order $ex1).order
+$exRow = $exAll.rows[1]
+Check "a row has what the order has: status, amount, carrier, tracking number" ($exRow.status -eq "COMPLETED" -and [decimal]$exRow.amount_eur -eq 40 -and $exRow.carrier -and $exRow.carrier -eq $exOrder.shipping.carrier -and $exRow.tracking_number -eq $exOrder.trackingNumber -and $exRow.customer_email -eq "$exTag@example.com" -and $exRow.completed_at)
+$exDone = Get-Export "q=$exTag&status=completed"; $exRun = Get-Export "q=$exTag&status=running"
+Check "the status groups split them" ($exDone.rows.Count -eq 1 -and $exDone.rows[0].order_id -eq $ex1 -and $exRun.rows.Count -eq 1 -and $exRun.rows[0].order_id -eq $ex2)
+$exDay = (Get-Date).ToUniversalTime().AddDays(1).ToString("yyyy-MM-dd"); $exOld = (Get-Date).ToUniversalTime().AddDays(-3).ToString("yyyy-MM-dd")
+Check "days limit it" ((Invoke-RestMethod -Uri "$BaseUrl/orders/export/count?q=$exTag&from=$exOld&to=$exDay" -Headers $auth).orders -eq 2 -and (Invoke-RestMethod -Uri "$BaseUrl/orders/export/count?q=$exTag&to=$exOld" -Headers $auth).orders -eq 0)
+$exStats = Invoke-RestMethod -Uri "$BaseUrl/orders/stats" -Headers $auth
+$exTotal = (Invoke-RestMethod -Uri "$BaseUrl/orders/export/count" -Headers $auth).orders
+$exEvery = Get-Export ""
+Check "without a filter it has every order, more than the list's 200" ([math]::Abs($exTotal - $exStats.total) -le 1 -and [math]::Abs($exEvery.rows.Count - $exTotal) -le 1) "stats=$($exStats.total) count=$exTotal rows=$($exEvery.rows.Count)"
+Check "a wrong filter is refused" ((Get-StatusCode GET "$BaseUrl/orders/export.csv?status=nope") -eq 400 -and (Get-StatusCode GET "$BaseUrl/orders/export.csv?from=2026-12-02&to=2026-12-01") -eq 400 -and (Get-StatusCode GET "$BaseUrl/orders/export.csv?zone=Mars/Base") -eq 400)
+Post-Action $ex2 "delivery-confirmed"
+$exFinal = Wait-Order $ex2 { param($o) $o.order.status -eq "COMPLETED" }
+Check "the test orders complete" ($exFinal.order.status -eq "COMPLETED")
+
 Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc repairs=$rp1,$rp2,$rp3 heatmap=$hm1 shipping=$sc1 photos=$phRet bulk=$bk1,$bk2,$bk3 tasks=$tk1 rates=$rtOrder messages=$msgOrder variables=$varOrder path=$pathOrder outbox=$nbOrder find=$fdOrder incidents=$icOrder"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."
 if ($script:failures -gt 0) { Write-Host "`n$($script:failures) check(s) FAILED" -ForegroundColor Red; exit 1 }

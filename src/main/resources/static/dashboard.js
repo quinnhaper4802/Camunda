@@ -520,6 +520,49 @@ async function saveProduct(event) {
   }
 }
 
+// ---------- Orders: CSV export ----------
+
+/** The dialog starts with the filter and search of the list. */
+function openExport() {
+  const form = $("exportForm");
+  form.elements.status.value = state.filter;
+  form.elements.q.value = state.search.trim();
+  $("exportDialog").showModal();
+  countExport();
+}
+
+function exportParams() {
+  const form = $("exportForm").elements;
+  const params = new URLSearchParams({ status: form.status.value, zone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC" });
+  ["q", "from", "to"].forEach((name) => { if (form[name].value.trim()) params.set(name, form[name].value.trim()); });
+  return params;
+}
+
+let exportCounts = 0;
+function countExport() {
+  const mine = ++exportCounts; // answers can overtake each other while typing
+  return api(`/orders/export/count?${exportParams()}`)
+    .then((r) => ({ text: r.orders ? `${count.format(r.orders)} order${r.orders === 1 ? "" : "s"}` : "No order matches.", ok: r.orders > 0 }))
+    .catch((e) => ({ text: e.message, ok: false, bad: true }))
+    .then((r) => {
+      if (mine !== exportCounts) return;
+      $("exportCount").textContent = r.text;
+      $("exportCount").classList.toggle("bad-text", Boolean(r.bad));
+      $("submitExport").disabled = !r.ok;
+    });
+}
+
+function downloadExport(event) {
+  event.preventDefault();
+  const link = document.createElement("a");
+  link.href = `/orders/export.csv?${exportParams()}`;
+  link.download = "";
+  document.body.append(link);
+  link.click();
+  link.remove();
+  $("exportDialog").close();
+}
+
 function restockProduct(button, sku) {
   runAction(button, "Starting…",
     () => api(`/inventory/${encodeURIComponent(sku)}/restock`, { method: "POST" }),
@@ -3526,6 +3569,11 @@ function init() {
     const orderBtn = e.target.closest("button[data-order]");
     if (orderBtn) { showView("orders"); select(orderBtn.dataset.order); }
   });
+  $("exportOrders").addEventListener("click", openExport);
+  $("closeExport").addEventListener("click", () => $("exportDialog").close());
+  $("cancelExport").addEventListener("click", () => $("exportDialog").close());
+  $("exportForm").addEventListener("input", () => { clearTimeout(state.exportTimer); state.exportTimer = setTimeout(countExport, 250); });
+  $("exportForm").addEventListener("submit", downloadExport);
   $("closeCase").addEventListener("click", () => $("caseDialog").close());
   $("cancelCase").addEventListener("click", () => $("caseDialog").close());
   $("caseForm").addEventListener("submit", submitCase);

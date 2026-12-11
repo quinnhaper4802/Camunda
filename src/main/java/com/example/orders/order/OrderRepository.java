@@ -41,6 +41,25 @@ public interface OrderRepository extends JpaRepository<OrderEntity, String> {
       + "where o.giftCardCode = :code and lower(o.customerEmail) <> lower(:email)")
   long countOtherGiftCardCustomers(@Param("code") String code, @Param("email") String email);
 
+  /** The filter of the order export; {@code like} is a lower-case pattern with {@code !} as escape character. */
+  String EXPORT_FILTER = " from OrderEntity o where o.status in :statuses "
+      + "and o.createdAt >= :from and o.createdAt < :to "
+      + "and (:backorder = false or o.backorderSkus is not null) "
+      + "and (lower(o.orderId) like :like escape '!' or lower(o.customerEmail) like :like escape '!' "
+      + "or lower(o.source) like :like escape '!' or o.status in :statusesFound)";
+
+  @Query("select o" + EXPORT_FILTER + " order by o.createdAt desc, o.orderId")
+  java.util.stream.Stream<OrderEntity> streamForExport(@Param("statuses") java.util.Collection<OrderStatus> statuses,
+      @Param("from") java.time.Instant from, @Param("to") java.time.Instant to,
+      @Param("backorder") boolean backorder, @Param("like") String like,
+      @Param("statusesFound") java.util.Collection<OrderStatus> statusesFound);
+
+  @Query("select count(o)" + EXPORT_FILTER)
+  long countForExport(@Param("statuses") java.util.Collection<OrderStatus> statuses,
+      @Param("from") java.time.Instant from, @Param("to") java.time.Instant to,
+      @Param("backorder") boolean backorder, @Param("like") String like,
+      @Param("statusesFound") java.util.Collection<OrderStatus> statusesFound);
+
   /** Reads an order and locks its row until the transaction ends (SELECT ... FOR UPDATE). */
   @Lock(LockModeType.PESSIMISTIC_WRITE)
   @Query("select o from OrderEntity o where o.orderId = :orderId")

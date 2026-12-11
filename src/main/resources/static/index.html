@@ -59,6 +59,7 @@
             <button type="button" class="chip" data-filter="backorder" title="Orders waiting for out-of-stock items to be restocked">Waiting for restock</button>
           </div>
           <input type="search" id="search" placeholder="Search order, email, status…" aria-label="Search orders">
+          <button type="button" id="exportOrders" title="Download orders as a CSV file for a spreadsheet">Export…</button>
         </div>
         <div class="table-wrap">
           <table>
@@ -944,6 +945,41 @@
       <div class="dialog-actions">
         <button type="button" id="cancelRecall">Cancel</button>
         <button type="submit" class="danger" id="submitRecall">Recall product</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="exportDialog" aria-labelledby="exportDialogTitle">
+    <form id="exportForm" novalidate>
+      <div class="dialog-head">
+        <h2 id="exportDialogTitle">Export orders</h2>
+        <button type="button" class="icon" id="closeExport" aria-label="Close">×</button>
+      </div>
+      <div class="grid">
+        <label>Orders
+          <select name="status">
+            <option value="all">All</option>
+            <option value="running">In progress</option>
+            <option value="completed">Completed</option>
+            <option value="failed">Not completed</option>
+            <option value="backorder">Waiting for restock</option>
+          </select>
+        </label>
+        <label>Containing
+          <input type="search" name="q" maxlength="100" placeholder="order, email, source, status">
+        </label>
+        <label>Created from
+          <input type="date" name="from">
+        </label>
+        <label>to (that day included)
+          <input type="date" name="to">
+        </label>
+      </div>
+      <p class="note">Looks through every order in the database, not only the latest ones in the list. Days and times are in your time zone.</p>
+      <p id="exportCount" class="small" aria-live="polite"></p>
+      <div class="dialog-actions">
+        <button type="button" id="cancelExport">Cancel</button>
+        <button type="submit" class="primary" id="submitExport">Download CSV</button>
       </div>
     </form>
   </dialog>

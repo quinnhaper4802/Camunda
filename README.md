@@ -243,6 +243,7 @@ Open **http://localhost:8081/** and log in when the browser asks (`api` / `api-s
 - **move an order to another step**: end the active steps and start another one, with variables (process instance modification)
 - see which instances are **waiting longer than usual** in a step, judged by that step's own history (Ops tab)
 - group every open **incident by its cause**, see the instances each one stops and retry the orders among them in one go (Ops tab)
+- **export orders as CSV** for a spreadsheet, filtered like the order list but over every order in the database (Orders tab)
 - see the **timers** waiting in running instances (Ops tab, and per order) and when each fires
 - check the **cluster** in the Ops tab: status, brokers, partitions and their leaders, usage, and the job worker settings
 - see what each customer was told in **Customer messages** (order details and Ops), sent once per job by the outbox even when Camunda hands a job out again
@@ -252,6 +253,14 @@ Open **http://localhost:8081/** and log in when the browser asks (`api` / `api-s
 - start a **subscription** in the **Subscriptions** tab (with a 2-minute demo interval), see its next order date and the orders it placed, and skip, pause, resume or cancel it
 
 The dashboard uses the same REST API as everyone else. Because the browser remembers your login, the app rejects requests that change data when they come from another website (CSRF protection); scripts and API clients aren't affected. To log out, close the browser.
+
+### Order export
+
+**Export…** next to the order search downloads orders as CSV (`GET /orders/export.csv`). It starts with the list's filter and search, adds a range of days, and shows how many orders match before you download.
+
+- The list in the dashboard holds the latest 200 orders; the export runs the same filter in the database over all of them. Rows are written while they are read, so a big export doesn't have to fit in memory.
+- Days count in your browser's time zone (`zone`), and the times in the file are in that zone too.
+- The file is UTF-8 with a byte order mark, so Excel shows accents correctly. Text that starts with `=`, `+`, `-` or `@` gets an apostrophe in front: a customer can't smuggle a formula into your spreadsheet through an e-mail address.
 
 ## Inventory
 
@@ -754,6 +763,7 @@ The first order is placed right away. Requests are messages correlated by `subsc
 | `POST /orders` | Validates the order (optional `shippingCountry`, two letters, and `expressShipping`), saves it, starts `order-process` | 201 (Location header), 400 with field errors (also for a recalled product, on `items`) |
 | `GET /orders?limit=20` | Latest orders from the database (limit 1-200) | 200, 400 |
 | `GET /orders/stats` | Counts per status, in progress, completed, not completed and revenue over **all** orders (computed by the database) | 200 |
+| `GET /orders/export.csv?status=all&q=&from=&to=&zone=UTC` | Orders as a CSV file, newest first. `status`: all, running, completed, failed, backorder; `q`: part of the id, e-mail, source or status; `from`/`to`: days (yyyy-MM-dd, both included) in `zone`. `GET /orders/export/count` with the same parameters says how many | 200, 400 |
 | `GET /orders/{id}` | The order record plus live process status (active steps, incidents) from Camunda | 200, 404 |
 | `POST /orders/{id}/delivery-confirmed` | Publishes the `DeliveryConfirmed` message | 202, 404, 409 if the order already ended |
 | `POST /orders/{id}/address` | Body `{"address": "..."}` (max 300 characters): publishes `AddressChangeRequested`, the order applies it unless the parcel already left | 202, 400, 404, 409 if the order ended or the parcel is already with the carrier |
