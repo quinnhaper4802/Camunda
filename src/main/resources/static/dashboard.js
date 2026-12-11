@@ -1828,6 +1828,7 @@ function loadOps() {
     .then(([processes, log]) => { state.ops = processes; state.opsLog = log.entries; renderOps(); fillFindProcesses(); })
     .catch((e) => toast(e.message, true));
   loadAlerts();
+  loadModelCheck();
   loadBlocklist();
   loadBulk();
   loadJobs();
@@ -1968,6 +1969,33 @@ function renderComparison(c) {
       <tbody>${c.differences.map((d) => `<tr><td>${escapeHtml(d.what)}</td><td>${value(d.left)}</td><td>${value(d.right)}</td></tr>`).join("")}</tbody></table></div>` : ""}
     <div class="table-wrap"><table class="compare"><thead><tr><th>Step</th><th>${head(c.left)}</th><th>${head(c.right)}</th></tr></thead>
       <tbody>${c.rows.map((r) => `<tr class="${r.left && r.right ? "" : "one-side"}"><td>${escapeHtml(r.name)}${r.times > 1 ? ` <span class="muted">(${count.format(r.times)}.)</span>` : ""}</td><td>${cell(r.left)}</td><td>${cell(r.right)}</td></tr>`).join("")}</tbody></table></div>`;
+}
+
+// ---------- Ops: model check ----------
+
+const MC_SEVERITY = { ERROR: ["error", "bad"], WARNING: ["warning", "warn"], INFO: ["note", ""] };
+
+function loadModelCheck() {
+  const severity = $("mcSeverity").value;
+  api(`/ops/model-check${severity ? `?severity=${severity}` : ""}`).then((r) => { if ($("mcSeverity").value === severity) renderModelCheck(r); })
+    .catch((e) => { $("mcBody").innerHTML = `<p class="small bad-text">${escapeHtml(e.message)}</p>`; });
+}
+
+function renderModelCheck(r) {
+  const n = (v) => count.format(v);
+  const c = r.counts;
+  $("mcBody").innerHTML = `
+    <p class="small">${n(r.files.length)} BPMN files with ${n(r.processes)} processes, ${n(r.decisions)} decisions, ${n(r.workers)} job workers:
+      ${c.ERROR ? `<span class="badge bad">${n(c.ERROR)} error${c.ERROR === 1 ? "" : "s"}</span>` : '<span class="badge ok">no errors</span>'}
+      ${n(c.WARNING)} warning${c.WARNING === 1 ? "" : "s"}, ${n(c.INFO)} note${c.INFO === 1 ? "" : "s"}.</p>
+    ${r.findings.length ? `<div class="table-wrap"><table class="small">
+      <thead><tr><th></th><th>Where</th><th>What</th></tr></thead>
+      <tbody>${r.findings.map((f) => {
+        const [label, tone] = MC_SEVERITY[f.severity] || [f.severity, ""];
+        return `<tr><td><span class="badge ${tone}">${label}</span></td>
+          <td>${f.processId ? `<code>${escapeHtml(f.processId)}</code>` : f.file ? `<code>${escapeHtml(f.file)}</code>` : "job workers"}${f.elementId ? `<span class="sub">${escapeHtml(f.elementName || f.elementId)}${f.elementName ? ` (${escapeHtml(f.elementId)})` : ""}</span>` : ""}</td>
+          <td>${escapeHtml(f.message)}<span class="sub">${escapeHtml(f.rule)}</span></td></tr>`;
+      }).join("")}</tbody></table></div>` : '<p class="muted small">Nothing to show.</p>'}`;
 }
 
 // ---------- Ops: fraud blocklist ----------
@@ -4746,6 +4774,7 @@ function init() {
   $("retDays").addEventListener("change", loadReturnsReport);
   $("alertsBody").addEventListener("click", alertClick);
   $("blForm").addEventListener("submit", addBlocklistEntry);
+  $("mcSeverity").addEventListener("change", loadModelCheck);
   $("blBody").addEventListener("click", blocklistClick);
   $("apDays").addEventListener("change", loadApprovals);
   $("apBody").addEventListener("click", (e) => {

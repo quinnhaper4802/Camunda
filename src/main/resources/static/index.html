@@ -705,6 +705,16 @@
         <p class="muted small">The app reads these values every half minute and raises an alert while one is above its limit. The number on the Ops tab counts the alerts nobody has marked as seen.</p>
         <div id="alertsBody"><p class="muted small">Loading…</p></div>
       </div>
+      <div class="alerts-box model-check">
+        <div class="dec-head">
+          <h2 class="panel-title">Model check</h2>
+          <label>Show
+            <select id="mcSeverity"><option value="">everything</option><option value="ERROR">errors</option><option value="WARNING">warnings</option><option value="INFO">notes</option></select>
+          </label>
+        </div>
+        <p class="muted small">The app's own BPMN and DMN files, read when the app starts: what would only show at run time as an incident or a stuck instance. A job type no worker takes, a message without a correlation key, a gateway that can't decide, a decision or process that isn't there, a step nothing leads to.</p>
+        <div id="mcBody"><p class="muted small">Loading…</p></div>
+      </div>
       <div class="alerts-box blocklist">
         <h2 class="panel-title">Fraud blocklist</h2>
         <p class="muted small">The e-mail check of every new order reads this list. <strong>Block</strong> rejects the order; <strong>watch</strong> is a red flag that sends it to a person for approval. An address wins over its domain. VIP customers skip the e-mail check.</p>

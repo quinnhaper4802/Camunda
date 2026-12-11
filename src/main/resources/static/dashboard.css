@@ -694,3 +694,5 @@ a.button { display: inline-flex; align-items: center; padding: 6px 12px; border:
 .fb-form select { width: auto; }
 .fb-form input { flex: 1 1 120px; min-width: 0; }
 .stars { color: #f5b301; letter-spacing: 1px; }
+.model-check td { white-space: normal; overflow-wrap: anywhere; vertical-align: top; cursor: default; }
+.model-check .table-wrap { max-height: 360px; overflow: auto; }

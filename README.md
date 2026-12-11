@@ -150,6 +150,7 @@ feedback-process: (message OrderDelivered, key orderId) → (timer: askAfter) �
 | Support case: an ad-hoc sub-process whose activities an agent picks through the API (`newActivateAdHocSubProcessActivitiesCommand`), each activation with its own local variables, `activeElementsCollection` for the steps a case starts with, a completion condition with `cancelRemainingInstances` | `AdHoc_HandleCase` in `support-case.bpmn`; `process/SupportProcessService.java`, `workers/SupportWorker.java`, `support/SupportCaseService.java` |
 | Back-in-stock waitlist: an event-based gateway (2 messages, 1 timer), one message per waiting instance because a message is correlated to at most one instance of a process, a message TTL and id | `waitlist-process.bpmn`, `process/WaitlistProcessService.java` |
 | Customer feedback: a message start event whose correlation key allows one instance per order, a receive task with a boundary timer, a DMN result that picks the way, one process starting another through the app | `feedback-process.bpmn`, `feedback-followup.dmn`, `workers/FeedbackWorker.java` |
+| Model check: the app's BPMN and DMN read as XML and checked against its own job workers (found by classpath scanning for `@JobWorker`) | `process/ModelCheck.java` |
 | Repair a running instance: process instance modification (terminate one element, activate another, from your own app), incident retry (set a variable, update the job's retries, resolve the incident) | `process/OpsProcessService.java` (`skipShipping`, `rerunAiReview`, `retryShipping`), `ops/RepairService.java` |
 | Process instance migration: mapping instructions built from both versions' BPMN (same id and type), one instance at a time, Camunda's refusal shown as the reason | `process/OpsProcessService.java` (`migrateVersion`, `migrateToLatest`), `process/MigrationPlanner.java` |
 | Bulk actions: batch operations (`newCreateBatchOperationCommand`: `resolveIncident`, `migrateProcessInstance` with mapping instructions) filtered by an exact list of instance keys, progress and per-instance results (`newBatchOperationGetRequest`, `newBatchOperationItemsSearchRequest`) | `process/BatchOperations.java`, `ops/BulkActionService.java`, `api/BulkController.java` |
@@ -281,6 +282,7 @@ Open **http://localhost:8081/** and log in when the browser asks (`api` / `api-s
 - **export orders as CSV** for a spreadsheet, filtered like the order list but over every order in the database (Orders tab)
 - open **one customer**: everything they ordered, spent, returned and asked, where their running orders are now, and the messages they got (click an e-mail address, or **Customers…** in the Orders tab)
 - see **what is deployed** in Camunda, whether it is still the file this app ships, and read or download any version (Ops tab)
+- **check the BPMN and DMN files** for job types without a worker, messages without a key, gateways that can't decide (Ops tab)
 - keep a **fraud blocklist** of addresses and domains that block an order or send it to approval, without a deployment (Ops tab)
 - **ask customers for feedback** after delivery and follow up by DMN: thanks, an apology code or a support case (Support tab)
 - let customers **wait for a product that is out of stock** and tell them all when it is back (Inventory tab)
@@ -495,6 +497,25 @@ Before the approval decision, every order goes through the **Fraud checks** sub-
 4. Each check returns its result as its own variable (`emailCheck`, `velocityCheck`, `giftCardCheck`). The sub-process sets them to `null` in its **input mappings** and sums them up in an **output mapping** (FEEL): `fraudCheck = {signals: [...], blocked: ...}`.
 5. **Blocked?** A blocklisted address or two red flags block the order: compensation undoes the stock and promo code, the customer is told, and the order ends as Rejected. One red flag goes to the approval DMN, whose new first rule sends the order to manual approval, **even for a VIP or a 20 EUR order**. The approval box shows the red flags.
 
+### Model check
+
+The **Ops** tab (and `GET /ops/model-check?severity=`) shows what is wrong in the app's own BPMN and DMN files, checked once when the app starts. Camunda refuses some mistakes when it deploys; most only show later, as an incident or an instance that waits forever:
+
+| Rule | Severity | What it finds |
+|---|---|---|
+| `NO_WORKER` | error | A job type (task, message throw event, execution or task listener) that no `@JobWorker` of the app takes. Connector types (`io.camunda...`) and FEEL types are left out. |
+| `NO_CORRELATION_KEY` / `UNKNOWN_MESSAGE` | error | A step that waits for a message without a correlation key, or for a message that isn't defined. A message start event needs no key. |
+| `FLOW_WITHOUT_CONDITION` | error | A way out of an exclusive or inclusive gateway with no condition that isn't the default. |
+| `UNKNOWN_DECISION` / `UNKNOWN_PROCESS` | error | A business rule task or call activity that calls a decision or process the app doesn't have. |
+| `UNREACHABLE` / `DEAD_END` | error | A step no flow leads to; a boundary event with no way out. |
+| `NO_DEFAULT_FLOW` | warning | An exclusive gateway without a default: if no condition is true, an incident. |
+| `UNUSED_WORKER` | warning | A worker whose job type no BPMN uses: it polls Camunda for nothing. |
+| `IMPLICIT_END` | warning | A path that ends without an end event. |
+| `NO_NAME` / `DECISION_NOT_CALLED` | note | A step without a name; a decision no process calls (the app may evaluate it itself). |
+
+A unit test (`ModelCheckTest`) runs the check on the app's files and fails on any error, so a broken model is found by `mvn test`, before it is deployed.
+
+### Fraud blocklist
 ### Fraud blocklist
 
 The **Ops** tab has a list that the fraud team changes while the app runs (`GET`, `POST /fraud/blocklist`, `DELETE /fraud/blocklist/{id}`). An entry is an address (`sam@example.com`) or a whole domain (`example.com`), and it either **blocks** the order or puts it on **watch**: a red flag, which sends the order to a person for approval. An entry can end by itself after 7, 30 or 90 days.
@@ -1069,6 +1090,7 @@ The first order is placed right away. Requests are messages correlated by `subsc
 | `GET /waitlist?sku=&status=&limit=50` | How many wait per product, and the latest entries (status `WAITING`, `NOTIFIED`, `EXPIRED`, `LEFT`) | 200, 400 |
 | `GET /waitlist/{id}` | One entry (`GET /waitlist/{id}/notifications`: the messages sent) | 200, 404 |
 | `DELETE /waitlist/{id}` | The customer leaves the waitlist (publishes `WaitlistLeft`) | 202, 404, 409 if not waiting |
+| `GET /ops/model-check?severity=` | The model check of the app's BPMN and DMN files: counts and findings (`ERROR`, `WARNING`, `INFO`) | 200, 400 |
 | `GET /fraud/blocklist` | The blocklist, with the configured domains first | 200 |
 | `POST /fraud/blocklist` | Add an entry: `{"value": "example.com", "action": "BLOCK", "reason": "chargebacks", "days": 30}` (`FLAG` puts it on watch; no `days`: until removed) | 201, 400, 409 if it is there |
 | `DELETE /fraud/blocklist/{id}` | Remove an entry | 204, 404 |
