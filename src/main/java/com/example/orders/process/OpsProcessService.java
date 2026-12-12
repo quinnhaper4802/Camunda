@@ -31,7 +31,7 @@ public class OpsProcessService {
   /** The processes this app deploys (shown in the Ops view). */
   public static final List<String> PROCESSES = List.of("order-process", "shipping-process", "restock-process",
       "return-process", "recall-process", "subscription-process", "stock-report", "support-case",
-      "waitlist-process", "feedback-process");
+      "waitlist-process", "feedback-process", "scheduled-order");
 
   static final String ORDER_PROCESS = "order-process";
   static final String SHIPPING_PROCESS = "shipping-process";

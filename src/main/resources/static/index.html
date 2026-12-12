@@ -68,6 +68,11 @@
           <button type="button" id="importOrders" title="Place many orders at once from a CSV file">Import…</button>
           <button type="button" id="exportOrders" title="Download orders as a CSV file for a spreadsheet">Export…</button>
         </div>
+        <div class="sched-box" id="schedBox" hidden>
+          <h3 class="ops-sub">Scheduled orders</h3>
+          <p class="muted small">A timer in Camunda (scheduled-order) places each one at its time.</p>
+          <ul class="cust-list" id="schedList"></ul>
+        </div>
         <div class="table-wrap">
           <table>
             <thead>
@@ -1066,6 +1071,10 @@
 
       <div class="price-preview" id="pricePreview" aria-live="polite" hidden></div>
       <div class="ship-preview" id="shipPreview" aria-live="polite" hidden></div>
+
+      <label class="field-inline">Place later <span class="muted small">(optional: Camunda places the order at this time)</span>
+        <input type="datetime-local" name="placeAt" id="fPlaceAt" step="60">
+      </label>
 
       <p class="note">Orders over 1,000 EUR from standard customers get an AI risk review, then wait for approval.</p>
 

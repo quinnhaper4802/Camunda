@@ -841,7 +841,7 @@ Approve-Order $rp3 "Checked after the re-run" | Out-Null
 # PowerShell 5.1 hands a JSON array over as one object: unroll it
 $procs = @(Invoke-RestMethod -Uri "$BaseUrl/ops/processes" -Headers $auth | ForEach-Object { $_ })
 $op = $procs | Where-Object { $_.processId -eq "order-process" } | Select-Object -First 1
-Check "process versions: every app process, newest version listed" ($procs.Count -eq 10 -and $op.latestVersion -ge 1 -and @($op.versions | Where-Object { $_.version -eq $op.latestVersion }).Count -eq 1)
+Check "process versions: every app process, newest version listed" ($procs.Count -eq 11 -and $op.latestVersion -ge 1 -and @($op.versions | Where-Object { $_.version -eq $op.latestVersion }).Count -eq 1)
 $x = Post-Support "/ops/migrations" @{ processId = "order-process"; fromVersion = $op.latestVersion }
 Check "migrating from the newest version: 409" ($x.code -eq 409)
 Check "a migration batch is capped: 400" ((Post-Support "/ops/migrations" @{ processId = "order-process"; fromVersion = 1; limit = 500 }).code -eq 400)
@@ -2169,6 +2169,23 @@ $ttSum = ($ttKinds | Measure-Object -Property completed -Sum).Sum
 $ttOpen = ($ttKinds | Measure-Object -Property open -Sum).Sum
 Check "per kind of task: finished and open add up, 9 in 10 is never below typical" ($ttKinds.Count -ge 1 -and $ttOk -and $ttSum -eq $ttR.completed -and $ttOpen -eq $ttR.open -and @($ttKinds | Where-Object { @("order-process", "return-process", "support-case") -notcontains $_.processId }).Count -eq 0)
 Check "an approval task is among them; bad periods are 400" (@($ttKinds.elementId) -contains "UserTask_ApproveOrder" -and (Get-StatusCode GET "$BaseUrl/ops/task-times?days=0") -eq 400 -and (Get-StatusCode GET "$BaseUrl/ops/task-times?days=91") -eq 400)
+
+Write-Host "`n78. Scheduled orders (scheduled-order)"
+$scEmail = "sched-$(Get-Random)@example.com"
+$scBody = @{ placeAt = (Get-Date).ToUniversalTime().AddSeconds(15).ToString("o"); order = @{ customerEmail = $scEmail; amount = 27; items = $item } } | ConvertTo-Json -Depth 6
+$sc = Invoke-RestMethod -Method Post -Uri "$BaseUrl/scheduled-orders" -Headers $auth -ContentType "application/json" -Body $scBody
+$scCancelBody = @{ placeAt = (Get-Date).ToUniversalTime().AddHours(2).ToString("o"); order = @{ customerEmail = $scEmail; amount = 28; items = $item } } | ConvertTo-Json -Depth 6
+$scLater = Invoke-RestMethod -Method Post -Uri "$BaseUrl/scheduled-orders" -Headers $auth -ContentType "application/json" -Body $scCancelBody
+Check "scheduling answers at once: waiting, with a process instance, nothing ordered yet" ($sc.status -eq "SCHEDULED" -and $sc.processInstanceKey -and -not $sc.orderId -and $sc.scheduleId -match '^SCH-' -and @(Invoke-RestMethod -Uri "$BaseUrl/orders?limit=50" -Headers $auth | ForEach-Object { $_ } | Where-Object { $_.customerEmail -eq $scEmail }).Count -eq 0)
+$scDone = $null
+for ($i = 0; $i -lt 40; $i++) { Start-Sleep -Seconds 1; $scDone = Invoke-RestMethod -Uri "$BaseUrl/scheduled-orders/$($sc.scheduleId)" -Headers $auth; if ($scDone.status -ne "SCHEDULED") { break } }
+$scOrder = if ($scDone.orderId) { Invoke-RestMethod -Uri "$BaseUrl/orders/$($scDone.orderId)" -Headers $auth } else { $null }
+Check "at placeAt Camunda's timer places the order, source scheduled" ($scDone.status -eq "PLACED" -and $scOrder.order.source -eq "scheduled" -and $scOrder.order.customerEmail -eq $scEmail)
+$scC = Invoke-WebRequest -UseBasicParsing -Method Post -Uri "$BaseUrl/scheduled-orders/$($scLater.scheduleId)/cancel" -Headers $auth
+$scGone = $null
+for ($i = 0; $i -lt 20; $i++) { Start-Sleep -Seconds 1; $scGone = Invoke-RestMethod -Uri "$BaseUrl/scheduled-orders/$($scLater.scheduleId)" -Headers $auth; if ($scGone.status -ne "SCHEDULED") { break } }
+Check "cancelled before its time: no order, a second cancel is 409; too soon is 400" ([int]$scC.StatusCode -eq 202 -and $scGone.status -eq "CANCELLED" -and -not $scGone.orderId -and (Get-StatusCode POST "$BaseUrl/scheduled-orders/$($scLater.scheduleId)/cancel") -eq 409 -and (Get-StatusCode POST "$BaseUrl/scheduled-orders" (@{ placeAt = (Get-Date).ToUniversalTime().ToString("o"); order = @{ customerEmail = $scEmail; amount = 5; items = $item } } | ConvertTo-Json -Depth 6)) -eq 400)
+if ($scDone.orderId) { Wait-Order $scDone.orderId { param($o) Has-Step $o "ReceiveTask_AwaitDelivery" } | Out-Null; Post-Action $scDone.orderId "delivery-confirmed" }
 
 Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc repairs=$rp1,$rp2,$rp3 heatmap=$hm1 shipping=$sc1 photos=$phRet bulk=$bk1,$bk2,$bk3 tasks=$tk1 rates=$rtOrder messages=$msgOrder variables=$varOrder path=$pathOrder outbox=$nbOrder find=$fdOrder incidents=$icOrder"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."

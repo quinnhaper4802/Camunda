@@ -1,0 +1,134 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+                  xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+                  xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
+                  xmlns:zeebe="http://camunda.org/schema/zeebe/1.0"
+                  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                  xmlns:modeler="http://camunda.org/schema/modeler/1.0"
+                  id="Definitions_ScheduledOrder"
+                  targetNamespace="http://example.com/orders"
+                  exporter="Camunda Modeler" exporterVersion="5.40.0"
+                  modeler:executionPlatform="Camunda Cloud" modeler:executionPlatformVersion="8.8.0">
+  <!--
+    One instance per order to be placed later. Started by POST /scheduled-orders.
+
+    Patterns shown:
+    - A TIMER WITH AN ABSOLUTE DATE taken from a variable (timeDate "=placeAt"): the engine keeps the
+      wait, not the app; a restart of the app changes nothing.
+    - An EVENT-BASED GATEWAY: the time comes, or the customer cancels first (message, keyed by scheduleId).
+    - A BPMN ERROR thrown by a job worker and caught by an ERROR BOUNDARY EVENT: when the order can't be
+      placed any more (a recalled product, a used-up code), that's a business outcome with its own path,
+      not an incident for an operator.
+  -->
+  <bpmn:process id="scheduled-order" name="Scheduled order" isExecutable="true">
+    <bpmn:startEvent id="StartEvent_Scheduled" name="Order scheduled">
+      <bpmn:outgoing>Flow_Start_Confirm</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:serviceTask id="Task_ConfirmSchedule" name="Notify customer: order scheduled">
+      <bpmn:documentation>Tells the customer when the order will be placed.</bpmn:documentation>
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="scheduled-order-notify" retries="3" />
+        <zeebe:taskHeaders><zeebe:header key="template" value="ORDER_SCHEDULED" /></zeebe:taskHeaders>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_Start_Confirm</bpmn:incoming>
+      <bpmn:outgoing>Flow_Confirm_Wait</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:eventBasedGateway id="Gateway_WaitForTime" name="Wait for the time">
+      <bpmn:incoming>Flow_Confirm_Wait</bpmn:incoming>
+      <bpmn:outgoing>Flow_Wait_Timer</bpmn:outgoing>
+      <bpmn:outgoing>Flow_Wait_Cancel</bpmn:outgoing>
+    </bpmn:eventBasedGateway>
+    <bpmn:intermediateCatchEvent id="Timer_PlaceAt" name="At placeAt">
+      <bpmn:incoming>Flow_Wait_Timer</bpmn:incoming>
+      <bpmn:outgoing>Flow_Timer_Place</bpmn:outgoing>
+      <bpmn:timerEventDefinition id="TimerEventDefinition_PlaceAt"><bpmn:timeDate xsi:type="bpmn:tFormalExpression">=placeAt</bpmn:timeDate></bpmn:timerEventDefinition>
+    </bpmn:intermediateCatchEvent>
+    <bpmn:serviceTask id="Task_PlaceOrder" name="Place the order">
+      <bpmn:documentation>Checks the order again (a product may have been recalled, a code may have run out since) and places it: that starts order-process with source "scheduled". A refusal is a BPMN error, not an incident: the customer is told. Placing twice is safe: the order id was chosen before and is placed only once.</bpmn:documentation>
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="scheduled-order-place" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_Timer_Place</bpmn:incoming>
+      <bpmn:outgoing>Flow_Place_End</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:endEvent id="End_Placed" name="Order placed">
+      <bpmn:incoming>Flow_Place_End</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:boundaryEvent id="Boundary_PlaceRefused" name="Order refused" attachedToRef="Task_PlaceOrder">
+      <bpmn:outgoing>Flow_Refused_Notify</bpmn:outgoing>
+      <bpmn:errorEventDefinition id="ErrorEventDefinition_PlaceRefused" errorRef="Error_PlaceRefused" />
+    </bpmn:boundaryEvent>
+    <bpmn:serviceTask id="Task_NotifyRefused" name="Notify customer: could not place">
+      <bpmn:documentation>Tells the customer why the order could not be placed.</bpmn:documentation>
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="scheduled-order-notify" retries="3" />
+        <zeebe:taskHeaders><zeebe:header key="template" value="ORDER_SCHEDULE_FAILED" /></zeebe:taskHeaders>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_Refused_Notify</bpmn:incoming>
+      <bpmn:outgoing>Flow_Notify_Refused</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:endEvent id="End_Refused" name="Not placed">
+      <bpmn:incoming>Flow_Notify_Refused</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:intermediateCatchEvent id="Message_Cancelled" name="Schedule cancelled">
+      <bpmn:incoming>Flow_Wait_Cancel</bpmn:incoming>
+      <bpmn:outgoing>Flow_Cancel_Confirm</bpmn:outgoing>
+      <bpmn:messageEventDefinition id="MessageEventDefinition_Cancelled" messageRef="Message_ScheduledOrderCancelled" />
+    </bpmn:intermediateCatchEvent>
+    <bpmn:serviceTask id="Task_ConfirmCancelled" name="Notify customer: schedule cancelled">
+      <bpmn:documentation>Confirms that nothing will be ordered.</bpmn:documentation>
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="scheduled-order-notify" retries="3" />
+        <zeebe:taskHeaders><zeebe:header key="template" value="ORDER_SCHEDULE_CANCELLED" /></zeebe:taskHeaders>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_Cancel_Confirm</bpmn:incoming>
+      <bpmn:outgoing>Flow_Cancelled_End</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:endEvent id="End_Cancelled" name="Cancelled">
+      <bpmn:incoming>Flow_Cancelled_End</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="Flow_Start_Confirm" sourceRef="StartEvent_Scheduled" targetRef="Task_ConfirmSchedule" />
+    <bpmn:sequenceFlow id="Flow_Confirm_Wait" sourceRef="Task_ConfirmSchedule" targetRef="Gateway_WaitForTime" />
+    <bpmn:sequenceFlow id="Flow_Wait_Timer" sourceRef="Gateway_WaitForTime" targetRef="Timer_PlaceAt" />
+    <bpmn:sequenceFlow id="Flow_Timer_Place" sourceRef="Timer_PlaceAt" targetRef="Task_PlaceOrder" />
+    <bpmn:sequenceFlow id="Flow_Place_End" sourceRef="Task_PlaceOrder" targetRef="End_Placed" />
+    <bpmn:sequenceFlow id="Flow_Refused_Notify" sourceRef="Boundary_PlaceRefused" targetRef="Task_NotifyRefused" />
+    <bpmn:sequenceFlow id="Flow_Notify_Refused" sourceRef="Task_NotifyRefused" targetRef="End_Refused" />
+    <bpmn:sequenceFlow id="Flow_Wait_Cancel" sourceRef="Gateway_WaitForTime" targetRef="Message_Cancelled" />
+    <bpmn:sequenceFlow id="Flow_Cancel_Confirm" sourceRef="Message_Cancelled" targetRef="Task_ConfirmCancelled" />
+    <bpmn:sequenceFlow id="Flow_Cancelled_End" sourceRef="Task_ConfirmCancelled" targetRef="End_Cancelled" />
+  </bpmn:process>
+
+  <bpmn:message id="Message_ScheduledOrderCancelled" name="ScheduledOrderCancelled">
+    <bpmn:extensionElements><zeebe:subscription correlationKey="=scheduleId" /></bpmn:extensionElements>
+  </bpmn:message>
+  <bpmn:error id="Error_PlaceRefused" name="Order refused" errorCode="PLACE_REFUSED" />
+
+  <bpmndi:BPMNDiagram id="BPMNDiagram_ScheduledOrder">
+    <bpmndi:BPMNPlane id="BPMNPlane_ScheduledOrder" bpmnElement="scheduled-order">
+      <bpmndi:BPMNShape id="StartEvent_Scheduled_di" bpmnElement="StartEvent_Scheduled"><dc:Bounds x="172" y="202" width="36" height="36" /><bpmndi:BPMNLabel><dc:Bounds x="142" y="245" width="96" height="27" /></bpmndi:BPMNLabel></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_ConfirmSchedule_di" bpmnElement="Task_ConfirmSchedule"><dc:Bounds x="260" y="180" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Gateway_WaitForTime_di" bpmnElement="Gateway_WaitForTime" isMarkerVisible="true"><dc:Bounds x="415" y="195" width="50" height="50" /><bpmndi:BPMNLabel><dc:Bounds x="405" y="167" width="70" height="27" /></bpmndi:BPMNLabel></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Timer_PlaceAt_di" bpmnElement="Timer_PlaceAt"><dc:Bounds x="522" y="202" width="36" height="36" /><bpmndi:BPMNLabel><dc:Bounds x="492" y="245" width="96" height="27" /></bpmndi:BPMNLabel></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_PlaceOrder_di" bpmnElement="Task_PlaceOrder"><dc:Bounds x="610" y="180" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="End_Placed_di" bpmnElement="End_Placed"><dc:Bounds x="952" y="202" width="36" height="36" /><bpmndi:BPMNLabel><dc:Bounds x="922" y="245" width="96" height="27" /></bpmndi:BPMNLabel></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Boundary_PlaceRefused_di" bpmnElement="Boundary_PlaceRefused"><dc:Bounds x="642" y="242" width="36" height="36" /><bpmndi:BPMNLabel><dc:Bounds x="682" y="272" width="70" height="14" /></bpmndi:BPMNLabel></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_NotifyRefused_di" bpmnElement="Task_NotifyRefused"><dc:Bounds x="760" y="300" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="End_Refused_di" bpmnElement="End_Refused"><dc:Bounds x="952" y="322" width="36" height="36" /><bpmndi:BPMNLabel><dc:Bounds x="922" y="365" width="96" height="27" /></bpmndi:BPMNLabel></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Message_Cancelled_di" bpmnElement="Message_Cancelled"><dc:Bounds x="522" y="442" width="36" height="36" /><bpmndi:BPMNLabel><dc:Bounds x="492" y="485" width="96" height="27" /></bpmndi:BPMNLabel></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_ConfirmCancelled_di" bpmnElement="Task_ConfirmCancelled"><dc:Bounds x="610" y="420" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="End_Cancelled_di" bpmnElement="End_Cancelled"><dc:Bounds x="952" y="442" width="36" height="36" /><bpmndi:BPMNLabel><dc:Bounds x="922" y="485" width="96" height="27" /></bpmndi:BPMNLabel></bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Flow_Start_Confirm_di" bpmnElement="Flow_Start_Confirm"><di:waypoint x="208" y="220" /><di:waypoint x="260" y="220" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Confirm_Wait_di" bpmnElement="Flow_Confirm_Wait"><di:waypoint x="360" y="220" /><di:waypoint x="415" y="220" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Wait_Timer_di" bpmnElement="Flow_Wait_Timer"><di:waypoint x="465" y="220" /><di:waypoint x="522" y="220" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Timer_Place_di" bpmnElement="Flow_Timer_Place"><di:waypoint x="558" y="220" /><di:waypoint x="610" y="220" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Place_End_di" bpmnElement="Flow_Place_End"><di:waypoint x="710" y="220" /><di:waypoint x="952" y="220" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Refused_Notify_di" bpmnElement="Flow_Refused_Notify"><di:waypoint x="660" y="278" /><di:waypoint x="660" y="340" /><di:waypoint x="760" y="340" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Notify_Refused_di" bpmnElement="Flow_Notify_Refused"><di:waypoint x="860" y="340" /><di:waypoint x="952" y="340" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Wait_Cancel_di" bpmnElement="Flow_Wait_Cancel"><di:waypoint x="440" y="245" /><di:waypoint x="440" y="460" /><di:waypoint x="522" y="460" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Cancel_Confirm_di" bpmnElement="Flow_Cancel_Confirm"><di:waypoint x="558" y="460" /><di:waypoint x="610" y="460" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Cancelled_End_di" bpmnElement="Flow_Cancelled_End"><di:waypoint x="710" y="460" /><di:waypoint x="952" y="460" /></bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

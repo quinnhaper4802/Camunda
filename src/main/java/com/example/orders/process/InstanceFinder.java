@@ -36,14 +36,15 @@ public class InstanceFinder {
   static final Pattern NAME = Pattern.compile("[A-Za-z_][A-Za-z0-9_]{0,63}");
   static final Pattern JSON_LITERAL = Pattern.compile("true|false|null|-?\\d+(\\.\\d+)?([eE][+-]?\\d+)?");
   /** The variable that names what an instance is about, per process; the first one found wins otherwise. */
-  static final Map<String, String> SUBJECT_VARIABLE = Map.of(
-      "order-process", "orderId", "shipping-process", "orderId", "return-process", "returnId",
-      "support-case", "caseId", "subscription-process", "subscriptionId", "recall-process", "recallId",
-      "restock-process", "sku", "waitlist-process", "waitlistId",
-      "feedback-process", "orderId");
-  static final Map<String, String> SUBJECT_TYPE = Map.of(
-      "orderId", "ORDER", "returnId", "RETURN", "caseId", "CASE", "subscriptionId", "SUBSCRIPTION",
-      "recallId", "RECALL", "sku", "PRODUCT", "waitlistId", "WAITLIST");
+  static final Map<String, String> SUBJECT_VARIABLE = Map.ofEntries(
+      Map.entry("order-process", "orderId"), Map.entry("shipping-process", "orderId"), Map.entry("return-process", "returnId"),
+      Map.entry("support-case", "caseId"), Map.entry("subscription-process", "subscriptionId"),
+      Map.entry("recall-process", "recallId"), Map.entry("restock-process", "sku"), Map.entry("waitlist-process", "waitlistId"),
+      Map.entry("feedback-process", "orderId"), Map.entry("scheduled-order", "scheduleId"));
+  static final Map<String, String> SUBJECT_TYPE = Map.ofEntries(
+      Map.entry("orderId", "ORDER"), Map.entry("returnId", "RETURN"), Map.entry("caseId", "CASE"),
+      Map.entry("subscriptionId", "SUBSCRIPTION"), Map.entry("recallId", "RECALL"), Map.entry("sku", "PRODUCT"),
+      Map.entry("waitlistId", "WAITLIST"), Map.entry("scheduleId", "SCHEDULE"));
 
   private final CamundaClient camunda;
   private final ObjectMapper json = new ObjectMapper();

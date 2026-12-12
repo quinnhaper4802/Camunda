@@ -107,6 +107,10 @@ feedback-process: (message OrderDelivered, key orderId) → (timer: askAfter) �
                           ├─ thank (4-5 ★) → [Notify: thanks] → (Thanked)
                           ├─ apologize (2-3 ★) → [Create an apology code] → [Notify: sorry, with the code] → (Apologized)
                           └─ call back (1 ★, or VIP with 1-2 ★) → [Open a support case] (starts support-case) → [Notify: we will call] → (Support case opened)
+scheduled-order:  (order scheduled) → [Notify: order scheduled] → <event-based gateway: wait for the time>
+                     ├─(timer: date from placeAt)→ [Place the order] → (Order placed)
+                     │        └─(error PLACE_REFUSED, boundary)→ [Notify: could not place] → (Not placed)
+                     └─(message ScheduledOrderCancelled, key scheduleId)→ [Notify: schedule cancelled] → (Cancelled)
 ```
 
 ## What each feature looks like in code
@@ -152,6 +156,7 @@ feedback-process: (message OrderDelivered, key orderId) → (timer: askAfter) �
 | Customer feedback: a message start event whose correlation key allows one instance per order, a receive task with a boundary timer, a DMN result that picks the way, one process starting another through the app | `feedback-process.bpmn`, `feedback-followup.dmn`, `workers/FeedbackWorker.java` |
 | Model check: the app's BPMN and DMN read as XML and checked against its own job workers (found by classpath scanning for `@JobWorker`) | `process/ModelCheck.java` |
 | Customer tracking page: a public page whose link is signed with an HMAC of the order id, so it needs no login and no account | `tracking/OrderTracking.java`, `static/track.html` |
+| Scheduled order: a timer with an absolute date from a variable, an event-based gateway with a cancel message, and a BPMN error caught by an error boundary event | `scheduled-order.bpmn`, `workers/ScheduledOrderWorker.java` |
 | User task wait times: typical and 90th percentile time per kind of task and per person, from the user task search | `process/TaskTimes.java` |
 | Change history: a Spring MVC interceptor writes every POST, PUT, PATCH and DELETE after the answer | `activity/ActivityLog.java` |
 | Customer segments (RFM): recency, frequency and spend scored in fifths of the customers | `customers/CustomerSegments.java` |
@@ -287,6 +292,7 @@ Open **http://localhost:8081/** and log in when the browser asks (`api` / `api-s
 - **export orders as CSV** for a spreadsheet, filtered like the order list but over every order in the database (Orders tab)
 - open **one customer**: everything they ordered, spent, returned and asked, where their running orders are now, and the messages they got (click an e-mail address, or **Customers…** in the Orders tab)
 - see **what is deployed** in Camunda, whether it is still the file this app ships, and read or download any version (Ops tab)
+- **schedule an order** for later and cancel it until then: **Place later** in the order form
 - see **how long people take** with their tasks, per kind of task and per person: **Wait times** in the Tasks tab
 - see **who changed what**: every change made through the API or the dashboard, in the **Ops** tab
 - sort customers into **segments** (Champions, Loyal, New, At risk, Lost, …) by when, how often and how much they bought: **Customers…** in the Orders tab
@@ -617,6 +623,17 @@ After every delivered order the customer is asked how it went. This is **feedbac
 5. An apology creates a single-use code `SORRY-<order>` for 10% off, valid 60 days. A case opens a support case for the order, which starts **support-case**: the agent sees it in the Support tab. If the order already has an open case, that one is used.
 
 The Support tab shows the stars given, the answer rate and the follow-ups. A rating can be given once (409 after that, or when the time is over).
+
+## Scheduled orders
+
+**Place later** in the order form (`POST /scheduled-orders` with `placeAt` and the same `order` body as `POST /orders`) keeps the order and lets Camunda place it at that time. Each one is an instance of **scheduled-order**:
+
+1. **Notify customer: order scheduled.** The order is checked right away, like `POST /orders` does (a recalled product or an unknown code is 400 now, not later).
+2. An **event-based gateway** waits for whichever comes first: the **timer** `timeDate = placeAt` (an absolute date from a variable: the engine keeps the wait, a restart of the app changes nothing), or the message **ScheduledOrderCancelled** keyed by `scheduleId` (`POST /scheduled-orders/{id}/cancel`, 202; 409 once the time has come or it has ended).
+3. **Place the order** checks it again, because things change: a product may have been recalled or a code used up. Then it places it like `POST /orders`, with source `scheduled`. If it can't, the worker throws the **BPMN error** `PLACE_REFUSED` and an **error boundary event** takes the other way: the customer is told why. That's a business outcome, not an incident.
+4. Placing twice is safe: the order id is chosen and saved before placing, and an order that already has a process instance isn't placed again.
+
+`placeAt` must be at least 10 seconds and at most a year ahead. The Orders tab lists the waiting ones above the table, with **Cancel**, and those that ended in the last hour. `GET /scheduled-orders` gives the waiting ones (soonest first) and the latest that ended.
 
 ## User task wait times
 
@@ -1163,6 +1180,10 @@ The first order is placed right away. Requests are messages correlated by `subsc
 | `GET /fraud/blocklist` | The blocklist, with the configured domains first | 200 |
 | `POST /fraud/blocklist` | Add an entry: `{"value": "example.com", "action": "BLOCK", "reason": "chargebacks", "days": 30}` (`FLAG` puts it on watch; no `days`: until removed) | 201, 400, 409 if it is there |
 | `DELETE /fraud/blocklist/{id}` | Remove an entry | 204, 404 |
+| `POST /scheduled-orders` | Places `order` (the body of `POST /orders`) at `placeAt` (10 s to a year ahead) | 201, 400 |
+| `GET /scheduled-orders?limit=20` | How many wait, the next ones, and the latest that were placed, refused or cancelled | 200, 400 |
+| `GET /scheduled-orders/{id}` | One scheduled order: status, order id once placed, reason when refused | 200, 404 |
+| `POST /scheduled-orders/{id}/cancel` | Cancels it before its time (message `ScheduledOrderCancelled`) | 202, 404, 409 |
 | `GET /ops/task-times?days=7` | User task wait times of the last `days` (1-90): per kind of task and per person | 200, 400 |
 | `GET /activity?q=&user=&failed=false&before=&limit=50` | The change history, newest first: `{"entries": [...], "more"}` | 200, 400 |
 | `GET /customers/segments?days=365&members=10` | Customers by recency, frequency and spend: per segment the count, spend, share and the customers who spent the most | 200, 400 |

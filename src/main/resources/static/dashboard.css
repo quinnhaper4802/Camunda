@@ -732,3 +732,8 @@ a.button { display: inline-flex; align-items: center; padding: 6px 12px; border:
 .seg-card:disabled { opacity: .55; }
 .seg-name { font-weight: 600; }
 .seg-count { font-size: 20px; font-variant-numeric: tabular-nums; }
+.sched-box { padding: 4px 14px 8px; border-bottom: 1px solid var(--border); }
+.sched-box h3 { margin: 6px 0 2px; }
+.sched-box p { margin: 0 0 4px; }
+.field-inline { display: grid; gap: 4px; margin: 10px 0 0; }
+.field-inline input { max-width: 260px; }

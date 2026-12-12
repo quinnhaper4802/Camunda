@@ -23,7 +23,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class Outbox {
 
   private static final Logger LOG = LoggerFactory.getLogger(Outbox.class);
-  public static final Set<String> SUBJECTS = Set.of("ORDER", "RETURN", "SUBSCRIPTION", "CASE", "WAITLIST", "FEEDBACK");
+  public static final Set<String> SUBJECTS = Set.of("ORDER", "RETURN", "SUBSCRIPTION", "CASE", "WAITLIST", "FEEDBACK", "SCHEDULE");
 
   private final NotificationRepository repository;
 

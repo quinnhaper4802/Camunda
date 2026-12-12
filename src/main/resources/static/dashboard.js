@@ -4799,6 +4799,15 @@ async function submitOrder(event) {
   const button = $("submitOrder");
   button.disabled = true;
   try {
+    const later = $("fPlaceAt").value;
+    if (later) {
+      const s = await api("/scheduled-orders", { method: "POST", body: { placeAt: new Date(later).toISOString(), order: body } });
+      $("orderDialog").close();
+      $("fPlaceAt").value = "";
+      toast(`Scheduled ${s.scheduleId} for ${dateTime.format(new Date(s.placeAt))}`);
+      loadScheduled();
+      return;
+    }
     const order = await api("/orders", { method: "POST", body });
     $("orderDialog").close();
     toast(`Order ${order.orderId} placed`);
@@ -4806,13 +4815,56 @@ async function submitOrder(event) {
     select(order.orderId);
   } catch (e) {
     if (e.status === 400 && e.data && e.data.errors) {
-      showFormErrors(Object.entries(e.data.errors).map(([field, msg]) => `${field}: ${msg}`));
+      showFormErrors(Object.entries(e.data.errors).map(([field, msg]) => `${field.replace(/^order\./, "")}: ${msg}`));
     } else {
       showFormErrors([e.message]);
     }
   } finally {
     button.disabled = false;
   }
+}
+
+// ---------- Scheduled orders ----------
+
+const SCHED_STATUS = { SCHEDULED: ["waiting", "info"], PLACED: ["placed", "ok"], REFUSED: ["not placed", "bad"], CANCELLED: ["cancelled", ""] };
+
+function loadScheduled() {
+  api("/scheduled-orders?limit=10").then(renderScheduled).catch(() => {});
+}
+
+function renderScheduled(r) {
+  const hour = Date.now() - 3600000;
+  const recent = r.latest.filter((s) => new Date(s.updatedAt).getTime() > hour).slice(0, 3);
+  $("schedBox").hidden = !r.upcoming.length && !recent.length;
+  const line = (s) => {
+    const [label, tone] = SCHED_STATUS[s.status] || [s.status, ""];
+    return `<li><span><strong>${escapeHtml(s.scheduleId)}</strong> ${customerLink(s.customerEmail)} · ${eur.format(s.amount)}
+        <span class="badge ${tone}">${label}</span>${s.reason && s.status === "REFUSED" ? ` <span class="small bad-text">${escapeHtml(s.reason)}</span>` : ""}</span>
+      <span class="muted small">${s.status === "SCHEDULED" ? `at ${escapeHtml(dateTime.format(new Date(s.placeAt)))} (${escapeHtml(until(s.placeAt))})` : escapeHtml(ago(s.updatedAt))}
+        ${s.orderId && s.status === "PLACED" ? `<button type="button" class="link" data-sched-order="${escapeHtml(s.orderId)}">${escapeHtml(s.orderId)}</button>` : ""}
+        ${s.status === "SCHEDULED" ? `<button type="button" class="link" data-sched-cancel="${escapeHtml(s.scheduleId)}">Cancel</button>` : ""}</span></li>`;
+  };
+  $("schedList").innerHTML = r.upcoming.map(line).join("") + recent.map(line).join("")
+    + (r.scheduled > r.upcoming.length ? `<li class="muted small">and ${count.format(r.scheduled - r.upcoming.length)} more waiting</li>` : "");
+}
+
+/** "in 5 min" for a moment ahead. */
+function until(iso) {
+  const ms = new Date(iso).getTime() - Date.now();
+  return ms <= 0 ? "now" : `in ${duration(Math.round(ms / 1000) * 1000)}`;
+}
+
+function scheduledClick(e) {
+  const open = e.target.closest("[data-sched-order]");
+  if (open) { select(open.dataset.schedOrder); return; }
+  const cancel = e.target.closest("[data-sched-cancel]");
+  if (!cancel) return;
+  const id = cancel.dataset.schedCancel;
+  if (!confirm(`Cancel scheduled order ${id}? Nothing will be ordered.`)) return;
+  cancel.disabled = true;
+  api(`/scheduled-orders/${encodeURIComponent(id)}/cancel`, { method: "POST" })
+    .then(() => { toast(`Cancel sent for ${id}`); setTimeout(loadScheduled, 2000); })
+    .catch((err) => { cancel.disabled = false; toast(err.message, true); });
 }
 
 // ---------- Wiring ----------
@@ -5180,6 +5232,9 @@ function init() {
   setInterval(() => { if (!document.hidden) { if (state.view === "ops") loadAlerts(); else loadAlertCount(); } }, 15000);
   // The heatmap asks Camunda for statistics of every version: refresh it less often, and only while it's shown
   setInterval(() => { if (state.view === "heatmap" && !document.hidden) loadHeatmap(false); }, HEAT_REFRESH_MS);
+  $("schedList").addEventListener("click", scheduledClick);
+  loadScheduled();
+  setInterval(() => { if (state.view === "orders" && !document.hidden) loadScheduled(); }, 15000);
   setInterval(() => { if (state.view === "tasks" && !document.hidden && !document.activeElement.closest("#taskRows")) loadTasks(); }, 10000);
 }
 
