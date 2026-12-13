@@ -1,0 +1,91 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+                  xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+                  xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
+                  xmlns:zeebe="http://camunda.org/schema/zeebe/1.0"
+                  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                  xmlns:modeler="http://camunda.org/schema/modeler/1.0"
+                  id="Definitions_WebhookDelivery"
+                  targetNamespace="http://example.com/orders"
+                  exporter="Camunda Modeler" exporterVersion="5.40.0"
+                  modeler:executionPlatform="Camunda Cloud" modeler:executionPlatformVersion="8.8.0">
+  <!--
+    One instance per event and webhook endpoint. Started by the app for every customer message an endpoint wants.
+
+    Patterns shown:
+    - RETRIES MODELLED IN BPMN instead of job retries: the worker reports how the attempt went, a gateway decides,
+      a TIMER with a duration from a variable (=retryAfter: exponential backoff) waits, and the flow LOOPS BACK.
+      Each attempt is visible in Operate, and a receiver that is down never turns into an incident.
+    - A GATEWAY WITH A DEFAULT FLOW: whatever isn't "delivered" or "try again" gives up.
+  -->
+  <bpmn:process id="webhook-delivery" name="Webhook delivery" isExecutable="true">
+    <bpmn:startEvent id="StartEvent_Queued" name="Delivery queued">
+      <bpmn:outgoing>Flow_Start_Deliver</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:serviceTask id="Task_Deliver" name="Send the webhook">
+      <bpmn:documentation>POSTs the event as JSON, signed with the endpoint's secret (X-Webhook-Signature: sha256=HMAC of the body). Never fails because of the receiver: the answer goes into delivered, retryable (no answer, 5xx, 408, 429), attempt and retryAfter (2, 4, 8... seconds, at most 60), and the gateway decides. The job's own retries are only for the app's problems.</bpmn:documentation>
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="webhook-deliver" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_Start_Deliver</bpmn:incoming>
+      <bpmn:incoming>Flow_Backoff_Deliver</bpmn:incoming>
+      <bpmn:outgoing>Flow_Deliver_Check</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:exclusiveGateway id="Gateway_Delivered" name="Delivered?" default="Flow_GiveUp">
+      <bpmn:incoming>Flow_Deliver_Check</bpmn:incoming>
+      <bpmn:outgoing>Flow_Delivered</bpmn:outgoing>
+      <bpmn:outgoing>Flow_TryAgain</bpmn:outgoing>
+      <bpmn:outgoing>Flow_GiveUp</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:endEvent id="End_Delivered" name="Delivered">
+      <bpmn:incoming>Flow_Delivered</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:intermediateCatchEvent id="Timer_Backoff" name="Wait retryAfter">
+      <bpmn:incoming>Flow_TryAgain</bpmn:incoming>
+      <bpmn:outgoing>Flow_Backoff_Deliver</bpmn:outgoing>
+      <bpmn:timerEventDefinition id="TimerEventDefinition_Backoff"><bpmn:timeDuration xsi:type="bpmn:tFormalExpression">=retryAfter</bpmn:timeDuration></bpmn:timerEventDefinition>
+    </bpmn:intermediateCatchEvent>
+    <bpmn:serviceTask id="Task_GiveUp" name="Record: gave up">
+      <bpmn:documentation>Marks the delivery failed: out of attempts (maxAttempts), or an answer that waiting won't change (4xx).</bpmn:documentation>
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="webhook-give-up" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_GiveUp</bpmn:incoming>
+      <bpmn:outgoing>Flow_GaveUp_End</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:endEvent id="End_GaveUp" name="Gave up">
+      <bpmn:incoming>Flow_GaveUp_End</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="Flow_Start_Deliver" sourceRef="StartEvent_Queued" targetRef="Task_Deliver" />
+    <bpmn:sequenceFlow id="Flow_Deliver_Check" sourceRef="Task_Deliver" targetRef="Gateway_Delivered" />
+    <bpmn:sequenceFlow id="Flow_Delivered" name="yes" sourceRef="Gateway_Delivered" targetRef="End_Delivered">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=delivered</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_TryAgain" name="no, try again" sourceRef="Gateway_Delivered" targetRef="Timer_Backoff">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=not(delivered) and retryable and attempt &lt; maxAttempts</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_Backoff_Deliver" sourceRef="Timer_Backoff" targetRef="Task_Deliver" />
+    <bpmn:sequenceFlow id="Flow_GiveUp" name="no, give up" sourceRef="Gateway_Delivered" targetRef="Task_GiveUp" />
+    <bpmn:sequenceFlow id="Flow_GaveUp_End" sourceRef="Task_GiveUp" targetRef="End_GaveUp" />
+  </bpmn:process>
+
+  <bpmndi:BPMNDiagram id="BPMNDiagram_WebhookDelivery">
+    <bpmndi:BPMNPlane id="BPMNPlane_WebhookDelivery" bpmnElement="webhook-delivery">
+      <bpmndi:BPMNShape id="StartEvent_Queued_di" bpmnElement="StartEvent_Queued"><dc:Bounds x="172" y="222" width="36" height="36" /><bpmndi:BPMNLabel><dc:Bounds x="142" y="265" width="96" height="27" /></bpmndi:BPMNLabel></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_Deliver_di" bpmnElement="Task_Deliver"><dc:Bounds x="260" y="200" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Gateway_Delivered_di" bpmnElement="Gateway_Delivered" isMarkerVisible="true"><dc:Bounds x="415" y="215" width="50" height="50" /><bpmndi:BPMNLabel><dc:Bounds x="470" y="265" width="60" height="27" /></bpmndi:BPMNLabel></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="End_Delivered_di" bpmnElement="End_Delivered"><dc:Bounds x="532" y="222" width="36" height="36" /><bpmndi:BPMNLabel><dc:Bounds x="502" y="265" width="96" height="27" /></bpmndi:BPMNLabel></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Timer_Backoff_di" bpmnElement="Timer_Backoff"><dc:Bounds x="422" y="342" width="36" height="36" /><bpmndi:BPMNLabel><dc:Bounds x="392" y="385" width="96" height="27" /></bpmndi:BPMNLabel></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_GiveUp_di" bpmnElement="Task_GiveUp"><dc:Bounds x="500" y="60" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="End_GaveUp_di" bpmnElement="End_GaveUp"><dc:Bounds x="662" y="82" width="36" height="36" /><bpmndi:BPMNLabel><dc:Bounds x="632" y="125" width="96" height="27" /></bpmndi:BPMNLabel></bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Flow_Start_Deliver_di" bpmnElement="Flow_Start_Deliver"><di:waypoint x="208" y="240" /><di:waypoint x="260" y="240" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Deliver_Check_di" bpmnElement="Flow_Deliver_Check"><di:waypoint x="360" y="240" /><di:waypoint x="415" y="240" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Delivered_di" bpmnElement="Flow_Delivered"><di:waypoint x="465" y="240" /><di:waypoint x="532" y="240" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_TryAgain_di" bpmnElement="Flow_TryAgain"><di:waypoint x="440" y="265" /><di:waypoint x="440" y="342" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Backoff_Deliver_di" bpmnElement="Flow_Backoff_Deliver"><di:waypoint x="422" y="360" /><di:waypoint x="310" y="360" /><di:waypoint x="310" y="280" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_GiveUp_di" bpmnElement="Flow_GiveUp"><di:waypoint x="440" y="215" /><di:waypoint x="440" y="100" /><di:waypoint x="500" y="100" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_GaveUp_End_di" bpmnElement="Flow_GaveUp_End"><di:waypoint x="600" y="100" /><di:waypoint x="662" y="100" /></bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

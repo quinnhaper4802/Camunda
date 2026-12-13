@@ -38,6 +38,8 @@ public class SecurityConfig {
             .requestMatchers("/actuator/health/**", "/actuator/info", "/error").permitAll()
             // The customer's tracking page: the link is signed, so it needs no login (OrderTracking)
             .requestMatchers(org.springframework.http.HttpMethod.GET, "/track.html", "/track.js", "/track.css", "/track/*").permitAll()
+            // The built-in webhook test receiver: called by the app's webhook sender, like any receiver (TestReceiver)
+            .requestMatchers(org.springframework.http.HttpMethod.POST, "/webhook-test/*").permitAll()
             .anyRequest().authenticated()) // includes the dashboard: the browser asks for the login
         .httpBasic(Customizer.withDefaults());
     return http.build();

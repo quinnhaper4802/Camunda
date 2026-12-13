@@ -34,9 +34,9 @@ public class ActivityLog {
 
   private static final Logger LOG = LoggerFactory.getLogger(ActivityLog.class);
   private static final Set<String> WRITES = Set.of("POST", "PUT", "PATCH", "DELETE");
-  /** POSTs that only read or try something: they change nothing. */
+  /** POSTs that only read or try something, or the webhook test receiver: they change nothing of the shop. */
   static final Set<String> READS = Set.of("/ops/alerts/check", "/ops/decisions/{decisionId}/try", "/orders/notes/count",
-      "/orders/import/check", "/promotions/quote", "/shipping/quote", "/orders/tags/find");
+      "/orders/import/check", "/promotions/quote", "/shipping/quote", "/orders/tags/find", "/webhook-test/{name}");
 
   public record Entry(long id, Instant at, String user, String method, String pattern, String path, String subject,
       String action, int status, int millis, String client) {

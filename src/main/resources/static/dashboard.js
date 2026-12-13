@@ -1927,6 +1927,7 @@ function loadOps() {
   loadModelCheck();
   loadBlocklist();
   loadActivity();
+  loadWebhooks();
   loadBulk();
   loadJobs();
   loadMessages();
@@ -2096,6 +2097,57 @@ function renderModelCheck(r) {
 }
 
 // ---------- Ops: fraud blocklist ----------
+
+// ---------- Outgoing webhooks ----------
+
+const WH_STATUS = { PENDING: ["trying", "info"], DELIVERED: ["delivered", "ok"], FAILED: ["gave up", "bad"] };
+
+function loadWebhooks() {
+  $("whTestUrl").textContent = `${location.origin}/webhook-test/demo?failFirst=2`;
+  Promise.all([api("/webhooks"), api("/webhooks/deliveries?limit=15")]).then(([endpoints, deliveries]) => renderWebhooks(endpoints, deliveries))
+    .catch((e) => { $("whBody").innerHTML = `<p class="small bad-text">${escapeHtml(e.message)}</p>`; });
+}
+
+function renderWebhooks(endpoints, deliveries) {
+  const n = (v) => count.format(v || 0);
+  const active = endpoints.filter((e) => e.active);
+  $("whBody").innerHTML = (active.length ? `<ul class="cust-list">${active.map((e) => `<li>
+      <span><code>${escapeHtml(e.url)}</code> <span class="muted small">${e.events.includes("*") ? "all messages" : escapeHtml(e.events.join(", "))}</span></span>
+      <span class="small">${n(e.deliveries.DELIVERED)} delivered${e.deliveries.PENDING ? `, ${n(e.deliveries.PENDING)} trying` : ""}${e.deliveries.FAILED ? `, <span class="bad-text">${n(e.deliveries.FAILED)} gave up</span>` : ""}
+        <button type="button" class="link" data-wh-stop="${escapeHtml(e.endpointId)}">Stop</button></span></li>`).join("")}</ul>`
+      : `<p class="muted small">No webhooks yet.</p>`)
+    + (deliveries.length ? `<div class="table-wrap"><table class="small">
+      <thead><tr><th>Event</th><th>About</th><th>State</th><th class="num">Attempts</th><th>Last answer</th><th>When</th></tr></thead>
+      <tbody>${deliveries.map((d) => { const [label, tone] = WH_STATUS[d.status]; return `<tr>
+        <td><code>${escapeHtml(d.event)}</code></td>
+        <td>${d.subjectType === "ORDER" ? `<button type="button" class="link" data-wh-order="${escapeHtml(d.subjectId)}">${escapeHtml(d.subjectId)}</button>` : escapeHtml(d.subjectId)}</td>
+        <td><span class="badge ${tone}">${label}</span></td><td class="num">${n(d.attempts)}</td>
+        <td>${d.lastStatusCode ? escapeHtml(String(d.lastStatusCode)) : ""}${d.lastError ? `<span class="sub">${escapeHtml(d.lastError)}</span>` : ""}</td>
+        <td>${escapeHtml(ago(d.createdAt))}</td></tr>`; }).join("")}</tbody></table></div>` : "");
+}
+
+async function addWebhook(event) {
+  event.preventDefault();
+  const events = $("whEvents").value.split(",").map((s) => s.trim()).filter(Boolean);
+  try {
+    const e = await api("/webhooks", { method: "POST", body: { url: $("whUrl").value.trim(), events } });
+    $("whUrl").value = "";
+    $("whEvents").value = "";
+    $("whSecret").hidden = false;
+    $("whSecret").innerHTML = `Added ${escapeHtml(e.endpointId)}. Its signing secret, shown only now: <code>${escapeHtml(e.secret)}</code>. The receiver checks <code>X-Webhook-Signature: sha256=HMAC-SHA256(secret, body)</code>.`;
+    loadWebhooks();
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+function webhooksClick(e) {
+  const order = e.target.closest("[data-wh-order]");
+  if (order) { showView("orders"); select(order.dataset.whOrder); return; }
+  const stop = e.target.closest("[data-wh-stop]");
+  if (!stop || !confirm("Stop sending to this URL? Deliveries under way still finish.")) return;
+  api(`/webhooks/${encodeURIComponent(stop.dataset.whStop)}`, { method: "DELETE" }).then(loadWebhooks).catch((err) => toast(err.message, true));
+}
 
 // ---------- Change history ----------
 
@@ -4995,6 +5047,8 @@ function init() {
   $("blBody").addEventListener("click", blocklistClick);
   $("actSearch").addEventListener("input", () => { clearTimeout(state.activityTimer); state.activityTimer = setTimeout(() => loadActivity(), 250); });
   $("actFailed").addEventListener("change", () => loadActivity());
+  $("whForm").addEventListener("submit", addWebhook);
+  $("whBody").addEventListener("click", webhooksClick);
   $("actMore").addEventListener("click", () => loadActivity(true));
   $("actBody").addEventListener("click", (e) => {
     const b = e.target.closest("[data-act-order]");

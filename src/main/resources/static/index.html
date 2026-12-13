@@ -753,6 +753,17 @@
         <div id="actBody"><p class="muted small">Loading…</p></div>
         <button type="button" id="actMore" hidden>Older changes</button>
       </div>
+      <div class="alerts-box webhooks">
+        <h2 class="panel-title">Outgoing webhooks</h2>
+        <p class="muted small">Every customer message (order completed, cancelled, shipped…) can go to your own URL as a signed JSON POST. Each one is a <strong>webhook-delivery</strong> instance: it tries, waits 2, 4, 8… seconds and tries again, and gives up after a few attempts. To try it, use the built-in receiver: <code id="whTestUrl"></code> (<code>failFirst=2</code> answers 503 twice).</p>
+        <form id="whForm" class="bl-form" novalidate>
+          <input id="whUrl" maxlength="500" placeholder="https://example.com/hooks/orders" aria-label="URL" autocomplete="off" spellcheck="false">
+          <input id="whEvents" maxlength="300" placeholder="ORDER_COMPLETED, ORDER_CANCELLED (empty: all)" aria-label="Events" autocomplete="off" spellcheck="false">
+          <button type="submit">Add</button>
+        </form>
+        <p class="small" id="whSecret" hidden></p>
+        <div id="whBody"></div>
+      </div>
       <div class="panel-head">
         <div>
           <h2 class="panel-title">Process versions</h2>

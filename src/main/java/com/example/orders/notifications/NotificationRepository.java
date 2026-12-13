@@ -10,6 +10,9 @@ public interface NotificationRepository extends JpaRepository<NotificationEntity
 
   Optional<NotificationEntity> findByJobKey(long jobKey);
 
+  /** For the outgoing webhooks: the messages sent since a moment, oldest first. */
+  List<NotificationEntity> findBySentAtGreaterThanEqualOrderBySentAtAsc(java.time.Instant since, Pageable pageable);
+
   List<NotificationEntity> findBySubjectTypeAndSubjectIdOrderBySentAtAsc(String subjectType, String subjectId);
 
   List<NotificationEntity> findAllByOrderBySentAtDesc(Pageable pageable);

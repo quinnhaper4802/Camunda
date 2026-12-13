@@ -841,7 +841,7 @@ Approve-Order $rp3 "Checked after the re-run" | Out-Null
 # PowerShell 5.1 hands a JSON array over as one object: unroll it
 $procs = @(Invoke-RestMethod -Uri "$BaseUrl/ops/processes" -Headers $auth | ForEach-Object { $_ })
 $op = $procs | Where-Object { $_.processId -eq "order-process" } | Select-Object -First 1
-Check "process versions: every app process, newest version listed" ($procs.Count -eq 11 -and $op.latestVersion -ge 1 -and @($op.versions | Where-Object { $_.version -eq $op.latestVersion }).Count -eq 1)
+Check "process versions: every app process, newest version listed" ($procs.Count -eq 12 -and $op.latestVersion -ge 1 -and @($op.versions | Where-Object { $_.version -eq $op.latestVersion }).Count -eq 1)
 $x = Post-Support "/ops/migrations" @{ processId = "order-process"; fromVersion = $op.latestVersion }
 Check "migrating from the newest version: 409" ($x.code -eq 409)
 Check "a migration batch is capped: 400" ((Post-Support "/ops/migrations" @{ processId = "order-process"; fromVersion = 1; limit = 500 }).code -eq 400)
@@ -2186,6 +2186,21 @@ $scGone = $null
 for ($i = 0; $i -lt 20; $i++) { Start-Sleep -Seconds 1; $scGone = Invoke-RestMethod -Uri "$BaseUrl/scheduled-orders/$($scLater.scheduleId)" -Headers $auth; if ($scGone.status -ne "SCHEDULED") { break } }
 Check "cancelled before its time: no order, a second cancel is 409; too soon is 400" ([int]$scC.StatusCode -eq 202 -and $scGone.status -eq "CANCELLED" -and -not $scGone.orderId -and (Get-StatusCode POST "$BaseUrl/scheduled-orders/$($scLater.scheduleId)/cancel") -eq 409 -and (Get-StatusCode POST "$BaseUrl/scheduled-orders" (@{ placeAt = (Get-Date).ToUniversalTime().ToString("o"); order = @{ customerEmail = $scEmail; amount = 5; items = $item } } | ConvertTo-Json -Depth 6)) -eq 400)
 if ($scDone.orderId) { Wait-Order $scDone.orderId { param($o) Has-Step $o "ReceiveTask_AwaitDelivery" } | Out-Null; Post-Action $scDone.orderId "delivery-confirmed" }
+
+Write-Host "`n79. Outgoing webhooks (webhook-delivery)"
+$whName = "e2e-$(Get-Random)"
+$wh = Invoke-RestMethod -Method Post -Uri "$BaseUrl/webhooks" -Headers $auth -ContentType "application/json" -Body (@{ url = "$BaseUrl/webhook-test/$whName`?failFirst=2"; events = @("ORDER_COMPLETED") } | ConvertTo-Json)
+Check "a webhook is added with a secret shown once; bad URLs are 400" ($wh.secret.Length -eq 48 -and $wh.events -contains "ORDER_COMPLETED" -and @(Invoke-RestMethod -Uri "$BaseUrl/webhooks" -Headers $auth | ForEach-Object { $_ } | Where-Object { $_.endpointId -eq $wh.endpointId -and -not $_.secret }).Count -eq 1 -and (Get-StatusCode POST "$BaseUrl/webhooks" (@{ url = "ftp://x.example/y" } | ConvertTo-Json)) -eq 400)
+$whOrder = New-Order @{ customerEmail = "webhook-$(Get-Random)@example.com"; amount = 23; items = $item }
+Wait-Order $whOrder { param($o) Has-Step $o "ReceiveTask_AwaitDelivery" } | Out-Null
+Post-Action $whOrder "delivery-confirmed"
+Wait-Order $whOrder { param($o) $o.order.status -eq "COMPLETED" } | Out-Null
+$whD = $null
+for ($i = 0; $i -lt 45; $i++) { Start-Sleep -Seconds 1; $whD = Invoke-RestMethod -Uri "$BaseUrl/webhooks/deliveries?endpointId=$($wh.endpointId)" -Headers $auth | ForEach-Object { $_ } | Where-Object { $_.subjectId -eq $whOrder } | Select-Object -First 1; if ($whD -and $whD.status -ne "PENDING") { break } }
+$whGot = @(Invoke-RestMethod -Uri "$BaseUrl/webhook-test/$whName" -Headers $auth | ForEach-Object { $_ })
+Check "the completed order reaches the URL: two 503s, waits, then delivered on attempt 3" ($whD.status -eq "DELIVERED" -and $whD.attempts -eq 3 -and $whD.event -eq "ORDER_COMPLETED" -and $whD.processInstanceKey -and $whGot.Count -eq 3 -and @($whGot | Where-Object { $_.answered -eq 503 }).Count -eq 2 -and @($whGot | Where-Object { -not $_.signed }).Count -eq 0)
+$whBody = ($whGot | Where-Object { $_.answered -eq 204 } | Select-Object -First 1).body
+Check "only the events it wants, signed body without the e-mail; stopping it is 204" ($whBody -match '"event":"ORDER_COMPLETED"' -and $whBody -notmatch "@example.com" -and @($whGot | Where-Object { $_.event -ne "ORDER_COMPLETED" }).Count -eq 0 -and (Get-StatusCode DELETE "$BaseUrl/webhooks/$($wh.endpointId)") -eq 204)
 
 Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc repairs=$rp1,$rp2,$rp3 heatmap=$hm1 shipping=$sc1 photos=$phRet bulk=$bk1,$bk2,$bk3 tasks=$tk1 rates=$rtOrder messages=$msgOrder variables=$varOrder path=$pathOrder outbox=$nbOrder find=$fdOrder incidents=$icOrder"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."
