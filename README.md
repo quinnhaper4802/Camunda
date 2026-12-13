@@ -113,6 +113,10 @@ scheduled-order:  (order scheduled) → [Notify: order scheduled] → <event-bas
                      │        └─(error PLACE_REFUSED, boundary)→ [Notify: could not place] → (Not placed)
                      └─(message ScheduledOrderCancelled, key scheduleId)→ [Notify: schedule cancelled] → (Cancelled)
 
+ops-digest:       (every day at 07:00 UTC | message OpsDigestRequested) → [Collect the figures] → <Needs attention?>
+                     ├─ yes → [Send: needs attention] → (On-call told)
+                     └─ no (default) → [Send: all quiet] → (Digest sent)
+
 stock-count:      (count started) → [Count the shelf] (user task, parallel multi-instance: one per product) ──(boundary timer: countWithin)→ [Record: expired] → (Count expired)
                      → [Compare with the books] → <Differences?>
                           ├─ none → [Record: stock matches] → (Stock matches)
@@ -169,6 +173,7 @@ webhook-delivery: (delivery queued) → [Send the webhook] → <Delivered?>
 | Customer feedback: a message start event whose correlation key allows one instance per order, a receive task with a boundary timer, a DMN result that picks the way, one process starting another through the app | `feedback-process.bpmn`, `feedback-followup.dmn`, `workers/FeedbackWorker.java` |
 | Model check: the app's BPMN and DMN read as XML and checked against its own job workers (found by classpath scanning for `@JobWorker`) | `process/ModelCheck.java` |
 | Customer tracking page: a public page whose link is signed with an HMAC of the order id, so it needs no login and no account | `tracking/OrderTracking.java`, `static/track.html` |
+| Daily ops digest: a timer start event with a cron expression next to a message start event, and one job type behind two tasks told apart by a task header | `ops-digest.bpmn`, `digest/OpsDigests.java` |
 | Stock count: a parallel multi-instance user task (one per product) with local variables from input mappings and an output collection, an interrupting boundary timer on the multi-instance body, a manager's user task only when a gateway says so | `stock-count.bpmn`, `stockcount/StockCounts.java` |
 | Outgoing webhooks: retries modelled in BPMN (a gateway on the worker's result, a timer with a duration from a variable for exponential backoff, a loop back) instead of job retries; HMAC-signed bodies | `webhook-delivery.bpmn`, `webhooks/Webhooks.java` |
 | Scheduled order: a timer with an absolute date from a variable, an event-based gateway with a cancel message, and a BPMN error caught by an error boundary event | `scheduled-order.bpmn`, `workers/ScheduledOrderWorker.java` |
@@ -307,6 +312,7 @@ Open **http://localhost:8081/** and log in when the browser asks (`api` / `api-s
 - **export orders as CSV** for a spreadsheet, filtered like the order list but over every order in the database (Orders tab)
 - open **one customer**: everything they ordered, spent, returned and asked, where their running orders are now, and the messages they got (click an e-mail address, or **Customers…** in the Orders tab)
 - see **what is deployed** in Camunda, whether it is still the file this app ships, and read or download any version (Ops tab)
+- get a **daily ops digest** every morning (orders, incidents, overdue tasks, low stock), or send it now (Ops tab)
 - run a **stock count**: one task per shelf, small differences corrected by themselves, big ones approved by a manager (Inventory tab)
 - send every customer message to **your own URL as a webhook**, signed, with retries: **Outgoing webhooks** in the Ops tab
 - **schedule an order** for later and cancel it until then: **Place later** in the order form
@@ -640,6 +646,13 @@ After every delivered order the customer is asked how it went. This is **feedbac
 5. An apology creates a single-use code `SORRY-<order>` for 10% off, valid 60 days. A case opens a support case for the order, which starts **support-case**: the agent sees it in the Support tab. If the order already has an open case, that one is used.
 
 The Support tab shows the stars given, the answer rate and the follow-ups. A rating can be given once (409 after that, or when the time is over).
+
+## Daily ops digest
+
+**ops-digest** starts by itself **every day at 07:00 UTC**: its timer start event has the cron expression `0 0 7 * * *` (seconds, minutes, hours, day, month, weekday), where stock-report uses an ISO 8601 interval (`R/PT5M`). A second start event, the message `OpsDigestRequested` without a correlation key, is **Send digest now** in the Ops tab (`POST /ops/digests`).
+
+1. **Collect the figures** counts since the last digest (at most a week; the first covers a day): orders placed, completed (with their totals) and failed; and as they are now: running orders, open incidents, open and overdue user tasks, products at their reorder level, webhook deliveries that gave up, stock counts waiting for a manager. It stores the digest once per process instance, so a job that comes again changes nothing.
+2. **Needs attention?** Each figure that needs someone becomes a line ("1 open incident (look at them in the Incidents tab)"). With any, **Send: needs attention**; without, **Send: all quiet**. Both tasks have the job type `ops-digest-send`; the task header `template` (`OPS_DIGEST_ATTENTION` or `OPS_DIGEST`) tells the worker which message to send, through the outbox to `APP_DIGEST_RECIPIENT`. Like every customer message, it also goes to the outgoing webhooks that want it.
 
 ## Stock counts
 
@@ -1227,6 +1240,9 @@ The first order is placed right away. Requests are messages correlated by `subsc
 | `GET /fraud/blocklist` | The blocklist, with the configured domains first | 200 |
 | `POST /fraud/blocklist` | Add an entry: `{"value": "example.com", "action": "BLOCK", "reason": "chargebacks", "days": 30}` (`FLAG` puts it on watch; no `days`: until removed) | 201, 400, 409 if it is there |
 | `DELETE /fraud/blocklist/{id}` | Remove an entry | 204, 404 |
+| `GET /ops/digests?limit=5` | The digest schedule and the latest digests: period, figures, what needs attention, the text sent | 200, 400 |
+| `GET /ops/digests/{id}` | One digest | 200, 404 |
+| `POST /ops/digests` | Sends a digest now (publishes `OpsDigestRequested`) | 202 |
 | `POST /stock-counts` | Starts a stock count of `skus` (none: every product that isn't recalled; at most 50) | 201, 400, 404 |
 | `GET /stock-counts?limit=5` | The latest counts with their lines: books, counted, difference, stock now | 200, 400 |
 | `GET /stock-counts/{id}` | One count | 200, 404 |
@@ -1482,6 +1498,7 @@ All settings are in `src/main/resources/application.yaml` and can be overridden 
 | `APP_STOCK_REPORT_SLOW_AFTER` | `1h` | The stock report lists a product with stock as "not selling" when nothing sold for this long |
 | `APP_STOCK_REPORT_KEEP` | `20` | How many stock reports to keep |
 | `APP_FRAUD_BLOCKED_DOMAINS` | `blocked.test` | E-mail domains whose orders are blocked (comma-separated) |
+| `APP_DIGEST_RECIPIENT` | `ops@example.com` | Who gets the daily ops digest |
 | `APP_STOCK_COUNT_APPROVE_FROM` | `5` | A stock count difference of this many units or more needs a manager |
 | `APP_STOCK_COUNT_WITHIN` | `PT8H` | How long the shelves of a stock count may take (ISO 8601 duration) |
 | `APP_WEBHOOKS_MAX_ATTEMPTS` | `5` | Attempts of one webhook delivery before it gives up |

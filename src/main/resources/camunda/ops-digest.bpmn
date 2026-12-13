@@ -1,0 +1,102 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+                  xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+                  xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
+                  xmlns:zeebe="http://camunda.org/schema/zeebe/1.0"
+                  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                  xmlns:modeler="http://camunda.org/schema/modeler/1.0"
+                  id="Definitions_OpsDigest"
+                  targetNamespace="http://example.com/orders"
+                  exporter="Camunda Modeler" exporterVersion="5.40.0"
+                  modeler:executionPlatform="Camunda Cloud" modeler:executionPlatformVersion="8.8.0">
+  <!--
+    The daily ops digest: one instance every morning, or on request.
+
+    Patterns shown:
+    - A TIMER START EVENT WITH A CRON EXPRESSION (stock-report uses an ISO 8601 repeating interval instead).
+    - Two START EVENTS on one process: the timer, and a message start for "send it now".
+    - ONE JOB TYPE, TWO TASKS: the task header "template" tells the worker which message to send.
+  -->
+  <bpmn:process id="ops-digest" name="Daily ops digest" isExecutable="true">
+    <bpmn:startEvent id="StartEvent_Daily" name="Every day at 07:00 UTC">
+      <bpmn:documentation>A timer start event with a cron expression (seconds minutes hours day month weekday, in UTC): Camunda starts a new instance every morning by itself.</bpmn:documentation>
+      <bpmn:outgoing>Flow_Daily_Collect</bpmn:outgoing>
+      <bpmn:timerEventDefinition id="TimerEventDefinition_Daily"><bpmn:timeCycle xsi:type="bpmn:tFormalExpression">0 0 7 * * *</bpmn:timeCycle></bpmn:timerEventDefinition>
+    </bpmn:startEvent>
+    <bpmn:startEvent id="StartEvent_Requested" name="Digest requested">
+      <bpmn:documentation>"Send digest now" (POST /ops/digests) publishes OpsDigestRequested without a correlation key: every publish starts an instance.</bpmn:documentation>
+      <bpmn:outgoing>Flow_Requested_Collect</bpmn:outgoing>
+      <bpmn:messageEventDefinition id="MessageEventDefinition_Requested" messageRef="Message_OpsDigestRequested" />
+    </bpmn:startEvent>
+    <bpmn:serviceTask id="Task_Collect" name="Collect the figures">
+      <bpmn:documentation>Counts orders placed, completed and failed since the last digest (at most a week; the first one covers a day), and now: running orders, open incidents, open and overdue user tasks, low products, webhook deliveries that gave up, stock counts waiting for a manager. Stores the digest once per instance. Outputs digestId and attention, the number of things to act on.</bpmn:documentation>
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="ops-digest-collect" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_Daily_Collect</bpmn:incoming>
+      <bpmn:incoming>Flow_Requested_Collect</bpmn:incoming>
+      <bpmn:outgoing>Flow_Collect_Check</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:exclusiveGateway id="Gateway_Attention" name="Needs attention?" default="Flow_AllQuiet">
+      <bpmn:incoming>Flow_Collect_Check</bpmn:incoming>
+      <bpmn:outgoing>Flow_NeedsAttention</bpmn:outgoing>
+      <bpmn:outgoing>Flow_AllQuiet</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:serviceTask id="Task_SendAttention" name="Send: needs attention">
+      <bpmn:documentation>Sends the digest to the ops recipient (APP_DIGEST_RECIPIENT) through the outbox, as OPS_DIGEST_ATTENTION. The same job type as "Send: all quiet": the task header picks the template.</bpmn:documentation>
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="ops-digest-send" retries="3" />
+        <zeebe:taskHeaders><zeebe:header key="template" value="OPS_DIGEST_ATTENTION" /></zeebe:taskHeaders>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_NeedsAttention</bpmn:incoming>
+      <bpmn:outgoing>Flow_Attention_End</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:endEvent id="End_OnCallTold" name="On-call told">
+      <bpmn:incoming>Flow_Attention_End</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:serviceTask id="Task_SendQuiet" name="Send: all quiet">
+      <bpmn:documentation>Sends the digest as OPS_DIGEST: nothing to act on.</bpmn:documentation>
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="ops-digest-send" retries="3" />
+        <zeebe:taskHeaders><zeebe:header key="template" value="OPS_DIGEST" /></zeebe:taskHeaders>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_AllQuiet</bpmn:incoming>
+      <bpmn:outgoing>Flow_Quiet_End</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:endEvent id="End_DigestSent" name="Digest sent">
+      <bpmn:incoming>Flow_Quiet_End</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="Flow_Daily_Collect" sourceRef="StartEvent_Daily" targetRef="Task_Collect" />
+    <bpmn:sequenceFlow id="Flow_Requested_Collect" sourceRef="StartEvent_Requested" targetRef="Task_Collect" />
+    <bpmn:sequenceFlow id="Flow_Collect_Check" sourceRef="Task_Collect" targetRef="Gateway_Attention" />
+    <bpmn:sequenceFlow id="Flow_NeedsAttention" name="yes" sourceRef="Gateway_Attention" targetRef="Task_SendAttention">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=attention &gt; 0</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_AllQuiet" name="no" sourceRef="Gateway_Attention" targetRef="Task_SendQuiet" />
+    <bpmn:sequenceFlow id="Flow_Attention_End" sourceRef="Task_SendAttention" targetRef="End_OnCallTold" />
+    <bpmn:sequenceFlow id="Flow_Quiet_End" sourceRef="Task_SendQuiet" targetRef="End_DigestSent" />
+  </bpmn:process>
+
+  <bpmn:message id="Message_OpsDigestRequested" name="OpsDigestRequested" />
+
+  <bpmndi:BPMNDiagram id="BPMNDiagram_OpsDigest">
+    <bpmndi:BPMNPlane id="BPMNPlane_OpsDigest" bpmnElement="ops-digest">
+      <bpmndi:BPMNShape id="StartEvent_Daily_di" bpmnElement="StartEvent_Daily"><dc:Bounds x="172" y="102" width="36" height="36" /><bpmndi:BPMNLabel><dc:Bounds x="145" y="145" width="90" height="27" /></bpmndi:BPMNLabel></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="StartEvent_Requested_di" bpmnElement="StartEvent_Requested"><dc:Bounds x="172" y="262" width="36" height="36" /><bpmndi:BPMNLabel><dc:Bounds x="145" y="305" width="90" height="27" /></bpmndi:BPMNLabel></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_Collect_di" bpmnElement="Task_Collect"><dc:Bounds x="270" y="160" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Gateway_Attention_di" bpmnElement="Gateway_Attention" isMarkerVisible="true"><dc:Bounds x="425" y="175" width="50" height="50" /><bpmndi:BPMNLabel><dc:Bounds x="470" y="215" width="80" height="14" /></bpmndi:BPMNLabel></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_SendAttention_di" bpmnElement="Task_SendAttention"><dc:Bounds x="530" y="80" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="End_OnCallTold_di" bpmnElement="End_OnCallTold"><dc:Bounds x="692" y="102" width="36" height="36" /><bpmndi:BPMNLabel><dc:Bounds x="665" y="145" width="90" height="27" /></bpmndi:BPMNLabel></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_SendQuiet_di" bpmnElement="Task_SendQuiet"><dc:Bounds x="530" y="240" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="End_DigestSent_di" bpmnElement="End_DigestSent"><dc:Bounds x="692" y="262" width="36" height="36" /><bpmndi:BPMNLabel><dc:Bounds x="665" y="305" width="90" height="27" /></bpmndi:BPMNLabel></bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Flow_Daily_Collect_di" bpmnElement="Flow_Daily_Collect"><di:waypoint x="208" y="120" /><di:waypoint x="240" y="120" /><di:waypoint x="240" y="200" /><di:waypoint x="270" y="200" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Requested_Collect_di" bpmnElement="Flow_Requested_Collect"><di:waypoint x="208" y="280" /><di:waypoint x="240" y="280" /><di:waypoint x="240" y="200" /><di:waypoint x="270" y="200" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Collect_Check_di" bpmnElement="Flow_Collect_Check"><di:waypoint x="370" y="200" /><di:waypoint x="425" y="200" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_NeedsAttention_di" bpmnElement="Flow_NeedsAttention"><di:waypoint x="450" y="175" /><di:waypoint x="450" y="120" /><di:waypoint x="530" y="120" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_AllQuiet_di" bpmnElement="Flow_AllQuiet"><di:waypoint x="450" y="225" /><di:waypoint x="450" y="280" /><di:waypoint x="530" y="280" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Attention_End_di" bpmnElement="Flow_Attention_End"><di:waypoint x="630" y="120" /><di:waypoint x="692" y="120" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Quiet_End_di" bpmnElement="Flow_Quiet_End"><di:waypoint x="630" y="280" /><di:waypoint x="692" y="280" /></bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

@@ -1928,6 +1928,7 @@ function loadOps() {
   loadBlocklist();
   loadActivity();
   loadWebhooks();
+  loadDigests();
   loadBulk();
   loadJobs();
   loadMessages();
@@ -2097,6 +2098,36 @@ function renderModelCheck(r) {
 }
 
 // ---------- Ops: fraud blocklist ----------
+
+// ---------- Daily digest ----------
+
+function loadDigests() {
+  api("/ops/digests?limit=4").then(renderDigests)
+    .catch((e) => { $("dgBody").innerHTML = `<p class="small bad-text">${escapeHtml(e.message)}</p>`; });
+}
+
+function renderDigests(r) {
+  if (!r.digests.length) { $("dgBody").innerHTML = `<p class="muted small">No digest yet: the first comes ${escapeHtml(r.schedule)}, or press "Send digest now".</p>`; return; }
+  const n = (v) => count.format(v);
+  const fig = (label, v, bad) => `<div class="dg-fig"><span class="dg-num${bad && v > 0 ? " bad-text" : ""}">${n(v)}</span><span class="muted small">${label}</span></div>`;
+  const [d, ...older] = r.digests;
+  const f = d.figures;
+  $("dgBody").innerHTML = `<p class="small"><strong>${escapeHtml(d.digestId)}</strong>
+      <span class="badge ${d.attention.length ? "warn" : "ok"}">${d.attention.length ? "needs attention" : "all quiet"}</span>
+      <span class="muted">${escapeHtml(d.trigger === "REQUESTED" ? `requested by ${d.requestedBy || "someone"}` : "scheduled")} · since ${escapeHtml(ago(d.periodFrom))} · ${d.sentAt ? `sent to ${escapeHtml(d.sentTo)}` : "not sent yet"}</span></p>
+    <div class="dg-figs">${fig("orders placed", f.ordersPlaced)}${fig("completed", f.ordersCompleted)}${fig("failed", f.ordersFailed, true)}${fig("running now", f.ordersRunning)}
+      ${fig("open incidents", f.openIncidents, true)}${fig("open user tasks", f.tasksOpen)}${fig("overdue tasks", f.tasksOverdue, true)}${fig("products low", f.productsLow, true)}</div>
+    ${d.attention.length ? `<ul class="small">${d.attention.map((a) => `<li>${escapeHtml(a)}</li>`).join("")}</ul>` : ""}
+    ${older.length ? `<p class="muted small">Earlier: ${older.map((o) => `${escapeHtml(o.digestId)} (${escapeHtml(ago(o.periodTo))}, ${o.attention.length ? `${n(o.attention.length)} to act on` : "quiet"})`).join(" · ")}</p>` : ""}`;
+}
+
+function sendDigestNow() {
+  $("dgNow").disabled = true;
+  api("/ops/digests", { method: "POST" })
+    .then(() => { toast("Digest requested: it shows here in a few seconds"); setTimeout(loadDigests, 3000); })
+    .catch((e) => toast(e.message, true))
+    .finally(() => { $("dgNow").disabled = false; });
+}
 
 // ---------- Stock counts ----------
 
@@ -5112,6 +5143,7 @@ function init() {
   $("actFailed").addEventListener("change", () => loadActivity());
   $("whForm").addEventListener("submit", addWebhook);
   $("scForm").addEventListener("submit", startStockCount);
+  $("dgNow").addEventListener("click", sendDigestNow);
   $("scBody").addEventListener("click", stockCountClick);
   $("whBody").addEventListener("click", webhooksClick);
   $("actMore").addEventListener("click", () => loadActivity(true));

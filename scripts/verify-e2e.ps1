@@ -841,7 +841,7 @@ Approve-Order $rp3 "Checked after the re-run" | Out-Null
 # PowerShell 5.1 hands a JSON array over as one object: unroll it
 $procs = @(Invoke-RestMethod -Uri "$BaseUrl/ops/processes" -Headers $auth | ForEach-Object { $_ })
 $op = $procs | Where-Object { $_.processId -eq "order-process" } | Select-Object -First 1
-Check "process versions: every app process, newest version listed" ($procs.Count -eq 13 -and $op.latestVersion -ge 1 -and @($op.versions | Where-Object { $_.version -eq $op.latestVersion }).Count -eq 1)
+Check "process versions: every app process, newest version listed" ($procs.Count -eq 14 -and $op.latestVersion -ge 1 -and @($op.versions | Where-Object { $_.version -eq $op.latestVersion }).Count -eq 1)
 $x = Post-Support "/ops/migrations" @{ processId = "order-process"; fromVersion = $op.latestVersion }
 Check "migrating from the newest version: 409" ($x.code -eq 409)
 Check "a migration batch is capped: 400" ((Post-Support "/ops/migrations" @{ processId = "order-process"; fromVersion = 1; limit = 500 }).code -eq 400)
@@ -2224,6 +2224,18 @@ for ($i = 0; $i -lt 25; $i++) { Start-Sleep -Seconds 1; $cntDone = Invoke-RestMe
 $cntP1 = Invoke-RestMethod -Uri "$BaseUrl/inventory/$cntSku" -Headers $auth
 $cntP2 = Invoke-RestMethod -Uri "$BaseUrl/inventory/$cntSku2" -Headers $auth
 Check "approved: both products corrected to what was counted, by the api user" ($cntDone.status -eq "CORRECTED" -and $cntDone.decidedBy -eq "api" -and $cntP1.stock -eq 12 -and $cntP2.stock -eq 9 -and @($cntDone.lines | Where-Object { -not $_.corrected }).Count -eq 0)
+
+Write-Host "`n81. Daily ops digest (ops-digest)"
+$dgBefore = @((Invoke-RestMethod -Uri "$BaseUrl/ops/digests?limit=50" -Headers $auth).digests | ForEach-Object { $_.digestId })
+$dgReq = Invoke-WebRequest -UseBasicParsing -Method Post -Uri "$BaseUrl/ops/digests" -Headers $auth
+$dg = $null
+for ($i = 0; $i -lt 25; $i++) { Start-Sleep -Seconds 1; $dg = (Invoke-RestMethod -Uri "$BaseUrl/ops/digests?limit=5" -Headers $auth).digests | Where-Object { $dgBefore -notcontains $_.digestId -and $_.requestedBy -eq "api" } | Select-Object -First 1; if ($dg -and $dg.sentAt) { break } }
+Check "send now: 202, a requested digest is collected and sent" ($dgReq.StatusCode -eq 202 -and $dg -and $dg.trigger -eq "REQUESTED" -and $dg.sentTo -and $dg.text -like "Ops digest since *")
+$dgFig = $dg.figures
+Check "figures are counted and attention lines match them" ($null -ne $dgFig.ordersPlaced -and $dgFig.tasksOpen -ge 0 -and (($dgFig.openIncidents -gt 0) -eq [bool](@($dg.attention) -like "*open incident*")) -and (($dg.attention.Count -gt 0) -eq ($dg.text -like "*Needs attention:*")))
+$dgMsgs = @((Invoke-RestMethod -Uri "$BaseUrl/notifications?subjectType=DIGEST&limit=200" -Headers $auth).latest | Where-Object { $_.subjectId -eq $dg.digestId })
+$dgOne = Invoke-RestMethod -Uri "$BaseUrl/ops/digests/$($dg.digestId)" -Headers $auth
+Check "the digest went through the outbox once, with the template the gateway chose" ($dgOne.digestId -eq $dg.digestId -and (Get-StatusCode GET "$BaseUrl/ops/digests/DIG-NOPE") -eq 404 -and ($dgMsgs.Count -eq 1 -and $dgMsgs[0].template -eq $(if ($dg.attention.Count) { "OPS_DIGEST_ATTENTION" } else { "OPS_DIGEST" })))
 
 Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc repairs=$rp1,$rp2,$rp3 heatmap=$hm1 shipping=$sc1 photos=$phRet bulk=$bk1,$bk2,$bk3 tasks=$tk1 rates=$rtOrder messages=$msgOrder variables=$varOrder path=$pathOrder outbox=$nbOrder find=$fdOrder incidents=$icOrder"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."

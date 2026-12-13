@@ -32,7 +32,7 @@ public class OpsProcessService {
   public static final List<String> PROCESSES = List.of("order-process", "shipping-process", "restock-process",
       "return-process", "recall-process", "subscription-process", "stock-report", "support-case",
       "waitlist-process", "feedback-process", "scheduled-order",
-      "webhook-delivery", "stock-count");
+      "webhook-delivery", "stock-count", "ops-digest");
 
   static final String ORDER_PROCESS = "order-process";
   static final String SHIPPING_PROCESS = "shipping-process";

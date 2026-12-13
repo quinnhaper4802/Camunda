@@ -741,3 +741,6 @@ a.button { display: inline-flex; align-items: center; padding: 6px 12px; border:
 .sc-count summary { cursor: pointer; padding: 4px 0; }
 .sc-entry { display: inline-flex; gap: 4px; justify-content: flex-end; }
 .sc-entry input { width: 80px; }
+.dg-figs { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 8px; margin: 8px 0; }
+.dg-fig { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; }
+.dg-num { font-size: 1.2rem; font-weight: 600; font-variant-numeric: tabular-nums; }
