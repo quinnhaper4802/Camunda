@@ -26,6 +26,7 @@ class CustomerApiTest {
 
   @Autowired private MockMvc mvc;
   @MockitoBean private CustomerService customers;
+  @MockitoBean private com.example.orders.customers.CustomerSegments segments;
 
   private void expect(String path, int code) throws Exception {
     mvc.perform(get(path).with(httpBasic("api", "api-secret"))).andExpect(status().is(code));
