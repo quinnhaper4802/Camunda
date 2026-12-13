@@ -113,6 +113,13 @@ scheduled-order:  (order scheduled) → [Notify: order scheduled] → <event-bas
                      │        └─(error PLACE_REFUSED, boundary)→ [Notify: could not place] → (Not placed)
                      └─(message ScheduledOrderCancelled, key scheduleId)→ [Notify: schedule cancelled] → (Cancelled)
 
+stock-count:      (count started) → [Count the shelf] (user task, parallel multi-instance: one per product) ──(boundary timer: countWithin)→ [Record: expired] → (Count expired)
+                     → [Compare with the books] → <Differences?>
+                          ├─ none → [Record: stock matches] → (Stock matches)
+                          ├─ big ones → [Approve the corrections] (user task, managers) → <Approved?> ─ no → [Record: rejected] → (Corrections rejected)
+                          │                                                                    └ yes ─┐
+                          └─ small ones (default) ─────────────────────────────────────────→ [Correct the stock] → (Stock corrected)
+
 webhook-delivery: (delivery queued) → [Send the webhook] → <Delivered?>
                      ├─ yes → (Delivered)
                      ├─ no, try again → (timer: retryAfter) → back to [Send the webhook]
@@ -162,6 +169,7 @@ webhook-delivery: (delivery queued) → [Send the webhook] → <Delivered?>
 | Customer feedback: a message start event whose correlation key allows one instance per order, a receive task with a boundary timer, a DMN result that picks the way, one process starting another through the app | `feedback-process.bpmn`, `feedback-followup.dmn`, `workers/FeedbackWorker.java` |
 | Model check: the app's BPMN and DMN read as XML and checked against its own job workers (found by classpath scanning for `@JobWorker`) | `process/ModelCheck.java` |
 | Customer tracking page: a public page whose link is signed with an HMAC of the order id, so it needs no login and no account | `tracking/OrderTracking.java`, `static/track.html` |
+| Stock count: a parallel multi-instance user task (one per product) with local variables from input mappings and an output collection, an interrupting boundary timer on the multi-instance body, a manager's user task only when a gateway says so | `stock-count.bpmn`, `stockcount/StockCounts.java` |
 | Outgoing webhooks: retries modelled in BPMN (a gateway on the worker's result, a timer with a duration from a variable for exponential backoff, a loop back) instead of job retries; HMAC-signed bodies | `webhook-delivery.bpmn`, `webhooks/Webhooks.java` |
 | Scheduled order: a timer with an absolute date from a variable, an event-based gateway with a cancel message, and a BPMN error caught by an error boundary event | `scheduled-order.bpmn`, `workers/ScheduledOrderWorker.java` |
 | User task wait times: typical and 90th percentile time per kind of task and per person, from the user task search | `process/TaskTimes.java` |
@@ -299,6 +307,7 @@ Open **http://localhost:8081/** and log in when the browser asks (`api` / `api-s
 - **export orders as CSV** for a spreadsheet, filtered like the order list but over every order in the database (Orders tab)
 - open **one customer**: everything they ordered, spent, returned and asked, where their running orders are now, and the messages they got (click an e-mail address, or **Customers…** in the Orders tab)
 - see **what is deployed** in Camunda, whether it is still the file this app ships, and read or download any version (Ops tab)
+- run a **stock count**: one task per shelf, small differences corrected by themselves, big ones approved by a manager (Inventory tab)
 - send every customer message to **your own URL as a webhook**, signed, with retries: **Outgoing webhooks** in the Ops tab
 - **schedule an order** for later and cancel it until then: **Place later** in the order form
 - see **how long people take** with their tasks, per kind of task and per person: **Wait times** in the Tasks tab
@@ -632,6 +641,15 @@ After every delivered order the customer is asked how it went. This is **feedbac
 
 The Support tab shows the stars given, the answer rate and the follow-ups. A rating can be given once (409 after that, or when the time is over).
 
+## Stock counts
+
+The stock in the app drifts from what is on the shelves: breakage, theft, a wrong delivery. **Start a count** in the Inventory tab (`POST /stock-counts` with `skus`, or none for every product that isn't recalled) starts **stock-count**:
+
+1. **Count the shelf** is a **parallel multi-instance user task** over `skus`: one task per product, all open at once, for the candidate group `warehouse`. They're in the Tasks tab and in Tasklist. Each is completed through `POST /stock-counts/{id}/lines/{sku}` with `counted`; the app adds `books`, the stock it had at that moment, so orders during the count don't look like differences. Two input mappings (`counted = null`, `books = null`) make both variables **local** to each task: without them, parallel completions would write the same process variable and overwrite each other. `outputElement = {sku, counted, books}` collects every shelf into `counts`.
+2. An **interrupting boundary timer** on the multi-instance body (`countWithin`, `APP_STOCK_COUNT_WITHIN`, 8 hours): if not every shelf is counted in time, all open tasks end and the count **expires**. Nothing is corrected.
+3. **Compare with the books** returns `anyDifference` and `needsApproval` (a difference of at least `APP_STOCK_COUNT_APPROVE_FROM`, 5 units, up or down).
+4. **Differences?** No difference: **stock matches**. Big ones: **Approve the corrections**, a user task for `managers` (`POST /stock-counts/{id}/approval` with `approved`). Small ones (the default flow), or approved: **Correct the stock** changes each product by its difference as a `CORRECTED` stock movement, applied to the stock as it is now, each line once even if the job comes again.
+
 ## Outgoing webhooks
 
 Other systems can hear what happens to orders without asking: add a URL in the Ops tab (`POST /webhooks` with `url` and `events`, the message templates it wants, e.g. `ORDER_COMPLETED`; none means all). Every customer message the app sends from then on (every row of the outbox) that the URL wants goes there as a `POST`:
@@ -940,7 +958,7 @@ The order details have a **Path on the diagram** box (`GET /orders/{id}/path`, a
 
 ## Task inbox
 
-People work on three kinds of user tasks: **Approve order** (groups `approvers`, later `managers`), **Inspect returned item** and **Call the customer** (group `support`). Tasklist shows them all; the dashboard's **Tasks** tab does the same for this app, with each task's order, return or case one click away:
+People work on five kinds of user tasks: **Approve order** (groups `approvers`, later `managers`), **Inspect returned item** and **Call the customer** (group `support`), and, in a stock count, **Count the shelf** (`warehouse`) and **Approve the corrections** (`managers`). Tasklist shows them all; the dashboard's **Tasks** tab does the same for this app, with each task's order, return or case one click away:
 
 - **Views:** all, unassigned, mine ("You are" at the top, remembered by the browser) and overdue, and a filter by candidate group. Highest priority first, then the oldest (`GET /tasks`).
 - **Claim** a task before you work on it, **take over** someone else's (only with `override`, otherwise 409), **assign** it to a colleague or **unassign** it (`POST`/`DELETE /tasks/{key}/assignment`: `newAssignUserTaskCommand`, `newUnassignUserTaskCommand`).
@@ -1209,6 +1227,11 @@ The first order is placed right away. Requests are messages correlated by `subsc
 | `GET /fraud/blocklist` | The blocklist, with the configured domains first | 200 |
 | `POST /fraud/blocklist` | Add an entry: `{"value": "example.com", "action": "BLOCK", "reason": "chargebacks", "days": 30}` (`FLAG` puts it on watch; no `days`: until removed) | 201, 400, 409 if it is there |
 | `DELETE /fraud/blocklist/{id}` | Remove an entry | 204, 404 |
+| `POST /stock-counts` | Starts a stock count of `skus` (none: every product that isn't recalled; at most 50) | 201, 400, 404 |
+| `GET /stock-counts?limit=5` | The latest counts with their lines: books, counted, difference, stock now | 200, 400 |
+| `GET /stock-counts/{id}` | One count | 200, 404 |
+| `POST /stock-counts/{id}/lines/{sku}` | What was found on the shelf (`counted`): completes that product's "Count the shelf" task | 200, 400, 404, 409 |
+| `POST /stock-counts/{id}/approval` | A manager's decision on big differences (`approved`) | 200, 400, 404, 409 |
 | `POST /webhooks` | Sends the app's customer messages to `url` (`events`: templates, none for all). The answer has the signing secret, once | 201, 400, 409 |
 | `GET /webhooks` | The webhooks with their deliveries per state (no secrets) | 200 |
 | `DELETE /webhooks/{id}` | Stops sending to it | 204, 404 |
@@ -1459,6 +1482,8 @@ All settings are in `src/main/resources/application.yaml` and can be overridden 
 | `APP_STOCK_REPORT_SLOW_AFTER` | `1h` | The stock report lists a product with stock as "not selling" when nothing sold for this long |
 | `APP_STOCK_REPORT_KEEP` | `20` | How many stock reports to keep |
 | `APP_FRAUD_BLOCKED_DOMAINS` | `blocked.test` | E-mail domains whose orders are blocked (comma-separated) |
+| `APP_STOCK_COUNT_APPROVE_FROM` | `5` | A stock count difference of this many units or more needs a manager |
+| `APP_STOCK_COUNT_WITHIN` | `PT8H` | How long the shelves of a stock count may take (ISO 8601 duration) |
 | `APP_WEBHOOKS_MAX_ATTEMPTS` | `5` | Attempts of one webhook delivery before it gives up |
 | `APP_WEBHOOKS_CHECK_EVERY` | `3s` | How often new customer messages are handed to the webhooks |
 | `APP_ACTIVITY_KEEP_DAYS` | `90` | How many days the change history keeps |

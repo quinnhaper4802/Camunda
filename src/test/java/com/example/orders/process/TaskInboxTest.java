@@ -31,7 +31,8 @@ class TaskInboxTest {
 
   @BeforeEach
   void setUp() {
-    inbox = new TaskInbox(camunda, orders, mock(ReturnRepository.class), mock(SupportCaseRepository.class));
+    inbox = new TaskInbox(camunda, orders, mock(ReturnRepository.class), mock(SupportCaseRepository.class),
+        mock(com.example.orders.stockcount.StockCountRepository.class));
     task = mock(UserTask.class);
     when(task.getUserTaskKey()).thenReturn(42L);
     when(task.getName()).thenReturn("Approve order");

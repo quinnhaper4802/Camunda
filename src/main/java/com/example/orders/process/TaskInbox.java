@@ -1,5 +1,7 @@
 package com.example.orders.process;
 
+import com.example.orders.stockcount.StockCountRepository;
+
 import com.example.orders.order.OrderRepository;
 import com.example.orders.returns.ReturnRepository;
 import com.example.orders.support.SupportCaseRepository;
@@ -27,8 +29,9 @@ import org.springframework.web.server.ResponseStatusException;
 public class TaskInbox {
 
   public static final int MAX_TASKS = 200;
-  static final Set<String> PROCESSES = Set.of("order-process", "return-process", "support-case");
+  static final Set<String> PROCESSES = Set.of("order-process", "return-process", "support-case", "stock-count");
 
+  private final StockCountRepository stockCounts;
   private final CamundaClient camunda;
   private final OrderRepository orders;
   private final ReturnRepository returns;
@@ -45,8 +48,9 @@ public class TaskInbox {
   private record Recent(String assignee, int priority, Instant due, Instant at) {}
 
   public TaskInbox(CamundaClient camunda, OrderRepository orders, ReturnRepository returns,
-      SupportCaseRepository cases) {
+      SupportCaseRepository cases, StockCountRepository stockCounts) {
     this.camunda = camunda;
+    this.stockCounts = stockCounts;
     this.orders = orders;
     this.returns = returns;
     this.cases = cases;
@@ -199,6 +203,7 @@ public class TaskInbox {
       case "order-process" -> orders.findOrderIdByProcessInstanceKey(key).map(id -> new Subject("ORDER", id)).orElse(null);
       case "return-process" -> returns.findReturnIdByProcessInstanceKey(key).map(id -> new Subject("RETURN", id)).orElse(null);
       case "support-case" -> cases.findCaseIdByProcessInstanceKey(key).map(id -> new Subject("CASE", id)).orElse(null);
+      case "stock-count" -> stockCounts.findCountIdByProcessInstanceKey(key).map(id -> new Subject("STOCK_COUNT", id)).orElse(null);
       default -> null;
     };
   }

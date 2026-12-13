@@ -737,3 +737,7 @@ a.button { display: inline-flex; align-items: center; padding: 6px 12px; border:
 .sched-box p { margin: 0 0 4px; }
 .field-inline { display: grid; gap: 4px; margin: 10px 0 0; }
 .field-inline input { max-width: 260px; }
+.sc-count { border-top: 1px solid var(--border); padding: 6px 0; }
+.sc-count summary { cursor: pointer; padding: 4px 0; }
+.sc-entry { display: inline-flex; gap: 4px; justify-content: flex-end; }
+.sc-entry input { width: 80px; }

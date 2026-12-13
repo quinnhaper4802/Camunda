@@ -841,7 +841,7 @@ Approve-Order $rp3 "Checked after the re-run" | Out-Null
 # PowerShell 5.1 hands a JSON array over as one object: unroll it
 $procs = @(Invoke-RestMethod -Uri "$BaseUrl/ops/processes" -Headers $auth | ForEach-Object { $_ })
 $op = $procs | Where-Object { $_.processId -eq "order-process" } | Select-Object -First 1
-Check "process versions: every app process, newest version listed" ($procs.Count -eq 12 -and $op.latestVersion -ge 1 -and @($op.versions | Where-Object { $_.version -eq $op.latestVersion }).Count -eq 1)
+Check "process versions: every app process, newest version listed" ($procs.Count -eq 13 -and $op.latestVersion -ge 1 -and @($op.versions | Where-Object { $_.version -eq $op.latestVersion }).Count -eq 1)
 $x = Post-Support "/ops/migrations" @{ processId = "order-process"; fromVersion = $op.latestVersion }
 Check "migrating from the newest version: 409" ($x.code -eq 409)
 Check "a migration batch is capped: 400" ((Post-Support "/ops/migrations" @{ processId = "order-process"; fromVersion = 1; limit = 500 }).code -eq 400)
@@ -2167,7 +2167,7 @@ $ttOk = $true
 foreach ($k in $ttKinds) { if ($k.completed -gt 0 -and ($null -eq $k.typicalSeconds -or $k.slowSeconds -lt $k.typicalSeconds)) { $ttOk = $false }; if ($k.unassigned -gt $k.open -or $k.overdue -gt $k.open) { $ttOk = $false } }
 $ttSum = ($ttKinds | Measure-Object -Property completed -Sum).Sum
 $ttOpen = ($ttKinds | Measure-Object -Property open -Sum).Sum
-Check "per kind of task: finished and open add up, 9 in 10 is never below typical" ($ttKinds.Count -ge 1 -and $ttOk -and $ttSum -eq $ttR.completed -and $ttOpen -eq $ttR.open -and @($ttKinds | Where-Object { @("order-process", "return-process", "support-case") -notcontains $_.processId }).Count -eq 0)
+Check "per kind of task: finished and open add up, 9 in 10 is never below typical" ($ttKinds.Count -ge 1 -and $ttOk -and $ttSum -eq $ttR.completed -and $ttOpen -eq $ttR.open -and @($ttKinds | Where-Object { @("order-process", "return-process", "support-case", "stock-count") -notcontains $_.processId }).Count -eq 0)
 Check "an approval task is among them; bad periods are 400" (@($ttKinds.elementId) -contains "UserTask_ApproveOrder" -and (Get-StatusCode GET "$BaseUrl/ops/task-times?days=0") -eq 400 -and (Get-StatusCode GET "$BaseUrl/ops/task-times?days=91") -eq 400)
 
 Write-Host "`n78. Scheduled orders (scheduled-order)"
@@ -2201,6 +2201,29 @@ $whGot = @(Invoke-RestMethod -Uri "$BaseUrl/webhook-test/$whName" -Headers $auth
 Check "the completed order reaches the URL: two 503s, waits, then delivered on attempt 3" ($whD.status -eq "DELIVERED" -and $whD.attempts -eq 3 -and $whD.event -eq "ORDER_COMPLETED" -and $whD.processInstanceKey -and $whGot.Count -eq 3 -and @($whGot | Where-Object { $_.answered -eq 503 }).Count -eq 2 -and @($whGot | Where-Object { -not $_.signed }).Count -eq 0)
 $whBody = ($whGot | Where-Object { $_.answered -eq 204 } | Select-Object -First 1).body
 Check "only the events it wants, signed body without the e-mail; stopping it is 204" ($whBody -match '"event":"ORDER_COMPLETED"' -and $whBody -notmatch "@example.com" -and @($whGot | Where-Object { $_.event -ne "ORDER_COMPLETED" }).Count -eq 0 -and (Get-StatusCode DELETE "$BaseUrl/webhooks/$($wh.endpointId)") -eq 204)
+
+Write-Host "`n80. Stock count (stock-count)"
+$cntSku = "CNT-$(Get-Random)"
+Invoke-RestMethod -Method Put -Uri "$BaseUrl/inventory/$cntSku" -Headers $auth -ContentType "application/json" -Body (@{ name = "Count test"; stock = 20; reorderLevel = 1; reorderQuantity = 5 } | ConvertTo-Json) | Out-Null
+$cntSku2 = "CNT-$(Get-Random)"
+Invoke-RestMethod -Method Put -Uri "$BaseUrl/inventory/$cntSku2" -Headers $auth -ContentType "application/json" -Body (@{ name = "Count test 2"; stock = 10; reorderLevel = 1; reorderQuantity = 5 } | ConvertTo-Json) | Out-Null
+$cnt = Invoke-RestMethod -Method Post -Uri "$BaseUrl/stock-counts" -Headers $auth -ContentType "application/json" -Body (@{ skus = @($cntSku, $cntSku2) } | ConvertTo-Json)
+$cntTasks = $null
+for ($i = 0; $i -lt 20; $i++) { Start-Sleep -Seconds 1; $cntTasks = @(Invoke-RestMethod -Uri "$BaseUrl/tasks?view=ALL&limit=200" -Headers $auth | ForEach-Object { $_.tasks } | Where-Object { $_.subject.type -eq "STOCK_COUNT" -and $_.subject.id -eq $cnt.countId }); if ($cntTasks.Count -ge 2) { break } }
+Check "one count task per product, open at once, in the task inbox" ($cnt.status -eq "COUNTING" -and $cnt.lines.Count -eq 2 -and $cntTasks.Count -eq 2 -and @($cntTasks | Where-Object { $_.elementId -ne "UserTask_CountShelf" }).Count -eq 0)
+function Send-Count($sku, $n) { for ($i = 0; $i -lt 10; $i++) { try { return Invoke-RestMethod -Method Post -Uri "$BaseUrl/stock-counts/$($cnt.countId)/lines/$sku" -Headers $auth -ContentType "application/json" -Body (@{ counted = $n } | ConvertTo-Json) } catch { Start-Sleep -Seconds 1 } } }
+Send-Count $cntSku 12 | Out-Null
+Send-Count $cntSku2 9 | Out-Null
+$cntW = $null
+for ($i = 0; $i -lt 25; $i++) { Start-Sleep -Seconds 1; $cntW = Invoke-RestMethod -Uri "$BaseUrl/stock-counts/$($cnt.countId)" -Headers $auth; if ($cntW.status -ne "COUNTING") { break } }
+Check "a difference of 8 waits for a manager; counting the same shelf again is 409" ($cntW.status -eq "WAITING_APPROVAL" -and $cntW.differences -eq 2 -and (Get-StatusCode POST "$BaseUrl/stock-counts/$($cnt.countId)/lines/$cntSku" (@{ counted = 1 } | ConvertTo-Json)) -eq 409)
+$cntD = $null
+for ($i = 0; $i -lt 10; $i++) { try { $cntD = Invoke-RestMethod -Method Post -Uri "$BaseUrl/stock-counts/$($cnt.countId)/approval" -Headers $auth -ContentType "application/json" -Body '{"approved":true}'; break } catch { Start-Sleep -Seconds 1 } }
+$cntDone = $null
+for ($i = 0; $i -lt 25; $i++) { Start-Sleep -Seconds 1; $cntDone = Invoke-RestMethod -Uri "$BaseUrl/stock-counts/$($cnt.countId)" -Headers $auth; if ($cntDone.status -eq "CORRECTED") { break } }
+$cntP1 = Invoke-RestMethod -Uri "$BaseUrl/inventory/$cntSku" -Headers $auth
+$cntP2 = Invoke-RestMethod -Uri "$BaseUrl/inventory/$cntSku2" -Headers $auth
+Check "approved: both products corrected to what was counted, by the api user" ($cntDone.status -eq "CORRECTED" -and $cntDone.decidedBy -eq "api" -and $cntP1.stock -eq 12 -and $cntP2.stock -eq 9 -and @($cntDone.lines | Where-Object { -not $_.corrected }).Count -eq 0)
 
 Write-Host "`nOrders: happy=$happy oos=$oos approval=$approval approved=$approve vip=$vip declined=$declined refund=$refund outage=$outage webhook=$webhookId inventory=$skuA,$skuB returns=$retAccept,$retReject,$retDamaged promo=$promo recall=$($recall.recallId) subscriptions=$subA,$subB giftCards=$cardPart,$cardFull,$cardDeclined backorders=$bo1,$bo2,$bo3 quotes=$skuQ,$skuQW approval-deadline=$apOrder fraud=$frNone,$frFlag,$frBlock,$frTwo four-eyes=$fe,$feNo stock-report=$($srNew.reportId) address=$ad support=$sc repairs=$rp1,$rp2,$rp3 heatmap=$hm1 shipping=$sc1 photos=$phRet bulk=$bk1,$bk2,$bk3 tasks=$tk1 rates=$rtOrder messages=$msgOrder variables=$varOrder path=$pathOrder outbox=$nbOrder find=$fdOrder incidents=$icOrder"
 Write-Host "Leftovers on purpose: VIP and approved orders wait for delivery (escalates after 10 min); outage has an open incident."

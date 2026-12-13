@@ -319,6 +319,15 @@
         </div>
         <div id="scoreBody"><p class="muted small">Loading…</p></div>
       </div>
+      <div class="deals stock-counts">
+        <h3>Stock counts <span class="muted">(stock-count: one "Count the shelf" user task per product, all open at once)</span></h3>
+        <p class="muted small">Count each shelf and type what you found. The app compares it with the stock it had at that moment, corrects small differences by itself and asks a manager about big ones.</p>
+        <form id="scForm" class="bl-form" novalidate>
+          <input id="scSkus" maxlength="400" placeholder="SKUs, comma-separated (empty: every product)" aria-label="Products to count" autocomplete="off" spellcheck="false">
+          <button type="submit">Start a count</button>
+        </form>
+        <div id="scBody"><p class="muted small">Loading…</p></div>
+      </div>
       <div class="deals waitlist">
         <h3>Back-in-stock waitlist <span class="muted">(waitlist-process: one instance per waiting customer)</span></h3>
         <p class="muted small">A customer can wait for a product that is out of stock. When it can be sold again, every waiting customer is told at the same time. The wait ends by itself after the days chosen.</p>

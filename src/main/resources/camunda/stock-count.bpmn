@@ -1,0 +1,181 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+                  xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+                  xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
+                  xmlns:zeebe="http://camunda.org/schema/zeebe/1.0"
+                  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                  xmlns:modeler="http://camunda.org/schema/modeler/1.0"
+                  id="Definitions_StockCount"
+                  targetNamespace="http://example.com/orders"
+                  exporter="Camunda Modeler" exporterVersion="5.40.0"
+                  modeler:executionPlatform="Camunda Cloud" modeler:executionPlatformVersion="8.8.0">
+  <!--
+    One instance per stock count. Started by POST /stock-counts.
+
+    Patterns shown:
+    - A PARALLEL MULTI-INSTANCE USER TASK: one "Count the shelf" per product, all open at once, each with its
+      own sku (inputElement); outputElement collects the results into a list.
+    - LOCAL VARIABLES through input mappings, so parallel completions don't overwrite each other.
+    - An INTERRUPTING BOUNDARY TIMER on the multi-instance body: if not every shelf is counted in time,
+      all open count tasks end and the count expires.
+    - Two EXCLUSIVE GATEWAYS with DEFAULT FLOWS, and a second user task for a manager only when needed.
+  -->
+  <bpmn:process id="stock-count" name="Stock count" isExecutable="true">
+    <bpmn:startEvent id="StartEvent_CountStarted" name="Count started">
+      <bpmn:outgoing>Flow_Start_Count</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:userTask id="UserTask_CountShelf" name="Count the shelf">
+      <bpmn:documentation>One task per product, all open at once (parallel multi-instance over skus), for the group warehouse. Completed through POST /stock-counts/{id}/lines/{sku} with counted; the app adds books, the stock it had at that moment. The input mappings make counted and books local to each task, so parallel counts can't overwrite each other; outputElement collects them into counts.</bpmn:documentation>
+      <bpmn:extensionElements>
+        <zeebe:userTask />
+        <zeebe:assignmentDefinition candidateGroups="warehouse" />
+        <zeebe:ioMapping>
+          <zeebe:input source="=null" target="counted" />
+          <zeebe:input source="=null" target="books" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_Start_Count</bpmn:incoming>
+      <bpmn:outgoing>Flow_Count_Compare</bpmn:outgoing>
+      <bpmn:multiInstanceLoopCharacteristics>
+        <bpmn:extensionElements>
+          <zeebe:loopCharacteristics inputCollection="=skus" inputElement="sku" outputCollection="counts" outputElement="={sku: sku, counted: counted, books: books}" />
+        </bpmn:extensionElements>
+      </bpmn:multiInstanceLoopCharacteristics>
+    </bpmn:userTask>
+    <bpmn:boundaryEvent id="Boundary_CountTooLong" name="Not counted in time" attachedToRef="UserTask_CountShelf">
+      <bpmn:outgoing>Flow_TooLong_Record</bpmn:outgoing>
+      <bpmn:timerEventDefinition id="TimerEventDefinition_CountTooLong"><bpmn:timeDuration xsi:type="bpmn:tFormalExpression">=countWithin</bpmn:timeDuration></bpmn:timerEventDefinition>
+    </bpmn:boundaryEvent>
+    <bpmn:serviceTask id="Task_RecordExpired" name="Record: count expired">
+      <bpmn:documentation>Not every shelf was counted in time: the boundary timer on the multi-instance body ended all the open tasks. Nothing is corrected.</bpmn:documentation>
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="stock-count-record" retries="3" />
+        <zeebe:taskHeaders><zeebe:header key="outcome" value="EXPIRED" /></zeebe:taskHeaders>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_TooLong_Record</bpmn:incoming>
+      <bpmn:outgoing>Flow_Expired_End</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:endEvent id="End_Expired" name="Count expired">
+      <bpmn:incoming>Flow_Expired_End</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:serviceTask id="Task_Compare" name="Compare with the books">
+      <bpmn:documentation>Compares each counted shelf with the books (the stock when it was counted). anyDifference: some shelf differs; needsApproval: some differs by at least APP_STOCK_COUNT_APPROVE_FROM units.</bpmn:documentation>
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="stock-count-compare" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_Count_Compare</bpmn:incoming>
+      <bpmn:outgoing>Flow_Compare_Check</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:exclusiveGateway id="Gateway_Differences" name="Differences?" default="Flow_SmallDifference">
+      <bpmn:incoming>Flow_Compare_Check</bpmn:incoming>
+      <bpmn:outgoing>Flow_NoDifference</bpmn:outgoing>
+      <bpmn:outgoing>Flow_BigDifference</bpmn:outgoing>
+      <bpmn:outgoing>Flow_SmallDifference</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:serviceTask id="Task_RecordMatched" name="Record: stock matches">
+      <bpmn:documentation>Every shelf matched the books.</bpmn:documentation>
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="stock-count-record" retries="3" />
+        <zeebe:taskHeaders><zeebe:header key="outcome" value="MATCHED" /></zeebe:taskHeaders>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_NoDifference</bpmn:incoming>
+      <bpmn:outgoing>Flow_Matched_End</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:endEvent id="End_Matched" name="Stock matches">
+      <bpmn:incoming>Flow_Matched_End</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:userTask id="UserTask_ApproveCorrections" name="Approve the corrections">
+      <bpmn:documentation>A big difference may be a counting mistake, or theft: a manager decides (POST /stock-counts/{id}/approval with approved).</bpmn:documentation>
+      <bpmn:extensionElements>
+        <zeebe:userTask />
+        <zeebe:assignmentDefinition candidateGroups="managers" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_BigDifference</bpmn:incoming>
+      <bpmn:outgoing>Flow_Approve_Check</bpmn:outgoing>
+    </bpmn:userTask>
+    <bpmn:exclusiveGateway id="Gateway_Approved" name="Approved?" default="Flow_Rejected">
+      <bpmn:incoming>Flow_Approve_Check</bpmn:incoming>
+      <bpmn:outgoing>Flow_Approved</bpmn:outgoing>
+      <bpmn:outgoing>Flow_Rejected</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:serviceTask id="Task_Correct" name="Correct the stock">
+      <bpmn:documentation>Changes each product by its difference, as a CORRECTED stock movement: to the stock as it is now, so orders since the count still count. Each line once, even if the job comes again.</bpmn:documentation>
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="stock-count-correct" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_SmallDifference</bpmn:incoming>
+      <bpmn:incoming>Flow_Approved</bpmn:incoming>
+      <bpmn:outgoing>Flow_Correct_End</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:endEvent id="End_Corrected" name="Stock corrected">
+      <bpmn:incoming>Flow_Correct_End</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:serviceTask id="Task_RecordRejected" name="Record: corrections rejected">
+      <bpmn:documentation>The manager said no: the stock stays as the books say.</bpmn:documentation>
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="stock-count-record" retries="3" />
+        <zeebe:taskHeaders><zeebe:header key="outcome" value="REJECTED" /></zeebe:taskHeaders>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_Rejected</bpmn:incoming>
+      <bpmn:outgoing>Flow_Rejected_End</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:endEvent id="End_Rejected" name="Corrections rejected">
+      <bpmn:incoming>Flow_Rejected_End</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="Flow_Start_Count" sourceRef="StartEvent_CountStarted" targetRef="UserTask_CountShelf" />
+    <bpmn:sequenceFlow id="Flow_Count_Compare" sourceRef="UserTask_CountShelf" targetRef="Task_Compare" />
+    <bpmn:sequenceFlow id="Flow_TooLong_Record" sourceRef="Boundary_CountTooLong" targetRef="Task_RecordExpired" />
+    <bpmn:sequenceFlow id="Flow_Expired_End" sourceRef="Task_RecordExpired" targetRef="End_Expired" />
+    <bpmn:sequenceFlow id="Flow_Compare_Check" sourceRef="Task_Compare" targetRef="Gateway_Differences" />
+    <bpmn:sequenceFlow id="Flow_NoDifference" name="none" sourceRef="Gateway_Differences" targetRef="Task_RecordMatched">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=not(anyDifference)</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_Matched_End" sourceRef="Task_RecordMatched" targetRef="End_Matched" />
+    <bpmn:sequenceFlow id="Flow_BigDifference" name="big ones" sourceRef="Gateway_Differences" targetRef="UserTask_ApproveCorrections">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=needsApproval</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_SmallDifference" name="small ones" sourceRef="Gateway_Differences" targetRef="Task_Correct" />
+    <bpmn:sequenceFlow id="Flow_Approve_Check" sourceRef="UserTask_ApproveCorrections" targetRef="Gateway_Approved" />
+    <bpmn:sequenceFlow id="Flow_Approved" name="yes" sourceRef="Gateway_Approved" targetRef="Task_Correct">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=approved</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_Rejected" name="no" sourceRef="Gateway_Approved" targetRef="Task_RecordRejected" />
+    <bpmn:sequenceFlow id="Flow_Correct_End" sourceRef="Task_Correct" targetRef="End_Corrected" />
+    <bpmn:sequenceFlow id="Flow_Rejected_End" sourceRef="Task_RecordRejected" targetRef="End_Rejected" />
+  </bpmn:process>
+
+  <bpmndi:BPMNDiagram id="BPMNDiagram_StockCount">
+    <bpmndi:BPMNPlane id="BPMNPlane_StockCount" bpmnElement="stock-count">
+      <bpmndi:BPMNShape id="StartEvent_CountStarted_di" bpmnElement="StartEvent_CountStarted"><dc:Bounds x="172" y="222" width="36" height="36" /><bpmndi:BPMNLabel><dc:Bounds x="150" y="265" width="80" height="27" /></bpmndi:BPMNLabel></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="UserTask_CountShelf_di" bpmnElement="UserTask_CountShelf"><dc:Bounds x="260" y="200" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Boundary_CountTooLong_di" bpmnElement="Boundary_CountTooLong"><dc:Bounds x="292" y="262" width="36" height="36" /><bpmndi:BPMNLabel><dc:Bounds x="320" y="296" width="80" height="27" /></bpmndi:BPMNLabel></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_RecordExpired_di" bpmnElement="Task_RecordExpired"><dc:Bounds x="350" y="360" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="End_Expired_di" bpmnElement="End_Expired"><dc:Bounds x="512" y="382" width="36" height="36" /><bpmndi:BPMNLabel><dc:Bounds x="490" y="425" width="80" height="27" /></bpmndi:BPMNLabel></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_Compare_di" bpmnElement="Task_Compare"><dc:Bounds x="420" y="200" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Gateway_Differences_di" bpmnElement="Gateway_Differences" isMarkerVisible="true"><dc:Bounds x="575" y="215" width="50" height="50" /><bpmndi:BPMNLabel><dc:Bounds x="615" y="195" width="60" height="14" /></bpmndi:BPMNLabel></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_RecordMatched_di" bpmnElement="Task_RecordMatched"><dc:Bounds x="680" y="60" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="End_Matched_di" bpmnElement="End_Matched"><dc:Bounds x="842" y="82" width="36" height="36" /><bpmndi:BPMNLabel><dc:Bounds x="820" y="125" width="80" height="27" /></bpmndi:BPMNLabel></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="UserTask_ApproveCorrections_di" bpmnElement="UserTask_ApproveCorrections"><dc:Bounds x="680" y="200" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Gateway_Approved_di" bpmnElement="Gateway_Approved" isMarkerVisible="true"><dc:Bounds x="835" y="215" width="50" height="50" /><bpmndi:BPMNLabel><dc:Bounds x="875" y="195" width="60" height="14" /></bpmndi:BPMNLabel></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_Correct_di" bpmnElement="Task_Correct"><dc:Bounds x="940" y="330" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="End_Corrected_di" bpmnElement="End_Corrected"><dc:Bounds x="1102" y="352" width="36" height="36" /><bpmndi:BPMNLabel><dc:Bounds x="1080" y="395" width="80" height="27" /></bpmndi:BPMNLabel></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_RecordRejected_di" bpmnElement="Task_RecordRejected"><dc:Bounds x="940" y="200" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="End_Rejected_di" bpmnElement="End_Rejected"><dc:Bounds x="1102" y="222" width="36" height="36" /><bpmndi:BPMNLabel><dc:Bounds x="1080" y="265" width="80" height="27" /></bpmndi:BPMNLabel></bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Flow_Start_Count_di" bpmnElement="Flow_Start_Count"><di:waypoint x="208" y="240" /><di:waypoint x="260" y="240" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Count_Compare_di" bpmnElement="Flow_Count_Compare"><di:waypoint x="360" y="240" /><di:waypoint x="420" y="240" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_TooLong_Record_di" bpmnElement="Flow_TooLong_Record"><di:waypoint x="310" y="298" /><di:waypoint x="310" y="400" /><di:waypoint x="350" y="400" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Expired_End_di" bpmnElement="Flow_Expired_End"><di:waypoint x="450" y="400" /><di:waypoint x="512" y="400" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Compare_Check_di" bpmnElement="Flow_Compare_Check"><di:waypoint x="520" y="240" /><di:waypoint x="575" y="240" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_NoDifference_di" bpmnElement="Flow_NoDifference"><di:waypoint x="600" y="215" /><di:waypoint x="600" y="100" /><di:waypoint x="680" y="100" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Matched_End_di" bpmnElement="Flow_Matched_End"><di:waypoint x="780" y="100" /><di:waypoint x="842" y="100" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_BigDifference_di" bpmnElement="Flow_BigDifference"><di:waypoint x="625" y="240" /><di:waypoint x="680" y="240" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_SmallDifference_di" bpmnElement="Flow_SmallDifference"><di:waypoint x="600" y="265" /><di:waypoint x="600" y="370" /><di:waypoint x="940" y="370" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Approve_Check_di" bpmnElement="Flow_Approve_Check"><di:waypoint x="780" y="240" /><di:waypoint x="835" y="240" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Approved_di" bpmnElement="Flow_Approved"><di:waypoint x="860" y="265" /><di:waypoint x="860" y="370" /><di:waypoint x="940" y="370" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Rejected_di" bpmnElement="Flow_Rejected"><di:waypoint x="885" y="240" /><di:waypoint x="940" y="240" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Correct_End_di" bpmnElement="Flow_Correct_End"><di:waypoint x="1040" y="370" /><di:waypoint x="1102" y="370" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Rejected_End_di" bpmnElement="Flow_Rejected_End"><di:waypoint x="1040" y="240" /><di:waypoint x="1102" y="240" /></bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

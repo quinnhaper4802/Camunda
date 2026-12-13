@@ -320,7 +320,7 @@ function showView(view) {
   $("viewDecisions").hidden = view !== "decisions";
   if (view === "ops") loadOps();
   if (view === "tasks") { loadTasks(); loadApprovals(); loadTaskTimes(); }
-  if (view === "inventory") { loadDemand(); loadScorecard(); loadWaitlist(); }
+  if (view === "inventory") { loadStockCounts(); loadDemand(); loadScorecard(); loadWaitlist(); }
   if (view === "support") loadFeedback();
   if (view === "returns") loadReturnsReport();
   if (view === "heatmap") loadHeatmap(false);
@@ -2098,6 +2098,68 @@ function renderModelCheck(r) {
 
 // ---------- Ops: fraud blocklist ----------
 
+// ---------- Stock counts ----------
+
+const SC_STATUS = { COUNTING: ["counting", "info"], WAITING_APPROVAL: ["waits for a manager", "warn"], CORRECTING: ["correcting", "info"],
+  CORRECTED: ["corrected", "ok"], MATCHED: ["matched", "ok"], REJECTED: ["corrections rejected", ""], EXPIRED: ["expired", "bad"] };
+
+function loadStockCounts() {
+  api("/stock-counts?limit=4").then(renderStockCounts)
+    .catch((e) => { $("scBody").innerHTML = `<p class="small bad-text">${escapeHtml(e.message)}</p>`; });
+}
+
+function renderStockCounts(list) {
+  if (!list.length) { $("scBody").innerHTML = `<p class="muted small">No stock count yet.</p>`; return; }
+  const n = (v) => count.format(v);
+  const diff = (d) => (d == null ? "" : d === 0 ? '<span class="muted">±0</span>' : `<span class="badge ${Math.abs(d) >= 5 ? "warn" : ""}">${d > 0 ? "+" : "−"}${n(Math.abs(d))}</span>`);
+  $("scBody").innerHTML = list.map((c, i) => {
+    const [label, tone] = SC_STATUS[c.status] || [c.status, ""];
+    const open = c.status === "COUNTING" || c.status === "WAITING_APPROVAL" || i === 0;
+    return `<details class="sc-count"${open ? " open" : ""}><summary><strong>${escapeHtml(c.countId)}</strong> <span class="badge ${tone}">${label}</span>
+        <span class="muted small">${n(c.counted)} of ${n(c.lines.length)} counted · ${n(c.differences)} difference${c.differences === 1 ? "" : "s"} · ${escapeHtml(ago(c.createdAt))}${c.decidedBy ? ` · decided by ${escapeHtml(c.decidedBy)}` : ""}</span></summary>
+      ${c.status === "WAITING_APPROVAL" ? `<p class="small">A difference of 5 or more: <button type="button" data-sc-decide="${escapeHtml(c.countId)}" data-approved="true">Approve corrections</button> <button type="button" data-sc-decide="${escapeHtml(c.countId)}" data-approved="false">Reject</button></p>` : ""}
+      <div class="table-wrap"><table class="small"><thead><tr><th>Product</th><th class="num">Books</th><th class="num">Counted</th><th class="num">Difference</th><th class="num">Stock now</th></tr></thead>
+      <tbody>${c.lines.map((l) => `<tr><td>${escapeHtml(l.name)}<span class="sub">${escapeHtml(l.sku)}</span></td>
+        <td class="num">${l.books == null ? "–" : n(l.books)}</td>
+        <td class="num">${l.counted != null ? n(l.counted) : c.status === "COUNTING"
+          ? `<span class="sc-entry"><input type="number" min="0" max="1000000" inputmode="numeric" aria-label="Counted ${escapeHtml(l.sku)}" data-sc-input="${escapeHtml(l.sku)}"><button type="button" data-sc-count="${escapeHtml(c.countId)}" data-sku="${escapeHtml(l.sku)}">Save</button></span>` : "–"}</td>
+        <td class="num">${diff(l.difference)}${l.corrected ? '<span class="sub">corrected</span>' : ""}</td><td class="num">${n(l.stockNow)}</td></tr>`).join("")}</tbody></table></div></details>`;
+  }).join("");
+}
+
+async function startStockCount(event) {
+  event.preventDefault();
+  const skus = $("scSkus").value.split(",").map((s) => s.trim()).filter(Boolean);
+  try {
+    const c = await api("/stock-counts", { method: "POST", body: { skus } });
+    $("scSkus").value = "";
+    toast(`Stock count ${c.countId} started: ${c.lines.length} shelves to count`);
+    setTimeout(loadStockCounts, 1500);
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+function stockCountClick(e) {
+  const save = e.target.closest("[data-sc-count]");
+  if (save) {
+    const input = save.parentElement.querySelector("input");
+    if (input.value === "" || Number(input.value) < 0) { input.focus(); return; }
+    save.disabled = true;
+    api(`/stock-counts/${encodeURIComponent(save.dataset.scCount)}/lines/${encodeURIComponent(save.dataset.sku)}`, { method: "POST", body: { counted: Number(input.value) } })
+      .then(() => { toast(`${save.dataset.sku} counted`); setTimeout(loadStockCounts, 1500); })
+      .catch((err) => { save.disabled = false; toast(err.message, true); });
+    return;
+  }
+  const decide = e.target.closest("[data-sc-decide]");
+  if (decide) {
+    decide.disabled = true;
+    api(`/stock-counts/${encodeURIComponent(decide.dataset.scDecide)}/approval`, { method: "POST", body: { approved: decide.dataset.approved === "true" } })
+      .then(() => { toast("Decision sent"); setTimeout(loadStockCounts, 2000); })
+      .catch((err) => { decide.disabled = false; toast(err.message, true); });
+  }
+}
+
 // ---------- Outgoing webhooks ----------
 
 const WH_STATUS = { PENDING: ["trying", "info"], DELIVERED: ["delivered", "ok"], FAILED: ["gave up", "bad"] };
@@ -3733,7 +3795,7 @@ function loadJobDetail(type) {
 // ---------- Task inbox (user tasks of all processes) ----------
 
 const TASK_PRIORITIES = [[25, "Low"], [50, "Normal"], [75, "High"], [90, "Urgent"]];
-const SUBJECT_LABEL = { ORDER: "Order", RETURN: "Return", CASE: "Case" };
+const SUBJECT_LABEL = { ORDER: "Order", RETURN: "Return", CASE: "Case", STOCK_COUNT: "Stock count" };
 
 function taskMe() {
   return ($("taskMe").value || "").trim();
@@ -3818,6 +3880,7 @@ function renderTasks() {
     const [type, id] = b.dataset.taskOpen.split(":");
     if (type === "ORDER") { showView("orders"); select(id); }
     else if (type === "RETURN") selectReturn(id);
+    else if (type === "STOCK_COUNT") { showView("inventory"); document.querySelector(".stock-counts").scrollIntoView(); }
     else selectCase(id);
   }));
 }
@@ -5048,6 +5111,8 @@ function init() {
   $("actSearch").addEventListener("input", () => { clearTimeout(state.activityTimer); state.activityTimer = setTimeout(() => loadActivity(), 250); });
   $("actFailed").addEventListener("change", () => loadActivity());
   $("whForm").addEventListener("submit", addWebhook);
+  $("scForm").addEventListener("submit", startStockCount);
+  $("scBody").addEventListener("click", stockCountClick);
   $("whBody").addEventListener("click", webhooksClick);
   $("actMore").addEventListener("click", () => loadActivity(true));
   $("actBody").addEventListener("click", (e) => {

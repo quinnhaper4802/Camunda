@@ -306,6 +306,23 @@ public class InventoryService {
     return view(product, reservedBySku().getOrDefault(sku, 0));
   }
 
+  /**
+   * Changes the stock by {@code delta} (a stock count's correction), never below 0, as a CORRECTED movement
+   * with {@code reference}. Returns the new stock. A recalled product is left alone (its stock is quarantined).
+   */
+  @Transactional
+  public int adjust(String sku, int delta, String reference) {
+    ProductEntity product = products.findForUpdate(sku).orElseThrow(() -> new ProductNotFoundException(sku));
+    if (product.isRecalled() || delta == 0) {
+      return product.getStock();
+    }
+    int before = product.getStock();
+    product.setStock(Math.max(0, before + delta));
+    moved(product, Kind.CORRECTED, before, 0, reference);
+    LOG.info("[inventory] {} corrected by {}: {} -> {} ({})", sku, delta, before, product.getStock(), reference);
+    return product.getStock();
+  }
+
   @Transactional(readOnly = true)
   public ProductView product(String sku) {
     ProductEntity product = products.findById(sku).orElseThrow(() -> new ProductNotFoundException(sku));

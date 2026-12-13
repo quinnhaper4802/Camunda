@@ -41,12 +41,12 @@ public class InstanceFinder {
       Map.entry("support-case", "caseId"), Map.entry("subscription-process", "subscriptionId"),
       Map.entry("recall-process", "recallId"), Map.entry("restock-process", "sku"), Map.entry("waitlist-process", "waitlistId"),
       Map.entry("feedback-process", "orderId"), Map.entry("scheduled-order", "scheduleId"),
-      Map.entry("webhook-delivery", "deliveryId"));
+      Map.entry("webhook-delivery", "deliveryId"), Map.entry("stock-count", "countId"));
   static final Map<String, String> SUBJECT_TYPE = Map.ofEntries(
       Map.entry("orderId", "ORDER"), Map.entry("returnId", "RETURN"), Map.entry("caseId", "CASE"),
       Map.entry("subscriptionId", "SUBSCRIPTION"), Map.entry("recallId", "RECALL"), Map.entry("sku", "PRODUCT"),
       Map.entry("waitlistId", "WAITLIST"), Map.entry("scheduleId", "SCHEDULE"),
-      Map.entry("deliveryId", "WEBHOOK"));
+      Map.entry("deliveryId", "WEBHOOK"), Map.entry("countId", "STOCK_COUNT"));
 
   private final CamundaClient camunda;
   private final ObjectMapper json = new ObjectMapper();
