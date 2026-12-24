@@ -1,0 +1,278 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+                  xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+                  xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
+                  xmlns:zeebe="http://camunda.org/schema/zeebe/1.0"
+                  xmlns:modeler="http://camunda.org/schema/modeler/1.0"
+                  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                  id="Definitions_SupportCaseAi"
+                  targetNamespace="http://example.com/orders"
+                  exporter="Camunda Modeler" exporterVersion="5.40.0"
+                  modeler:executionPlatform="Camunda Cloud" modeler:executionPlatformVersion="8.8.0">
+
+  <!--
+    A support case that Claude handles: agentic orchestration. Started by the app
+    (POST /orders/{id}/support-cases with "handler": "CLAUDE").
+
+    Pattern shown: the AI Agent sub-process. "Claude handles the case" is an ad-hoc sub-process
+    run by the AI Agent connector (job worker io.camunda.agenticai:aiagent-job-worker:1). Its
+    activities are Claude's tools: the connector reads them from this BPMN (the documentation
+    becomes the tool description, every fromAi(toolCall.x, ...) input becomes a parameter),
+    sends them to Claude, and activates whichever tools Claude calls, in parallel if it calls
+    several. Each tool returns toolCallResult; the zeebe:adHoc outputCollection gathers those
+    into toolCallResults, and the connector sends them back to Claude for the next turn. When
+    Claude answers without calling a tool, the connector completes the sub-process, and its
+    answer becomes the case's resolution.
+
+    The tools run the same rules as a person's steps (refund at most what was paid, goodwill at
+    most 50 EUR per case, a replacement only after shipping): a step the rules refuse comes back
+    to Claude as REFUSED with the reason, so it can pick something else.
+
+    "Call the customer" is a user task: Claude asks a person to call, and waits until they log
+    the call (what was agreed is the tool result).
+
+    If Claude can't run (no API key, API errors), the error boundary hands the case over to a
+    person: the app starts the normal support-case process for it.
+  -->
+  <bpmn:process id="support-case-ai" name="Support case (Claude)" isExecutable="true">
+
+    <bpmn:startEvent id="StartEvent_CaseOpened" name="Customer complained">
+      <bpmn:outgoing>Flow_Start_Notify</bpmn:outgoing>
+    </bpmn:startEvent>
+
+    <bpmn:serviceTask id="Task_NotifyOpened" name="Tell customer: we're on it">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="support-notify" retries="3" />
+        <zeebe:taskHeaders>
+          <zeebe:header key="template" value="CASE_OPENED" />
+        </zeebe:taskHeaders>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_Start_Notify</bpmn:incoming>
+      <bpmn:outgoing>Flow_Notify_Agent</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <!-- ===== AI Agent sub-process: Claude picks the tools ===== -->
+    <bpmn:adHocSubProcess id="AdHoc_ClaudeHandlesCase" name="Claude handles the case"
+                          zeebe:modelerTemplate="io.camunda.connectors.agenticai.aiagent.jobworker.v1"
+                          zeebe:modelerTemplateVersion="2">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="io.camunda.agenticai:aiagent-job-worker:1" retries="2" />
+        <zeebe:adHoc outputCollection="toolCallResults" outputElement="={&#10;  id: toolCall._meta.id,&#10;  name: toolCall._meta.name,&#10;  content: toolCallResult&#10;}" />
+        <zeebe:ioMapping>
+          <zeebe:input source="anthropic" target="provider.type" />
+          <zeebe:input source="{{secrets.ANTHROPIC_API_KEY}}" target="provider.anthropic.authentication.apiKey" />
+          <zeebe:input source="=if aiModel = null then &#34;claude-opus-5-5&#34; else aiModel" target="provider.anthropic.model.model" />
+          <zeebe:input source="=16000" target="provider.anthropic.model.parameters.maxTokens" />
+          <zeebe:input source="=&#34;You are a customer support agent for an online shop. You handle one complaint about one order, using only the tools you are given.&#10;&#10;How to work:&#10;- Always start with the tool Task_LookUpCase: it tells you the order, what was paid, what can still be refunded, how much goodwill is left and what has been done in this case.&#10;- Pick the fairest, cheapest fix that solves the customer's problem. A damaged or wrong item that has shipped usually gets a replacement; a late delivery usually gets a small goodwill gift card; a billing mistake gets a refund of the difference. Don't stack remedies without a reason.&#10;- Refunds and gift cards are in EUR. Never refund more than the order allows, and keep goodwill gift cards within what is left (at most 50 EUR per case). A tool that answers REFUSED tells you why: adjust or choose another step instead of repeating it.&#10;- Ask a person to call the customer (Task_CallCustomer) only when you can't decide without talking to them, and use what they agreed.&#10;- Never invent facts about the order.&#10;&#10;When you are done, answer without calling a tool. That answer is sent to the customer as the resolution: two or three friendly sentences, in plain text, saying what you did. At most 400 characters.&#34;" target="data.systemPrompt.prompt" />
+          <zeebe:input source="=&#34;Support case &#34; + caseId + &#34; about order &#34; + orderId + &#34;.&#10;Topic: &#34; + topic + &#34;&#10;What the customer said: &#34; + description" target="data.userPrompt.prompt" />
+          <zeebe:input source="in-process" target="data.memory.storage.type" />
+          <zeebe:input source="=40" target="data.memory.contextWindowSize" />
+          <zeebe:input source="=12" target="data.limits.maxModelCalls" />
+          <zeebe:input source="WAIT_FOR_TOOL_CALL_RESULTS" target="data.events.behavior" />
+          <zeebe:input source="text" target="data.response.format.type" />
+          <zeebe:input source="=false" target="data.response.format.parseJson" />
+          <zeebe:input source="=false" target="data.response.includeAssistantMessage" />
+          <zeebe:input source="=false" target="data.response.includeAgentContext" />
+          <!-- Claude's last answer: read by "Record the resolution" -->
+          <zeebe:output source="=agent.responseText" target="claudeResolution" />
+        </zeebe:ioMapping>
+        <zeebe:taskHeaders>
+          <zeebe:header key="elementTemplateVersion" value="2" />
+          <zeebe:header key="elementTemplateId" value="io.camunda.connectors.agenticai.aiagent.jobworker.v1" />
+          <!-- retry once, then hand the case to a person; a missing API key (secret) at once,
+               because the connector never retries that one -->
+          <zeebe:header key="errorExpression" value="=if error = null then null else if job.retries &gt; 1 and error.type != &#34;io.camunda.connector.api.error.ConnectorInputException&#34; and error.type != &#34;io.camunda.connector.runtime.core.secret.SecretNotAvailableException&#34; then null else bpmnError(&#34;AI_UNAVAILABLE&#34;, error.message)" />
+          <zeebe:header key="retryBackoff" value="PT5S" />
+        </zeebe:taskHeaders>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_Notify_Agent</bpmn:incoming>
+      <bpmn:outgoing>Flow_Agent_Resolve</bpmn:outgoing>
+
+      <bpmn:serviceTask id="Task_LookUpCase" name="Look up the case">
+        <bpmn:documentation>Shows the case and its order: order status, what the customer paid, how much can still be refunded, how much goodwill is left in this case, whether a replacement is possible, and every step taken so far. Call this first.</bpmn:documentation>
+        <bpmn:extensionElements>
+          <zeebe:taskDefinition type="support-ai-lookup" retries="3" />
+        </bpmn:extensionElements>
+      </bpmn:serviceTask>
+
+      <bpmn:serviceTask id="Task_Refund" name="Refund customer">
+        <bpmn:documentation>Refunds part or all of what the customer paid for the order, in EUR. Only possible for a paid order and up to the refundable amount that Task_LookUpCase shows.</bpmn:documentation>
+        <bpmn:extensionElements>
+          <zeebe:taskDefinition type="support-ai-refund" retries="3" />
+          <zeebe:ioMapping>
+            <zeebe:input source="=fromAi(toolCall.amount, &#34;The amount to refund in EUR, above 0&#34;, &#34;number&#34;)" target="amount" />
+            <zeebe:input source="=fromAi(toolCall.reason, &#34;Why you refund this amount, in one sentence&#34;)" target="reason" />
+          </zeebe:ioMapping>
+        </bpmn:extensionElements>
+      </bpmn:serviceTask>
+
+      <bpmn:serviceTask id="Task_SendReplacement" name="Send replacement">
+        <bpmn:documentation>Sends the customer the same item again, for a damaged or wrong item. Only possible once the order has shipped.</bpmn:documentation>
+        <bpmn:extensionElements>
+          <zeebe:taskDefinition type="support-ai-replacement" retries="3" />
+          <zeebe:ioMapping>
+            <zeebe:input source="=fromAi(toolCall.note, &#34;A short note for the warehouse, e.g. what to replace&#34;)" target="reason" />
+          </zeebe:ioMapping>
+        </bpmn:extensionElements>
+      </bpmn:serviceTask>
+
+      <bpmn:serviceTask id="Task_GiftCard" name="Send goodwill gift card">
+        <bpmn:documentation>Sends the customer a goodwill gift card in EUR, as an apology. All gift cards in one case add up to at most 50 EUR.</bpmn:documentation>
+        <bpmn:extensionElements>
+          <zeebe:taskDefinition type="support-ai-gift-card" retries="3" />
+          <zeebe:ioMapping>
+            <zeebe:input source="=fromAi(toolCall.amount, &#34;The gift card value in EUR, above 0&#34;, &#34;number&#34;)" target="amount" />
+            <zeebe:input source="=fromAi(toolCall.reason, &#34;Why the customer gets this gift card, in one sentence&#34;)" target="reason" />
+          </zeebe:ioMapping>
+        </bpmn:extensionElements>
+      </bpmn:serviceTask>
+
+      <bpmn:userTask id="Task_CallCustomer" name="Call the customer">
+        <bpmn:documentation>Asks a support person to phone the customer, and waits until they report what was agreed. Use it only when you can't decide without talking to the customer. Only one call at a time.</bpmn:documentation>
+        <bpmn:extensionElements>
+          <zeebe:userTask />
+          <zeebe:assignmentDefinition candidateGroups="support" />
+          <zeebe:ioMapping>
+            <zeebe:input source="=fromAi(toolCall.question, &#34;What the person should find out on the call&#34;)" target="reason" />
+            <zeebe:output source="={called: true, whatWasAgreed: callNote}" target="toolCallResult" />
+          </zeebe:ioMapping>
+          <zeebe:executionListeners>
+            <!-- records the call back in the app, so the dashboard shows it and can log the call -->
+            <zeebe:executionListener eventType="start" type="support-ai-callback" retries="3" />
+          </zeebe:executionListeners>
+        </bpmn:extensionElements>
+      </bpmn:userTask>
+    </bpmn:adHocSubProcess>
+
+    <bpmn:boundaryEvent id="Boundary_AiUnavailable" name="Claude unavailable" attachedToRef="AdHoc_ClaudeHandlesCase">
+      <bpmn:outgoing>Flow_AiUnavailable</bpmn:outgoing>
+      <bpmn:errorEventDefinition id="ErrorEventDefinition_SupportAiUnavailable" errorRef="Error_SupportAiUnavailable" />
+    </bpmn:boundaryEvent>
+
+    <bpmn:serviceTask id="Task_RecordResolution" name="Record the resolution">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="support-ai-resolve" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_Agent_Resolve</bpmn:incoming>
+      <bpmn:outgoing>Flow_Resolve_Notify</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:serviceTask id="Task_NotifyClosed" name="Tell customer: resolved">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="support-notify" retries="3" />
+        <zeebe:taskHeaders>
+          <zeebe:header key="template" value="CASE_CLOSED" />
+        </zeebe:taskHeaders>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_Resolve_Notify</bpmn:incoming>
+      <bpmn:outgoing>Flow_NotifyClosed_End</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:endEvent id="End_CaseClosed" name="Case closed">
+      <bpmn:incoming>Flow_NotifyClosed_End</bpmn:incoming>
+    </bpmn:endEvent>
+
+    <bpmn:serviceTask id="Task_HandOver" name="Hand the case to a person">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="support-ai-handover" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_AiUnavailable</bpmn:incoming>
+      <bpmn:outgoing>Flow_HandOver_End</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:endEvent id="End_HandedOver" name="Handed to a person">
+      <bpmn:incoming>Flow_HandOver_End</bpmn:incoming>
+    </bpmn:endEvent>
+
+    <bpmn:sequenceFlow id="Flow_Start_Notify" sourceRef="StartEvent_CaseOpened" targetRef="Task_NotifyOpened" />
+    <bpmn:sequenceFlow id="Flow_Notify_Agent" sourceRef="Task_NotifyOpened" targetRef="AdHoc_ClaudeHandlesCase" />
+    <bpmn:sequenceFlow id="Flow_Agent_Resolve" sourceRef="AdHoc_ClaudeHandlesCase" targetRef="Task_RecordResolution" />
+    <bpmn:sequenceFlow id="Flow_Resolve_Notify" sourceRef="Task_RecordResolution" targetRef="Task_NotifyClosed" />
+    <bpmn:sequenceFlow id="Flow_NotifyClosed_End" sourceRef="Task_NotifyClosed" targetRef="End_CaseClosed" />
+    <bpmn:sequenceFlow id="Flow_AiUnavailable" sourceRef="Boundary_AiUnavailable" targetRef="Task_HandOver" />
+    <bpmn:sequenceFlow id="Flow_HandOver_End" sourceRef="Task_HandOver" targetRef="End_HandedOver" />
+  </bpmn:process>
+
+  <bpmn:error id="Error_SupportAiUnavailable" name="Claude unavailable" errorCode="AI_UNAVAILABLE" />
+
+  <bpmndi:BPMNDiagram id="Diagram_SupportCaseAi">
+    <bpmndi:BPMNPlane id="Plane_SupportCaseAi" bpmnElement="support-case-ai">
+      <bpmndi:BPMNShape id="Shape_StartEvent_CaseOpened" bpmnElement="StartEvent_CaseOpened">
+        <dc:Bounds x="152" y="222" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="133" y="265" width="75" height="27" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Task_NotifyOpened" bpmnElement="Task_NotifyOpened">
+        <dc:Bounds x="240" y="200" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_AdHoc_ClaudeHandlesCase" bpmnElement="AdHoc_ClaudeHandlesCase" isExpanded="true">
+        <dc:Bounds x="400" y="80" width="580" height="320" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Task_LookUpCase" bpmnElement="Task_LookUpCase">
+        <dc:Bounds x="440" y="130" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Task_Refund" bpmnElement="Task_Refund">
+        <dc:Bounds x="570" y="130" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Task_SendReplacement" bpmnElement="Task_SendReplacement">
+        <dc:Bounds x="700" y="130" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Task_GiftCard" bpmnElement="Task_GiftCard">
+        <dc:Bounds x="830" y="130" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Task_CallCustomer" bpmnElement="Task_CallCustomer">
+        <dc:Bounds x="640" y="270" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Boundary_AiUnavailable" bpmnElement="Boundary_AiUnavailable">
+        <dc:Bounds x="862" y="382" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="905" y="410" width="90" height="14" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Task_RecordResolution" bpmnElement="Task_RecordResolution">
+        <dc:Bounds x="1040" y="200" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Task_NotifyClosed" bpmnElement="Task_NotifyClosed">
+        <dc:Bounds x="1190" y="200" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_End_CaseClosed" bpmnElement="End_CaseClosed">
+        <dc:Bounds x="1342" y="222" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="1331" y="265" width="58" height="14" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Task_HandOver" bpmnElement="Task_HandOver">
+        <dc:Bounds x="1040" y="440" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_End_HandedOver" bpmnElement="End_HandedOver">
+        <dc:Bounds x="1202" y="462" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="1180" y="505" width="80" height="27" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Edge_Flow_Start_Notify" bpmnElement="Flow_Start_Notify">
+        <di:waypoint x="188" y="240" />
+        <di:waypoint x="240" y="240" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_Flow_Notify_Agent" bpmnElement="Flow_Notify_Agent">
+        <di:waypoint x="340" y="240" />
+        <di:waypoint x="400" y="240" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_Flow_Agent_Resolve" bpmnElement="Flow_Agent_Resolve">
+        <di:waypoint x="980" y="240" />
+        <di:waypoint x="1040" y="240" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_Flow_Resolve_Notify" bpmnElement="Flow_Resolve_Notify">
+        <di:waypoint x="1140" y="240" />
+        <di:waypoint x="1190" y="240" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_Flow_NotifyClosed_End" bpmnElement="Flow_NotifyClosed_End">
+        <di:waypoint x="1290" y="240" />
+        <di:waypoint x="1342" y="240" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_Flow_AiUnavailable" bpmnElement="Flow_AiUnavailable">
+        <di:waypoint x="880" y="418" />
+        <di:waypoint x="880" y="480" />
+        <di:waypoint x="1040" y="480" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_Flow_HandOver_End" bpmnElement="Flow_HandOver_End">
+        <di:waypoint x="1140" y="480" />
+        <di:waypoint x="1202" y="480" />
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

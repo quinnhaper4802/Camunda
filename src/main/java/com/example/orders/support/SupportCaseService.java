@@ -88,6 +88,17 @@ public class SupportCaseService {
    */
   @Transactional
   public SupportCaseEntity open(String orderId, String topic, String description) {
+    return open(orderId, topic, description, SupportCaseEntity.PERSON);
+  }
+
+  /**
+   * Opens a case that a PERSON or CLAUDE handles. A case Claude handles starts with no steps:
+   * Claude picks every one, a call back included.
+   *
+   * @throws SupportConflictException if the order already has a case that isn't closed
+   */
+  @Transactional
+  public SupportCaseEntity open(String orderId, String topic, String description, String handler) {
     OrderEntity order = orders.getForUpdate(orderId); // 404 if unknown; serializes concurrent requests
     for (SupportCaseEntity earlier : cases.findByOrderIdOrderByCreatedAtDesc(orderId)) {
       if (!SupportCaseEntity.CLOSED.equals(earlier.getStatus())) {
@@ -96,14 +107,19 @@ public class SupportCaseService {
       }
     }
     String caseId = "CASE-" + shortId();
-    SupportCaseEntity created = cases.save(
-        new SupportCaseEntity(caseId, orderId, order.getCustomerEmail(), topic, description));
-    for (String kind : initialSteps(topic)) {
+    SupportCaseEntity c = new SupportCaseEntity(caseId, orderId, order.getCustomerEmail(), topic, description);
+    boolean claude = SupportCaseEntity.CLAUDE.equals(handler);
+    if (claude) {
+      c.setHandler(SupportCaseEntity.CLAUDE);
+    }
+    SupportCaseEntity created = cases.save(c);
+    List<String> startsWith = claude ? List.of() : initialSteps(topic);
+    for (String kind : startsWith) {
       actions.save(new SupportActionEntity("ACT-" + shortId(), caseId, orderId, kind, null,
           "Started with the case (" + topic + ")"));
     }
-    LOG.info("[support] {} opened for order {} (topic {}, starts with {})", caseId, orderId, topic,
-        initialSteps(topic));
+    LOG.info("[support] {} opened for order {} (topic {}, handled by {}, starts with {})", caseId, orderId, topic,
+        created.getHandler(), startsWith);
     return created;
   }
 
@@ -123,6 +139,25 @@ public class SupportCaseService {
    */
   @Transactional
   public SupportActionEntity request(String caseId, String kind, BigDecimal amount, String note) {
+    return request(caseId, "ACT-" + shortId(), kind, amount, note);
+  }
+
+  /**
+   * Like {@link #request(String, String, BigDecimal, String)}, with the step's id chosen by the
+   * caller, and at most once: if a step with this id exists already (a job that Camunda handed
+   * out again), that one is returned and nothing new is checked or recorded.
+   */
+  @Transactional
+  public SupportActionEntity requestOnce(String caseId, String actionId, String kind, BigDecimal amount, String note) {
+    getForUpdate(caseId);
+    var earlier = actions.findById(actionId);
+    if (earlier.isPresent()) {
+      return earlier.get();
+    }
+    return request(caseId, actionId, kind, amount, note);
+  }
+
+  private SupportActionEntity request(String caseId, String actionId, String kind, BigDecimal amount, String note) {
     SupportCaseEntity c = getForUpdate(caseId);
     if (!SupportCaseEntity.OPEN.equals(c.getStatus())) {
       throw new SupportConflictException("Case " + caseId + " is " + c.getStatus() + ": no more steps can be started.");
@@ -162,7 +197,7 @@ public class SupportCaseService {
       }
       default -> throw new SupportConflictException("Unknown step " + kind + ".");
     }
-    SupportActionEntity action = actions.save(new SupportActionEntity("ACT-" + shortId(), caseId,
+    SupportActionEntity action = actions.save(new SupportActionEntity(actionId, caseId,
         c.getOrderId(), kind, kind.equals(REFUND) || kind.equals(GIFT_CARD) ? value : null, note));
     LOG.info("[support] {} {} requested ({}): {}", caseId, kind, action.getActionId(), value == null ? "" : value);
     return action;
@@ -285,6 +320,108 @@ public class SupportCaseService {
   @Transactional
   public void recordNotification(String caseId, String template) {
     getForUpdate(caseId).setLastNotification(template);
+  }
+
+  // ---------- Cases Claude handles (support-case-ai) ----------
+
+  /**
+   * What Claude's "Look up the case" tool answers: the order, what can still be done, and the
+   * steps so far, as plain values Claude can read.
+   */
+  @Transactional(readOnly = true)
+  public java.util.Map<String, Object> facts(String caseId) {
+    SupportCaseEntity c = get(caseId);
+    OrderEntity order = orders.get(c.getOrderId());
+    Limits limits = limits(c, true);
+    java.util.Map<String, Object> facts = new java.util.LinkedHashMap<>();
+    facts.put("caseId", c.getCaseId());
+    facts.put("caseStatus", c.getStatus());
+    facts.put("topic", c.getTopic());
+    facts.put("customerSaid", c.getDescription());
+    facts.put("orderId", order.getOrderId());
+    facts.put("orderStatus", order.getStatus().name());
+    facts.put("customerTier", order.getCustomerTier());
+    facts.put("orderTotalEur", order.getAmountToPay());
+    facts.put("paid", PAID.contains(order.getStatus()));
+    facts.put("shipped", SHIPPED.contains(order.getStatus()));
+    facts.put("refundableEur", limits.refundable());
+    facts.put("goodwillLeftEur", limits.giftCardLeft());
+    facts.put("replacementPossible", limits.canReplace());
+    facts.put("callBackWaiting", limits.callOpen());
+    facts.put("stepsSoFar", actions.findByCaseIdOrderByCreatedAtAsc(caseId).stream().map(a -> {
+      java.util.Map<String, Object> step = new java.util.LinkedHashMap<>();
+      step.put("step", a.getKind());
+      step.put("status", a.getStatus());
+      if (a.getAmount() != null) {
+        step.put("amountEur", a.getAmount());
+      }
+      if (a.getNote() != null) {
+        step.put("why", a.getNote());
+      }
+      if (a.getResult() != null) {
+        step.put("result", a.getResult());
+      }
+      return step;
+    }).toList());
+    return facts;
+  }
+
+  /**
+   * Claude asked a person to call the customer (the "Call the customer" user task started):
+   * records the call back, so the dashboard shows it and "Log call" completes it. Nothing new if
+   * one is already waiting.
+   */
+  @Transactional
+  public void recordClaudeCall(String caseId, String actionId, String question) {
+    SupportCaseEntity c = getForUpdate(caseId);
+    if (!SupportCaseEntity.OPEN.equals(c.getStatus()) || limits(c, true).callOpen()) {
+      return;
+    }
+    requestOnce(caseId, actionId, CALLBACK, null, clip(question));
+  }
+
+  /**
+   * Claude finished: its last answer becomes the resolution, and steps still waiting are
+   * cancelled (the ad-hoc sub-process has completed). Does nothing if the case is closed already.
+   */
+  @Transactional
+  public SupportCaseEntity closeByClaude(String caseId, String resolution) {
+    SupportCaseEntity c = getForUpdate(caseId);
+    if (SupportCaseEntity.CLOSED.equals(c.getStatus())) {
+      return c;
+    }
+    String text = resolution == null || resolution.isBlank()
+        ? "Your request was handled by our support team." : clip(resolution.trim());
+    SupportActionEntity closing = request(caseId, "ACT-" + shortId(), CLOSE, null, text);
+    return close(closing.getActionId());
+  }
+
+  /**
+   * Claude couldn't handle the case (no API key, API errors): from now on a person does, in the
+   * support-case process started for it. Steps Claude left waiting were cancelled with its
+   * sub-process.
+   *
+   * @return false if the case was handed over already (a job Camunda handed out again)
+   */
+  @Transactional
+  public boolean handOver(String caseId, long processInstanceKey) {
+    SupportCaseEntity c = getForUpdate(caseId);
+    if (!c.isHandledByClaude()) {
+      return false;
+    }
+    for (SupportActionEntity a : actions.findByCaseIdOrderByCreatedAtAsc(caseId)) {
+      if (a.isRequested()) {
+        a.finish(SupportActionEntity.CANCELLED, "Claude stopped: handed to a person");
+      }
+    }
+    c.setHandler(SupportCaseEntity.PERSON);
+    c.setProcessInstanceKey(processInstanceKey);
+    LOG.info("[support] {} handed to a person (instance {})", caseId, processInstanceKey);
+    return true;
+  }
+
+  private static String clip(String text) {
+    return text == null || text.length() <= 500 ? text : text.substring(0, 499) + "…";
   }
 
   // ---------- Reads ----------

@@ -411,6 +411,90 @@ class OrderProcessTest {
         .isActive();
   }
 
+  // ---------- Support case Claude handles (AI Agent sub-process) ----------
+  // No connectors runtime runs here: the test plays the AI Agent connector, the way it drives
+  // the ad-hoc sub-process (activate the tools Claude called, then complete it with the answer).
+
+  private static final String AI_AGENT_SUB_PROCESS = "io.camunda.agenticai:aiagent-job-worker:1";
+
+  @Test
+  void claudesToolsRunAndItsAnswerClosesTheCase() {
+    startOrder("ORD-AI1", 50.0, "STANDARD", "VISA", "SKU-1");
+    org.awaitility.Awaitility.await().untilAsserted(() ->
+        Assertions.assertThat(orders.get("ORD-AI1").getTransactionId()).isNotNull()); // paid
+    var c = support.open("ORD-AI1", "LATE_DELIVERY", "A week late", com.example.orders.support.SupportCaseEntity.CLAUDE);
+    long caseInstance = supportProcess.start(c, List.of());
+    support.attachProcess(c.getCaseId(), caseInstance);
+    assertThat(ProcessInstanceSelectors.byKey(caseInstance)).hasActiveElements("AdHoc_ClaudeHandlesCase");
+
+    // Claude's first turn: two tools at once
+    var turn1 = agentJob();
+    client.newCompleteCommand(turn1).withResult(r -> r.forAdHocSubProcess()
+        .activateElement("Task_LookUpCase").variables(toolCall("call-1", "Task_LookUpCase", Map.of()))
+        .activateElement("Task_GiftCard").variables(toolCall("call-2", "Task_GiftCard",
+            Map.of("amount", 10, "reason", "Sorry for the delay"))))
+        .send().join();
+
+    // Its second turn sees both results, each from its own tool's scope
+    var turn2 = agentJob();
+    @SuppressWarnings("unchecked")
+    List<Map<String, Object>> results = (List<Map<String, Object>>) turn2.getVariablesAsMap().get("toolCallResults");
+    Assertions.assertThat(results).extracting(m -> m.get("id")).containsExactlyInAnyOrder("call-1", "call-2");
+    Assertions.assertThat(results).filteredOn(m -> "call-2".equals(m.get("id"))).singleElement()
+        .satisfies(m -> Assertions.assertThat(m.get("content")).asInstanceOf(org.assertj.core.api.InstanceOfAssertFactories.MAP).containsEntry("status", "DONE"));
+    Assertions.assertThat(results).filteredOn(m -> "call-1".equals(m.get("id"))).singleElement()
+        .satisfies(m -> Assertions.assertThat(m.get("content")).asInstanceOf(org.assertj.core.api.InstanceOfAssertFactories.MAP).containsEntry("orderId", "ORD-AI1"));
+
+    // Claude answers without a tool call: the connector completes the sub-process
+    client.newCompleteCommand(turn2)
+        .variables(Map.of("agent", Map.of("responseText", "Sorry for the delay: we sent you a 10 EUR gift card.")))
+        .withResult(r -> r.forAdHocSubProcess().completionConditionFulfilled(true))
+        .send().join();
+
+    assertThat(ProcessInstanceSelectors.byKey(caseInstance))
+        .isCompleted()
+        .hasCompletedElements("Task_LookUpCase", "Task_GiftCard", "Task_RecordResolution", "End_CaseClosed");
+    var closed = support.get(c.getCaseId());
+    Assertions.assertThat(closed.getStatus()).isEqualTo("CLOSED");
+    Assertions.assertThat(closed.getResolution()).isEqualTo("Sorry for the delay: we sent you a 10 EUR gift card.");
+    Assertions.assertThat(support.actions(c.getCaseId())).extracting(a -> a.getKind() + " " + a.getStatus())
+        .containsExactlyInAnyOrder("GIFT_CARD DONE", "CLOSE DONE");
+  }
+
+  @Test
+  void whenClaudeCantRunAPersonGetsTheCase() {
+    startOrder("ORD-AI2", 50.0, "STANDARD", "VISA", "SKU-1");
+    var c = support.open("ORD-AI2", "OTHER", "Question", com.example.orders.support.SupportCaseEntity.CLAUDE);
+    long caseInstance = supportProcess.start(c, List.of());
+    support.attachProcess(c.getCaseId(), caseInstance);
+
+    // What the connector's errorExpression throws when the API key is missing
+    client.newThrowErrorCommand(agentJob()).errorCode("AI_UNAVAILABLE").errorMessage("No API key").send().join();
+
+    assertThat(ProcessInstanceSelectors.byKey(caseInstance))
+        .isCompleted()
+        .hasCompletedElements("Boundary_AiUnavailable", "Task_HandOver", "End_HandedOver");
+    var handed = support.get(c.getCaseId());
+    Assertions.assertThat(handed.getHandler()).isEqualTo("PERSON");
+    Assertions.assertThat(handed.getProcessInstanceKey()).isNotEqualTo(caseInstance);
+    assertThat(ProcessInstanceSelectors.byKey(handed.getProcessInstanceKey()))
+        .isActive().hasActiveElements("AdHoc_HandleCase");
+  }
+
+  /** The AI Agent connector's next job (waits until the engine has created it). */
+  private io.camunda.client.api.response.ActivatedJob agentJob() {
+    return org.awaitility.Awaitility.await().until(() -> client.newActivateJobsCommand()
+        .jobType(AI_AGENT_SUB_PROCESS).maxJobsToActivate(1).send().join().getJobs(), jobs -> !jobs.isEmpty())
+        .get(0);
+  }
+
+  /** The local variables the connector gives a tool it activates. */
+  private static Map<String, Object> toolCall(String id, String name, Map<String, Object> arguments) {
+    Map<String, Object> call = new java.util.HashMap<>(arguments);
+    call.put("_meta", Map.of("id", id, "name", name));
+    return Map.of("toolCall", call, "toolCallResult", "");
+  }
+
   /** Like POST /orders/{id}/support-cases. */
   private long openCase(String orderId, String topic) {
     var c = support.open(orderId, topic, "Test complaint");

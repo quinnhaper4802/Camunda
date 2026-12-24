@@ -29,7 +29,7 @@ import org.springframework.web.server.ResponseStatusException;
 public class TaskInbox {
 
   public static final int MAX_TASKS = 200;
-  static final Set<String> PROCESSES = Set.of("order-process", "return-process", "support-case", "stock-count");
+  static final Set<String> PROCESSES = Set.of("order-process", "return-process", "support-case", "support-case-ai", "stock-count");
 
   private final StockCountRepository stockCounts;
   private final CamundaClient camunda;
@@ -202,7 +202,7 @@ public class TaskInbox {
     return switch (t.getBpmnProcessId()) {
       case "order-process" -> orders.findOrderIdByProcessInstanceKey(key).map(id -> new Subject("ORDER", id)).orElse(null);
       case "return-process" -> returns.findReturnIdByProcessInstanceKey(key).map(id -> new Subject("RETURN", id)).orElse(null);
-      case "support-case" -> cases.findCaseIdByProcessInstanceKey(key).map(id -> new Subject("CASE", id)).orElse(null);
+      case "support-case", "support-case-ai" -> cases.findCaseIdByProcessInstanceKey(key).map(id -> new Subject("CASE", id)).orElse(null);
       case "stock-count" -> stockCounts.findCountIdByProcessInstanceKey(key).map(id -> new Subject("STOCK_COUNT", id)).orElse(null);
       default -> null;
     };

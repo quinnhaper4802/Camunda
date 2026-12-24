@@ -1707,7 +1707,7 @@ function renderCases() {
     <tr data-case="${escapeHtml(c.caseId)}" tabindex="0" class="${c.caseId === state.caseId ? "selected" : ""}">
       <td><span class="order-id">${escapeHtml(c.caseId)}</span></td>
       <td><span class="order-id">${escapeHtml(c.orderId)}</span></td>
-      <td>${escapeHtml(TOPICS[c.topic] || c.topic)}</td>
+      <td>${escapeHtml(TOPICS[c.topic] || c.topic)}${c.handler === "CLAUDE" ? ` <span class="tag" title="Claude picks the steps (support-case-ai)">Claude</span>` : ""}</td>
       <td>${badge(c.status, CASE_STATUS)}</td>
       <td title="${escapeHtml(c.createdAt)}">${escapeHtml(ago(c.createdAt))}</td>
     </tr>`).join("");
@@ -1734,16 +1734,26 @@ function renderCaseDetail() {
   const { case: c, steps, limits, process } = state.caseDetail;
   const active = process.activeSteps || [];
   const open = c.status === "OPEN";
+  const claude = c.handler === "CLAUDE";
 
   $("cCaseId").textContent = c.caseId;
   $("cStatus").outerHTML = badge(c.status, CASE_STATUS).replace("<span ", '<span id="cStatus" ');
   $("cMeta").textContent = `${TOPICS[c.topic] || c.topic} · order ${c.orderId} · opened ${ago(c.createdAt)}` +
-    (c.processInstanceKey ? ` · instance ${c.processInstanceKey}` : "");
+    (claude ? " · handled by Claude" : "") + (c.processInstanceKey ? ` · instance ${c.processInstanceKey}` : "");
   $("cDescription").textContent = c.description;
 
   // The call back is a user task: show it once Camunda has created it
   $("cCall").hidden = !(open && limits.callOpen && active.some((s) => s.elementId === CALL_STEP));
-  $("cPick").hidden = !open;
+  // Claude's AI Agent sub-process picks the steps: nothing to pick here, only calls to log
+  $("cPick").hidden = !open || claude;
+  $("cClaude").hidden = !claude;
+  if (claude) {
+    $("cClaudeNote").textContent = !open
+      ? "Claude finished: its answer to the customer is the resolution below. The steps it took and its reasons are listed under “Steps taken”."
+      : limits.callOpen
+        ? "Claude asked for a call and waits for what you agree with the customer."
+        : "Claude is working: it looks the case up, calls its tools and decides what's next. Each step shows Claude's reason.";
+  }
   const refundable = Number(limits.refundable);
   $("cRefundNote").textContent = refundable > 0
     ? `Up to ${eur.format(refundable)} can still be refunded (what was paid, less a return's refund and earlier refunds).`
@@ -1773,7 +1783,7 @@ function renderCaseDetail() {
     running = `<li class="done"><span class="pulse"></span>${escapeHtml(process.note || "Status not available yet")}</li>`;
   } else if (active.length) {
     running = active.map((s) => `<li><span class="pulse"></span>${escapeHtml(s.elementName || s.elementId)}
-      ${s.type === "AD_HOC_SUB_PROCESS" ? `<span class="proc">waiting for the agent</span>` : ""}</li>`).join("");
+      ${s.type === "AD_HOC_SUB_PROCESS" ? `<span class="proc">${claude ? "Claude is deciding" : "waiting for the agent"}</span>` : ""}</li>`).join("");
   } else {
     const text = process.state === "COMPLETED" ? "Process finished" : process.state === "TERMINATED" ? "Process stopped" : "Between steps…";
     running = `<li class="done"><span class="pulse"></span>${escapeHtml(text)}</li>`;
@@ -1810,6 +1820,7 @@ function openCaseDialog() {
   const form = $("caseForm");
   form.topic.value = "DAMAGED_ITEM";
   form.description.value = "";
+  form.claude.checked = false;
   $("caseDialogInfo").textContent = `Order ${order.orderId} · ${eur.format(toPay(order))} · ${order.customerEmail} · ${order.status}`;
   $("caseErrors").hidden = true;
   $("caseDialog").showModal();
@@ -1824,10 +1835,12 @@ async function submitCase(event) {
   button.disabled = true;
   try {
     const c = await api(`/orders/${encodeURIComponent(orderId)}/support-cases`, {
-      method: "POST", body: { topic: form.topic.value, description: form.description.value.trim() },
+      method: "POST",
+      body: { topic: form.topic.value, description: form.description.value.trim(), handler: form.claude.checked ? "CLAUDE" : "PERSON" },
     });
     $("caseDialog").close();
-    toast(`Case ${c.caseId} opened${c.topic === "LATE_DELIVERY" ? ": a call back starts by itself" : ""}`);
+    toast(`Case ${c.caseId} opened${c.handler === "CLAUDE" ? ": Claude is on it"
+      : c.topic === "LATE_DELIVERY" ? ": a call back starts by itself" : ""}`);
     await refresh();
     selectCase(c.caseId);
   } catch (e) {

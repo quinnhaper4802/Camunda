@@ -4,6 +4,7 @@ import com.example.orders.process.SupportProcessService;
 import com.example.orders.support.SupportActionEntity;
 import com.example.orders.support.SupportCaseEntity;
 import com.example.orders.support.SupportCaseService;
+import com.example.orders.support.SupportConflictException;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.DecimalMax;
 import jakarta.validation.constraints.Max;
@@ -32,7 +33,8 @@ import org.springframework.web.bind.annotation.RestController;
  * REST API for support cases (starts support-case and picks steps in its ad-hoc sub-process).
  *
  * <ul>
- *   <li>POST /orders/{orderId}/support-cases: open a case about an order</li>
+ *   <li>POST /orders/{orderId}/support-cases: open a case about an order, handled by a person
+ *       (support-case) or by Claude ("handler": "CLAUDE", support-case-ai)</li>
  *   <li>GET /support-cases: latest cases</li>
  *   <li>GET /support-cases/{id}: case, its steps, what is still allowed, live process status</li>
  *   <li>POST /support-cases/{id}/steps: start a step (refund, replacement, gift card, call back, close)</li>
@@ -47,7 +49,14 @@ public class SupportController {
   public record OpenCaseRequest(
       @NotNull @Pattern(regexp = "DAMAGED_ITEM|LATE_DELIVERY|WRONG_ITEM|BILLING|OTHER",
           message = "must be DAMAGED_ITEM, LATE_DELIVERY, WRONG_ITEM, BILLING or OTHER") String topic,
-      @NotBlank @Size(max = 500) String description) {}
+      @NotBlank @Size(max = 500) String description,
+      @Pattern(regexp = "PERSON|CLAUDE", message = "must be PERSON or CLAUDE") String handler) {
+
+    /** Who picks the steps; a person if not given. */
+    String handlerOrDefault() {
+      return handler == null ? SupportCaseEntity.PERSON : handler;
+    }
+  }
 
   /** Body of POST /support-cases/{id}/steps. */
   public record StepRequest(
@@ -60,11 +69,11 @@ public class SupportController {
   public record CallRequest(@NotBlank @Size(max = 500) String note) {}
 
   public record CaseView(String caseId, String orderId, String customerEmail, Long processInstanceKey,
-      String topic, String description, String status, String resolution, String lastNotification,
+      String topic, String description, String status, String handler, String resolution, String lastNotification,
       Instant createdAt, Instant updatedAt, Instant closedAt) {
     static CaseView of(SupportCaseEntity c) {
       return new CaseView(c.getCaseId(), c.getOrderId(), c.getCustomerEmail(), c.getProcessInstanceKey(),
-          c.getTopic(), c.getDescription(), c.getStatus(), c.getResolution(), c.getLastNotification(),
+          c.getTopic(), c.getDescription(), c.getStatus(), c.getHandler(), c.getResolution(), c.getLastNotification(),
           c.getCreatedAt(), c.getUpdatedAt(), c.getClosedAt());
     }
   }
@@ -87,7 +96,8 @@ public class SupportController {
 
   @PostMapping("/orders/{orderId}/support-cases")
   public ResponseEntity<CaseView> open(@PathVariable String orderId, @Valid @RequestBody OpenCaseRequest request) {
-    SupportCaseEntity c = support.open(orderId, request.topic(), request.description().trim());
+    SupportCaseEntity c = support.open(orderId, request.topic(), request.description().trim(),
+        request.handlerOrDefault());
     long processInstanceKey = process.start(c, SupportCaseService.initialSteps(c.getTopic()));
     support.attachProcess(c.getCaseId(), processInstanceKey);
     return ResponseEntity.created(URI.create("/support-cases/" + c.getCaseId()))
@@ -112,6 +122,11 @@ public class SupportController {
 
   @PostMapping("/support-cases/{caseId}/steps")
   public ResponseEntity<StepView> startStep(@PathVariable String caseId, @Valid @RequestBody StepRequest request) {
+    if (support.get(caseId).isHandledByClaude()) {
+      // Claude's AI Agent sub-process decides what runs; a step started beside it would confuse it
+      throw new SupportConflictException("Claude handles case " + caseId
+          + ": it picks the steps. You can still log a call it asked for.");
+    }
     String note = request.note() == null || request.note().isBlank() ? null : request.note().trim();
     SupportActionEntity action = support.request(caseId, request.kind(), request.amount(), note);
     Map<String, Object> variables = new HashMap<>();

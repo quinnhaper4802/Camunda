@@ -96,6 +96,14 @@ support-case:     (customer complained) → [Tell customer: we're on it]
                      │    [Close case] → caseClosed = true: completion condition met, what still runs is cancelled
                      → [Tell customer: resolved] → (Case closed)
 
+support-case-ai:  (customer complained) → [Tell customer: we're on it]
+                     → [Claude handles the case] (AI Agent sub-process: Claude calls the activities inside as tools)
+                     │    [Look up the case]  [Refund customer]  [Send replacement]  [Send goodwill gift card]
+                     │    [Call the customer] (user task: a person calls, what was agreed goes back to Claude)
+                     │    Claude answers without a tool call → the sub-process completes
+                     ├→ [Record the resolution] (Claude's answer) → [Tell customer: resolved] → (Case closed)
+                     └─(error AI_UNAVAILABLE)→ [Hand the case to a person] (starts support-case) → (Handed to a person)
+
 waitlist-process: (customer joined) → [Notify: on the waitlist] → <event-based gateway: wait for the product>
                      ├─(message ProductBackInStock, key waitlistId)→ [Notify: back in stock] → (Customer told)
                      ├─(message WaitlistLeft)→ [Record: left] → (Left)
@@ -167,6 +175,7 @@ webhook-delivery: (delivery queued) → [Send the webhook] → <Delivered?>
 | Inbound webhook connector (start event) | `StartEvent_OrderReceived` in the BPMN |
 | REST connector calling a public API (frankfurter.dev) | `Task_GetUsdAmount` in the BPMN |
 | AI agent connector (Anthropic Claude) | `Task_AiRiskReview` in the BPMN |
+| Agentic orchestration: an AI Agent sub-process where Claude picks the activities as tools (`fromAi` parameters, `toolCallResult` per activation, `outputCollection`), a user task as a tool, and a BPMN error that hands the case to a person | `support-case-ai.bpmn`, `workers/SupportAgentWorker.java` |
 | Change the delivery address: a non-interrupting message event subprocess that can run many times, a job in it updating the order's root variable, a row lock that orders it against "Ship order" | `EventSubProcess_ChangeAddress` in `order-process.bpmn`; `workers/AddressWorker.java`, `OrderService.changeAddress` |
 | Support case: an ad-hoc sub-process whose activities an agent picks through the API (`newActivateAdHocSubProcessActivitiesCommand`), each activation with its own local variables, `activeElementsCollection` for the steps a case starts with, a completion condition with `cancelRemainingInstances` | `AdHoc_HandleCase` in `support-case.bpmn`; `process/SupportProcessService.java`, `workers/SupportWorker.java`, `support/SupportCaseService.java` |
 | Back-in-stock waitlist: an event-based gateway (2 messages, 1 timer), one message per waiting instance because a message is correlated to at most one instance of a process, a message TTL and id | `waitlist-process.bpmn`, `process/WaitlistProcessService.java` |
@@ -854,6 +863,25 @@ The workers write their outcome (refund id, gift card code, tracking number) to 
 
 An order has at most one open case; after it's closed, a new one can be opened. Case statuses: Open, Closing, Closed. Step statuses: Running, Done, Refused (the rule check when the job ran said no), Cancelled (still waiting when the case closed).
 
+### Let Claude handle a case (agentic orchestration)
+
+Tick **Let Claude handle it** when you open a case (or send `"handler": "CLAUDE"`), and the app starts **support-case-ai** instead. Its middle, **Claude handles the case**, is an ad-hoc sub-process run by Camunda's **AI Agent connector** (job type `io.camunda.agenticai:aiagent-job-worker:1`). Nobody picks the steps: Claude does.
+
+How it works:
+
+1. The connector reads the activities inside the sub-process from the BPMN and offers them to Claude as **tools**. An activity's documentation is the tool's description; every input written as `fromAi(toolCall.amount, "...", "number")` becomes a parameter Claude fills in.
+2. Claude reads the case (the prompt has the topic and what the customer said) and calls tools, several at once if it likes. The connector activates each called tool in the ad-hoc sub-process, with `toolCall` (Claude's arguments) and an empty `toolCallResult` as **local variables of that activation**.
+3. Each tool's worker (`workers/SupportAgentWorker.java`) answers with `toolCallResult`. Because that variable is local to the activation, two tools running side by side each answer in their own scope. The sub-process's `outputCollection` gathers the answers into `toolCallResults`, and the connector sends them to Claude for its next turn.
+4. When Claude answers without calling a tool, the connector completes the sub-process. Claude's answer (`agent.responseText`) becomes the resolution, and the customer is told.
+
+The tools run the **same rules as a person's steps** (`SupportCaseService.request`): at most what was paid refunded, at most 50 EUR goodwill per case, a replacement only after shipping. A step the rules refuse doesn't fail: it answers `{"status": "REFUSED", "reason": "..."}`, so Claude can choose something else. **Look up the case** tells Claude these limits up front. Each step's id comes from the job key (`ACT-AI-<key>`), so a job that Camunda hands out again doesn't refund twice.
+
+**Call the customer** is a user task, the same as in a person's case. Claude asks for a call and waits. You log it in the dashboard ("Log call") or complete it in Tasklist, and what was agreed goes back to Claude as the tool's result. Picking steps by hand in a Claude case is refused (409), because Claude's sub-process decides what runs.
+
+**If Claude can't run** (no API key, API errors after one retry), the connector's error expression throws the BPMN error `AI_UNAVAILABLE`. The boundary event hands the case to a person: the app starts **support-case** for it, and the case goes on like any other. A missing key is mapped at once, because the connector never retries a missing secret. Claude needs `ANTHROPIC_API_KEY` in the connectors runtime: see [AI risk review](#ai-risk-review-optional).
+
+Tested by `SupportAgentWorkerTest` (the tools against the database), `SupportCaseServiceTest`, `SupportApiTest`, and two process tests in `OrderProcessTest` that play the AI Agent connector's part: one has two tools in parallel and then the answer, the other the hand-over. Those two need Docker.
+
 ## Ops repair tools
 
 Things go wrong in running processes: a step keeps failing, a step needs to run again, or the process was improved and the old instances should follow. Camunda lets an operator change a running instance through the API. The order details have a **Repair** box that offers only what fits where the order is right now (`GET /orders/{id}/repair`), and `POST /orders/{id}/repair` carries one out:
@@ -1309,10 +1337,10 @@ The first order is placed right away. Requests are messages correlated by `subsc
 | `GET /subscriptions` | All subscriptions, newest first, with next order date, counts and the orders placed | 200 |
 | `GET /subscriptions/{id}` | One subscription | 200, 404 |
 | `POST /subscriptions/{id}/skip`, `/pause`, `/resume`, `/cancel` | Sends the request to the waiting process as a message | 202, 404, 409 if it doesn't fit the status or another request is still pending, 502 |
-| `POST /orders/{id}/support-cases` | Body `{"topic": "LATE_DELIVERY", "description": "..."}` (topic: `DAMAGED_ITEM`, `LATE_DELIVERY`, `WRONG_ITEM`, `BILLING`, `OTHER`): starts `support-case` | 201 (Location header), 400, 404, 409 if the order already has an open case |
+| `POST /orders/{id}/support-cases` | Body `{"topic": "LATE_DELIVERY", "description": "...", "handler": "PERSON"}` (topic: `DAMAGED_ITEM`, `LATE_DELIVERY`, `WRONG_ITEM`, `BILLING`, `OTHER`; handler: `PERSON`, the default, starts `support-case`, `CLAUDE` starts `support-case-ai`) | 201 (Location header), 400, 404, 409 if the order already has an open case |
 | `GET /support-cases?limit=50` | Latest support cases (limit 1-200) | 200, 400 |
 | `GET /support-cases/{id}` | The case, its steps, what is still allowed (`refundable`, `giftCardLeft`, `canReplace`, `callOpen`) and the live process status | 200, 404 |
-| `POST /support-cases/{id}/steps` | Body `{"kind": "REFUND", "amount": 15}`; kind: `REFUND` and `GIFT_CARD` (with `amount`), `REPLACEMENT` (optional `note`), `CALLBACK`, `CLOSE` (`note` = the resolution): activates that activity in the ad-hoc sub-process | 202, 400, 404, 409 if the case isn't open or the rules don't allow the step |
+| `POST /support-cases/{id}/steps` | Body `{"kind": "REFUND", "amount": 15}`; kind: `REFUND` and `GIFT_CARD` (with `amount`), `REPLACEMENT` (optional `note`), `CALLBACK`, `CLOSE` (`note` = the resolution): activates that activity in the ad-hoc sub-process | 202, 400, 404, 409 if the case isn't open, Claude handles it, or the rules don't allow the step |
 | `POST /support-cases/{id}/call` | Body `{"note": "..."}`: the agent called the customer (completes the "Call the customer" user task) | 202, 400, 404, 409 if no call back is waiting |
 | `GET /orders/{id}/repair` | Where the order's instance is (version, newest version, incident), the repairs that fit right now, and the order's operator log | 200, 404 |
 | `POST /orders/{id}/repair` | Body `{"action": "RETRY_SHIPPING"}`; action: `RETRY_SHIPPING`, `SHIP_MANUALLY`, `RERUN_AI_REVIEW`, `MOVE_TO_LATEST` | 200 (the log entry), 400, 404, 409 with the reason if the repair doesn't fit or Camunda refused it |
@@ -1395,6 +1423,8 @@ To turn it on, get an API key from the Claude Console (https://platform.claude.c
 ```
 
 Open a new terminal, then restart Camunda (`.\scripts\camunda.ps1 stop`, then `start`). The key stays in the connectors runtime; the BPMN only references `{{secrets.ANTHROPIC_API_KEY}}`. The model is `claude-opus-5-5` by default; set `APP_AI_MODEL` to change it.
+
+The same key lets Claude handle support cases ([agentic orchestration](#let-claude-handle-a-case-agentic-orchestration)). If the key is missing, both fall back: an order goes to manual approval, and a support case goes to a person.
 
 ## Try the other paths
 

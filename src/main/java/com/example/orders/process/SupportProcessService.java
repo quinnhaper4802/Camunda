@@ -1,5 +1,6 @@
 package com.example.orders.process;
 
+import com.example.orders.config.AppProperties;
 import com.example.orders.support.SupportCaseEntity;
 import com.example.orders.support.SupportCaseService;
 import com.example.orders.support.SupportConflictException;
@@ -33,26 +34,68 @@ public class SupportProcessService {
   private static final int SEARCH_ATTEMPTS = 7;
   private static final long SEARCH_RETRY_DELAY_MS = 500;
 
+  /** The process of a case Claude handles: an AI Agent sub-process picks the steps. */
+  public static final String AI_PROCESS_ID = "support-case-ai";
+
   private final CamundaClient camunda;
   private final OrderProcessService orderProcess;
+  private final AppProperties properties;
 
-  public SupportProcessService(CamundaClient camunda, OrderProcessService orderProcess) {
+  public SupportProcessService(CamundaClient camunda, OrderProcessService orderProcess, AppProperties properties) {
     this.camunda = camunda;
     this.orderProcess = orderProcess;
+    this.properties = properties;
   }
 
-  /** Starts an instance of support-case and returns its key. */
+  /**
+   * Starts the case's process and returns its key: support-case-ai if Claude handles the case,
+   * support-case if a person does.
+   */
   public long start(SupportCaseEntity supportCase, List<String> initialSteps) {
+    return supportCase.isHandledByClaude() ? startForClaude(supportCase) : startForPerson(supportCase, initialSteps);
+  }
+
+  /** Starts support-case, where a person picks the steps. */
+  public long startForPerson(SupportCaseEntity supportCase, List<String> initialSteps) {
+    return startForPerson(supportCase, initialSteps, false);
+  }
+
+  /**
+   * Starts support-case for a case Claude couldn't handle. The customer heard "we're on it"
+   * already, so this instance doesn't say it again (handedOver).
+   */
+  public long startAfterHandOver(SupportCaseEntity supportCase) {
+    return startForPerson(supportCase, List.of(), true);
+  }
+
+  private long startForPerson(SupportCaseEntity supportCase, List<String> initialSteps, boolean handedOver) {
+    Map<String, Object> variables = commonVariables(supportCase);
+    variables.put("handedOver", handedOver);
+    // Read by the ad-hoc sub-process's activeElementsCollection: the steps it starts with by itself
+    variables.put("initialSteps", initialSteps.stream().map(ACTIVITY::get).toList());
+    variables.put("caseClosed", false); // the completion condition
+    return create(PROCESS_ID, variables);
+  }
+
+  private long startForClaude(SupportCaseEntity supportCase) {
+    Map<String, Object> variables = commonVariables(supportCase);
+    variables.put("description", supportCase.getDescription()); // goes into Claude's prompt
+    variables.put("aiModel", properties.ai().model());
+    return create(AI_PROCESS_ID, variables);
+  }
+
+  private static Map<String, Object> commonVariables(SupportCaseEntity supportCase) {
     Map<String, Object> variables = new HashMap<>();
     variables.put("caseId", supportCase.getCaseId());
     variables.put("orderId", supportCase.getOrderId());
     variables.put("customerEmail", supportCase.getCustomerEmail());
     variables.put("topic", supportCase.getTopic());
-    // Read by the ad-hoc sub-process's activeElementsCollection: the steps it starts with by itself
-    variables.put("initialSteps", initialSteps.stream().map(ACTIVITY::get).toList());
-    variables.put("caseClosed", false); // the completion condition
+    return variables;
+  }
+
+  private long create(String processId, Map<String, Object> variables) {
     return camunda.newCreateInstanceCommand()
-        .bpmnProcessId(PROCESS_ID)
+        .bpmnProcessId(processId)
         .latestVersion()
         .variables(variables)
         .send()

@@ -98,6 +98,99 @@ class SupportCaseServiceTest {
     assertThatThrownBy(() -> support.requireOpenCall(caseId)).isInstanceOf(SupportConflictException.class);
   }
 
+  // ---------- Cases Claude handles ----------
+
+  private String openForClaude(String orderId, String topic) {
+    String caseId = support.open(orderId, topic, "Something went wrong", SupportCaseEntity.CLAUDE).getCaseId();
+    support.attachProcess(caseId, 98L);
+    return caseId;
+  }
+
+  @Test
+  void claudeStartsWithNoStepsEvenForALateDelivery() {
+    String caseId = openForClaude("ORD-SENT", "LATE_DELIVERY");
+    assertThat(support.get(caseId).getHandler()).isEqualTo(SupportCaseEntity.CLAUDE);
+    assertThat(support.get(caseId).isHandledByClaude()).isTrue();
+    assertThat(support.actions(caseId)).isEmpty(); // Claude decides whether to call
+    assertThat(support.get(open("ORD-PAID", "OTHER")).getHandler()).isEqualTo(SupportCaseEntity.PERSON);
+  }
+
+  @Test
+  void aStepClaudeAsksForIsRecordedOnceEvenIfTheJobComesAgain() {
+    String caseId = openForClaude("ORD-PAID", "BILLING");
+    SupportActionEntity first = support.requestOnce(caseId, "ACT-AI-1", SupportCaseService.REFUND, new BigDecimal("30"), "Charged twice");
+    SupportActionEntity again = support.requestOnce(caseId, "ACT-AI-1", SupportCaseService.REFUND, new BigDecimal("30"), "Charged twice");
+    assertThat(again.getActionId()).isEqualTo(first.getActionId());
+    assertThat(support.actions(caseId)).hasSize(1);
+    assertThat(support.limits(caseId).refundable()).isEqualByComparingTo("70.00"); // counted once
+    // The rules are the same as for a person
+    assertThatThrownBy(() -> support.requestOnce(caseId, "ACT-AI-2", SupportCaseService.GIFT_CARD, new BigDecimal("80"), null))
+        .isInstanceOf(SupportConflictException.class)
+        .hasMessageContaining("at most 50.00");
+  }
+
+  @Test
+  void theLookUpToolShowsWhatClaudeMayStillDo() {
+    String caseId = openForClaude("ORD-SENT", "DAMAGED_ITEM");
+    support.refund(support.requestOnce(caseId, "ACT-AI-3", SupportCaseService.REFUND, new BigDecimal("20"), "Scratch").getActionId());
+
+    var facts = support.facts(caseId);
+    assertThat(facts).containsEntry("orderId", "ORD-SENT").containsEntry("orderStatus", "SHIPPED")
+        .containsEntry("paid", true).containsEntry("shipped", true).containsEntry("replacementPossible", true)
+        .containsEntry("callBackWaiting", false).containsEntry("customerSaid", "Something went wrong");
+    assertThat((BigDecimal) facts.get("refundableEur")).isEqualByComparingTo("100.00");
+    assertThat((BigDecimal) facts.get("goodwillLeftEur")).isEqualByComparingTo("50.00");
+    assertThat((List<?>) facts.get("stepsSoFar")).singleElement()
+        .satisfies(s -> assertThat(s).asInstanceOf(org.assertj.core.api.InstanceOfAssertFactories.MAP).containsEntry("step", "REFUND")
+            .containsEntry("status", SupportActionEntity.DONE).containsEntry("why", "Scratch"));
+  }
+
+  @Test
+  void aCallClaudeAsksForIsRecordedOnce() {
+    String caseId = openForClaude("ORD-SENT", "LATE_DELIVERY");
+    support.recordClaudeCall(caseId, "ACT-AI-4", "Is the parcel with a neighbour?");
+    support.recordClaudeCall(caseId, "ACT-AI-5", "Asked again while one waits");
+    assertThat(support.actions(caseId)).singleElement().satisfies(a -> {
+      assertThat(a.getKind()).isEqualTo(SupportCaseService.CALLBACK);
+      assertThat(a.getNote()).isEqualTo("Is the parcel with a neighbour?");
+    });
+    SupportActionEntity call = support.requireOpenCall(caseId); // "Log call" works as for a person
+    assertThat(call.getActionId()).isEqualTo("ACT-AI-4");
+  }
+
+  @Test
+  void claudesAnswerClosesTheCase() {
+    String caseId = openForClaude("ORD-SENT", "LATE_DELIVERY");
+    support.recordClaudeCall(caseId, "ACT-AI-6", "When is the customer home?");
+
+    SupportCaseEntity closed = support.closeByClaude(caseId, "  We sent you a 10 EUR gift card for the delay.  ");
+    assertThat(closed.getStatus()).isEqualTo(SupportCaseEntity.CLOSED);
+    assertThat(closed.getResolution()).isEqualTo("We sent you a 10 EUR gift card for the delay.");
+    assertThat(support.actions(caseId)).extracting(SupportActionEntity::getKind, SupportActionEntity::getStatus)
+        .containsExactlyInAnyOrder(
+            org.assertj.core.groups.Tuple.tuple(SupportCaseService.CALLBACK, SupportActionEntity.CANCELLED),
+            org.assertj.core.groups.Tuple.tuple(SupportCaseService.CLOSE, SupportActionEntity.DONE));
+    // a retried job changes nothing
+    assertThat(support.closeByClaude(caseId, "Other text").getResolution()).isEqualTo(closed.getResolution());
+    assertThat(support.actions(caseId)).hasSize(2);
+  }
+
+  @Test
+  void aCaseClaudeCouldNotHandleGoesToAPerson() {
+    String caseId = openForClaude("ORD-PAID", "OTHER");
+    support.recordClaudeCall(caseId, "ACT-AI-7", "What happened?");
+
+    assertThat(support.handOver(caseId, 555L)).isTrue();
+    SupportCaseEntity c = support.get(caseId);
+    assertThat(c.getHandler()).isEqualTo(SupportCaseEntity.PERSON);
+    assertThat(c.getProcessInstanceKey()).isEqualTo(555L);
+    assertThat(c.getStatus()).isEqualTo(SupportCaseEntity.OPEN);
+    assertThat(support.actions(caseId)).singleElement()
+        .satisfies(a -> assertThat(a.getStatus()).isEqualTo(SupportActionEntity.CANCELLED));
+    assertThat(support.handOver(caseId, 556L)).isFalse(); // handed over already
+    assertThat(support.get(caseId).getProcessInstanceKey()).isEqualTo(555L);
+  }
+
   @Test
   void refundsAddUpToAtMostWhatWasPaid() {
     String caseId = open("ORD-PAID", "DAMAGED_ITEM");

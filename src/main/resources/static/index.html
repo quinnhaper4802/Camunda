@@ -499,6 +499,11 @@
             </div>
           </div>
 
+          <div class="callout info" id="cClaude" hidden>
+            <h3 class="tip" title="Agentic orchestration: the support-case-ai process runs an AI Agent sub-process. Its activities are Claude's tools (look up the case, refund, replacement, gift card, call the customer). Claude calls them, reads what they answer, and decides the next step until it is done. The same limits apply as for a person, and a refused step goes back to Claude with the reason.">Claude handles this case</h3>
+            <p class="small" id="cClaudeNote"></p>
+          </div>
+
           <div class="callout info" id="cPick" hidden>
             <h3>Pick the next step</h3>
             <div class="step-picker">
@@ -609,6 +614,7 @@
             <option value="subscription-process">subscription-process</option>
             <option value="stock-report">stock-report</option>
             <option value="support-case">support-case</option>
+            <option value="support-case-ai">support-case-ai</option>
           </select>
         </label>
         <div class="filters" id="hmWindows">
@@ -1307,8 +1313,12 @@
         <label>What the customer said
           <textarea name="description" rows="3" maxlength="500" required placeholder="e.g. The screen has a crack"></textarea>
         </label>
+        <label class="check inline-check" title="Starts support-case-ai instead: Claude picks the steps itself (agentic orchestration with Camunda's AI Agent sub-process). It needs ANTHROPIC_API_KEY in the connectors runtime; without it, the case goes to a person.">
+          <input type="checkbox" name="claude">
+          Let Claude handle it
+        </label>
       </div>
-      <p class="note">Starts the support-case process. A late delivery starts with a call back by itself (the ad-hoc sub-process's activeElementsCollection); every other step is picked by the agent.</p>
+      <p class="note">Starts the support-case process. A late delivery starts with a call back by itself (the ad-hoc sub-process's activeElementsCollection); every other step is picked by the agent. With “Let Claude handle it”, Claude picks every step instead, and you only log the calls it asks for.</p>
       <ul class="form-errors" id="caseErrors" hidden></ul>
       <div class="dialog-actions">
         <button type="button" id="cancelCase">Cancel</button>

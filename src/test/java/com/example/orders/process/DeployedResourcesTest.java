@@ -24,7 +24,7 @@ class DeployedResourcesTest {
   @Test
   void theAppsFilesAreKnownByTheIdInsideThem() {
     assertThat(files).extracting(f -> f.type() + " " + f.id()).contains("PROCESS order-process",
-        "PROCESS support-case", "DECISION Definitions_ShippingCarrier", "FORM approve-order", "FORM inspect-return")
+        "PROCESS support-case", "PROCESS support-case-ai", "DECISION Definitions_ShippingCarrier", "FORM approve-order", "FORM inspect-return")
         .doesNotHaveDuplicates();
   }
 

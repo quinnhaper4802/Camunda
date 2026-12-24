@@ -70,7 +70,7 @@ class SupportApiTest {
 
   @Test
   void openingACaseStartsTheProcessWithItsFirstSteps() throws Exception {
-    when(support.open("ORD-1", "LATE_DELIVERY", "Still not here")).thenReturn(supportCase);
+    when(support.open("ORD-1", "LATE_DELIVERY", "Still not here", SupportCaseEntity.PERSON)).thenReturn(supportCase);
     when(process.start(supportCase, List.of(SupportCaseService.CALLBACK))).thenReturn(77L);
 
     mvc.perform(post("/orders/ORD-1/support-cases").with(httpBasic("api", "api-secret"))
@@ -90,7 +90,7 @@ class SupportApiTest {
         .andExpect(status().isBadRequest())
         .andExpect(jsonPath("$.errors.topic").exists())
         .andExpect(jsonPath("$.errors.description").exists());
-    verify(support, never()).open(any(), any(), any());
+    verify(support, never()).open(any(), any(), any(), any());
   }
 
   @Test
@@ -162,6 +162,42 @@ class SupportApiTest {
         .andExpect(jsonPath("$.limits.refundable").value(85.00))
         .andExpect(jsonPath("$.limits.canReplace").value(true))
         .andExpect(jsonPath("$.process.available").value(false));
+  }
+
+  @Test
+  void aCaseCanBeHandedToClaude() throws Exception {
+    when(supportCase.getHandler()).thenReturn(SupportCaseEntity.CLAUDE);
+    when(support.open("ORD-1", "DAMAGED_ITEM", "Cracked screen", SupportCaseEntity.CLAUDE)).thenReturn(supportCase);
+    when(process.start(eq(supportCase), any())).thenReturn(78L);
+
+    mvc.perform(post("/orders/ORD-1/support-cases").with(httpBasic("api", "api-secret"))
+            .contentType(MediaType.APPLICATION_JSON)
+            .content("{\"topic\":\"DAMAGED_ITEM\",\"description\":\"Cracked screen\",\"handler\":\"CLAUDE\"}"))
+        .andExpect(status().isCreated())
+        .andExpect(jsonPath("$.handler").value("CLAUDE"));
+    verify(support).attachProcess("CASE-1", 78L);
+  }
+
+  @Test
+  void anUnknownHandlerIsRejected() throws Exception {
+    mvc.perform(post("/orders/ORD-1/support-cases").with(httpBasic("api", "api-secret"))
+            .contentType(MediaType.APPLICATION_JSON)
+            .content("{\"topic\":\"OTHER\",\"description\":\"x\",\"handler\":\"ROBOT\"}"))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.errors.handler").exists());
+  }
+
+  @Test
+  void nobodyPicksStepsBesideClaude() throws Exception {
+    when(supportCase.isHandledByClaude()).thenReturn(true);
+
+    mvc.perform(post("/support-cases/CASE-1/steps").with(httpBasic("api", "api-secret"))
+            .contentType(MediaType.APPLICATION_JSON)
+            .content("{\"kind\":\"REFUND\",\"amount\":15}"))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.detail").value(org.hamcrest.Matchers.containsString("Claude handles case CASE-1")));
+    verify(support, never()).request(any(), any(), any(), any());
+    verify(process, never()).activate(any(), any(), anyMap());
   }
 
   @Test

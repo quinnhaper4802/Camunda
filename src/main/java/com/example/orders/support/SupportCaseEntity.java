@@ -20,6 +20,14 @@ public class SupportCaseEntity {
   public static final String CLOSING = "CLOSING";
   public static final String CLOSED = "CLOSED";
 
+  /** Who picks the steps: a PERSON in the dashboard (support-case) or CLAUDE (support-case-ai). */
+  public static final String PERSON = "PERSON";
+  public static final String CLAUDE = "CLAUDE";
+
+  /** PERSON or CLAUDE; null in cases from before Claude could handle them, which means PERSON. */
+  @Column(length = 16)
+  private String handler;
+
   @Id
   @Column(length = 64)
   private String caseId;
@@ -68,6 +76,7 @@ public class SupportCaseEntity {
     this.topic = topic;
     this.description = description;
     this.status = OPEN;
+    this.handler = PERSON;
   }
 
   @PrePersist
@@ -90,6 +99,8 @@ public class SupportCaseEntity {
   public String getStatus() { return status; }
   public String getResolution() { return resolution; }
   public String getLastNotification() { return lastNotification; }
+  public String getHandler() { return handler == null ? PERSON : handler; }
+  public boolean isHandledByClaude() { return CLAUDE.equals(handler); }
   public Instant getCreatedAt() { return createdAt; }
   public Instant getUpdatedAt() { return updatedAt; }
   public Instant getClosedAt() { return closedAt; }
@@ -99,4 +110,5 @@ public class SupportCaseEntity {
   void setResolution(String resolution) { this.resolution = resolution; }
   void setLastNotification(String lastNotification) { this.lastNotification = lastNotification; }
   void setClosedAt(Instant closedAt) { this.closedAt = closedAt; }
+  void setHandler(String handler) { this.handler = handler; }
 }

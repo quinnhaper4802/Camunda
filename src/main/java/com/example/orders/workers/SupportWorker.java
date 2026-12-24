@@ -58,8 +58,11 @@ public class SupportWorker {
   /** "Tell customer: ..." tasks, told apart by the "template" header. */
   @JobWorker(type = "support-notify")
   public void notifyCustomer(ActivatedJob job, @Variable String caseId, @Variable String customerEmail,
-      @CustomHeaders Map<String, String> headers) {
+      @Variable Boolean handedOver, @CustomHeaders Map<String, String> headers) {
     String template = headers.getOrDefault("template", "GENERIC");
+    if ("CASE_OPENED".equals(template) && Boolean.TRUE.equals(handedOver)) {
+      return; // Claude's process told the customer already, before it handed the case over
+    }
     String text = switch (template) {
       case "CASE_OPENED" -> "We're looking into your request %s. We'll get back to you soon.".formatted(caseId);
       case "CASE_CLOSED" -> "Your request %s is resolved: %s".formatted(caseId, support.get(caseId).getResolution());

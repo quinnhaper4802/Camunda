@@ -38,7 +38,8 @@ public class InstanceFinder {
   /** The variable that names what an instance is about, per process; the first one found wins otherwise. */
   static final Map<String, String> SUBJECT_VARIABLE = Map.ofEntries(
       Map.entry("order-process", "orderId"), Map.entry("shipping-process", "orderId"), Map.entry("return-process", "returnId"),
-      Map.entry("support-case", "caseId"), Map.entry("subscription-process", "subscriptionId"),
+      Map.entry("support-case", "caseId"), Map.entry("support-case-ai", "caseId"),
+      Map.entry("subscription-process", "subscriptionId"),
       Map.entry("recall-process", "recallId"), Map.entry("restock-process", "sku"), Map.entry("waitlist-process", "waitlistId"),
       Map.entry("feedback-process", "orderId"), Map.entry("scheduled-order", "scheduleId"),
       Map.entry("webhook-delivery", "deliveryId"), Map.entry("stock-count", "countId"),
