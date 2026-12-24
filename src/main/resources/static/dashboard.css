@@ -744,3 +744,6 @@ a.button { display: inline-flex; align-items: center; padding: 6px 12px; border:
 .dg-figs { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 8px; margin: 8px 0; }
 .dg-fig { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; }
 .dg-num { font-size: 1.2rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+/* Headings with a hover explanation */
+.tip { cursor: help; }
+.tip::after { content: "ⓘ"; margin-left: 6px; font-size: 0.8em; font-weight: 400; color: var(--muted); vertical-align: 1px; }

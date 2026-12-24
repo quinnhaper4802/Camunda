@@ -5,7 +5,7 @@
 
 // ---------- Theme: auto (follows the system), light or dark; kept in this browser ----------
 
-const THEMES = { auto: ["◐", "Theme: like the system. Click for light"], light: ["☀", "Theme: light. Click for dark"], dark: ["☾", "Theme: dark. Click to follow the system"] };
+const THEMES = { auto: ["◐", "Theme: like your system setting. Click for light. Your choice is kept in this browser"], light: ["☀", "Theme: light. Click for dark. Your choice is kept in this browser"], dark: ["☾", "Theme: dark. Click to follow your system setting again. Your choice is kept in this browser"] };
 
 function applyTheme(theme) {
   if (theme === "light" || theme === "dark") document.documentElement.dataset.theme = theme;
@@ -723,7 +723,7 @@ function customerEvent(e) {
 /** The segment cards above the customer list: how many customers and how much of the spend each has. */
 function segmentCards(r) {
   if (!r.customers) return "";
-  return `<h3>Segments</h3>
+  return `<h3 class="tip" title="Customer segments (RFM): each customer gets a score from 1 to 5 for recency (how recently they bought), frequency (how often) and money (how much they spent), compared with the other customers. The scores decide the segment. Click a segment to see its customers.">Segments</h3>
     <p class="muted small">By completed orders of the last ${count.format(r.days)} days: ${count.format(r.customers)} customers${r.noPurchase ? `; ${count.format(r.noPurchase)} more ordered without buying` : ""}.</p>
     <div class="seg-grid">${r.segments.map((g) => `<button type="button" class="seg-card" data-segment="${g.segment}" ${g.customers ? "" : "disabled"} title="${escapeHtml(g.description)}">
       <span class="seg-name">${escapeHtml(g.label)}</span>
@@ -786,7 +786,7 @@ function renderDuplicates(r) {
       <table class="small"><tbody>${g.orders.map((o, i) => `<tr>
         <td><button type="button" class="link order-id" data-dup-order="${escapeHtml(o.orderId)}">${escapeHtml(o.orderId)}</button></td>
         <td>${badge(o.status)}</td><td>${escapeHtml(o.source || "")}</td><td>${escapeHtml(dateTime.format(new Date(o.createdAt)))}</td>
-        <td>${i > 0 && o.running ? `<button type="button" class="link" data-dup-cancel="${escapeHtml(o.orderId)}">Cancel</button>` : i === 0 ? '<span class="muted">first</span>' : ""}</td></tr>`).join("")}</tbody></table>
+        <td>${i > 0 && o.running ? `<button type="button" class="link" data-dup-cancel="${escapeHtml(o.orderId)}" title="Cancels this later order: publishes the CancelOrder message to its process (it refunds if the order was charged)">Cancel</button>` : i === 0 ? '<span class="muted">first</span>' : ""}</td></tr>`).join("")}</tbody></table>
     </div>`).join("")}`;
 }
 
@@ -2148,12 +2148,12 @@ function renderStockCounts(list) {
     const open = c.status === "COUNTING" || c.status === "WAITING_APPROVAL" || i === 0;
     return `<details class="sc-count"${open ? " open" : ""}><summary><strong>${escapeHtml(c.countId)}</strong> <span class="badge ${tone}">${label}</span>
         <span class="muted small">${n(c.counted)} of ${n(c.lines.length)} counted · ${n(c.differences)} difference${c.differences === 1 ? "" : "s"} · ${escapeHtml(ago(c.createdAt))}${c.decidedBy ? ` · decided by ${escapeHtml(c.decidedBy)}` : ""}</span></summary>
-      ${c.status === "WAITING_APPROVAL" ? `<p class="small">A difference of 5 or more: <button type="button" data-sc-decide="${escapeHtml(c.countId)}" data-approved="true">Approve corrections</button> <button type="button" data-sc-decide="${escapeHtml(c.countId)}" data-approved="false">Reject</button></p>` : ""}
-      <div class="table-wrap"><table class="small"><thead><tr><th>Product</th><th class="num">Books</th><th class="num">Counted</th><th class="num">Difference</th><th class="num">Stock now</th></tr></thead>
+      ${c.status === "WAITING_APPROVAL" ? `<p class="small">A difference of 5 or more: <button type="button" data-sc-decide="${escapeHtml(c.countId)}" data-approved="true" title="Completes the Approve the corrections user task with approved = true: the stock of each product is changed by its difference">Approve corrections</button> <button type="button" data-sc-decide="${escapeHtml(c.countId)}" data-approved="false" title="Completes the Approve the corrections user task with approved = false: the stock stays as it is">Reject</button></p>` : ""}
+      <div class="table-wrap"><table class="small"><thead><tr><th>Product</th><th class="num" title="The stock the app had when the shelf was counted">Books</th><th class="num" title="What was found on the shelf">Counted</th><th class="num" title="Counted minus books. 5 or more (up or down) needs a manager">Difference</th><th class="num" title="The stock now, after any corrections and orders since the count">Stock now</th></tr></thead>
       <tbody>${c.lines.map((l) => `<tr><td>${escapeHtml(l.name)}<span class="sub">${escapeHtml(l.sku)}</span></td>
         <td class="num">${l.books == null ? "–" : n(l.books)}</td>
         <td class="num">${l.counted != null ? n(l.counted) : c.status === "COUNTING"
-          ? `<span class="sc-entry"><input type="number" min="0" max="1000000" inputmode="numeric" aria-label="Counted ${escapeHtml(l.sku)}" data-sc-input="${escapeHtml(l.sku)}"><button type="button" data-sc-count="${escapeHtml(c.countId)}" data-sku="${escapeHtml(l.sku)}">Save</button></span>` : "–"}</td>
+          ? `<span class="sc-entry"><input type="number" min="0" max="1000000" inputmode="numeric" aria-label="Counted ${escapeHtml(l.sku)}" data-sc-input="${escapeHtml(l.sku)}"><button type="button" data-sc-count="${escapeHtml(c.countId)}" data-sku="${escapeHtml(l.sku)}" title="Completes this product's Count the shelf task with the number you typed">Save</button></span>` : "–"}</td>
         <td class="num">${diff(l.difference)}${l.corrected ? '<span class="sub">corrected</span>' : ""}</td><td class="num">${n(l.stockNow)}</td></tr>`).join("")}</tbody></table></div></details>`;
   }).join("");
 }
@@ -2207,10 +2207,10 @@ function renderWebhooks(endpoints, deliveries) {
   $("whBody").innerHTML = (active.length ? `<ul class="cust-list">${active.map((e) => `<li>
       <span><code>${escapeHtml(e.url)}</code> <span class="muted small">${e.events.includes("*") ? "all messages" : escapeHtml(e.events.join(", "))}</span></span>
       <span class="small">${n(e.deliveries.DELIVERED)} delivered${e.deliveries.PENDING ? `, ${n(e.deliveries.PENDING)} trying` : ""}${e.deliveries.FAILED ? `, <span class="bad-text">${n(e.deliveries.FAILED)} gave up</span>` : ""}
-        <button type="button" class="link" data-wh-stop="${escapeHtml(e.endpointId)}">Stop</button></span></li>`).join("")}</ul>`
+        <button type="button" class="link" data-wh-stop="${escapeHtml(e.endpointId)}" title="Removes this address: no new messages go to it. Deliveries already started still finish">Stop</button></span></li>`).join("")}</ul>`
       : `<p class="muted small">No webhooks yet.</p>`)
     + (deliveries.length ? `<div class="table-wrap"><table class="small">
-      <thead><tr><th>Event</th><th>About</th><th>State</th><th class="num">Attempts</th><th>Last answer</th><th>When</th></tr></thead>
+      <thead><tr><th title="The message template that was sent">Event</th><th>About</th><th title="delivered, still trying, or failed (gave up)">State</th><th class="num" title="How many POSTs it took. Between attempts the process waits 2, 4, 8… seconds on a timer">Attempts</th><th title="The HTTP status code of the last attempt (none when the address could not be reached)">Last answer</th><th>When</th></tr></thead>
       <tbody>${deliveries.map((d) => { const [label, tone] = WH_STATUS[d.status]; return `<tr>
         <td><code>${escapeHtml(d.event)}</code></td>
         <td>${d.subjectType === "ORDER" ? `<button type="button" class="link" data-wh-order="${escapeHtml(d.subjectId)}">${escapeHtml(d.subjectId)}</button>` : escapeHtml(d.subjectId)}</td>
@@ -4988,7 +4988,7 @@ function renderScheduled(r) {
         <span class="badge ${tone}">${label}</span>${s.reason && s.status === "REFUSED" ? ` <span class="small bad-text">${escapeHtml(s.reason)}</span>` : ""}</span>
       <span class="muted small">${s.status === "SCHEDULED" ? `at ${escapeHtml(dateTime.format(new Date(s.placeAt)))} (${escapeHtml(until(s.placeAt))})` : escapeHtml(ago(s.updatedAt))}
         ${s.orderId && s.status === "PLACED" ? `<button type="button" class="link" data-sched-order="${escapeHtml(s.orderId)}">${escapeHtml(s.orderId)}</button>` : ""}
-        ${s.status === "SCHEDULED" ? `<button type="button" class="link" data-sched-cancel="${escapeHtml(s.scheduleId)}">Cancel</button>` : ""}</span></li>`;
+        ${s.status === "SCHEDULED" ? `<button type="button" class="link" data-sched-cancel="${escapeHtml(s.scheduleId)}" title="Cancels before the time comes: publishes ScheduledOrderCancelled, so the event-based gateway takes the message path and no order is placed">Cancel</button>` : ""}</span></li>`;
   };
   $("schedList").innerHTML = r.upcoming.map(line).join("") + recent.map(line).join("")
     + (r.scheduled > r.upcoming.length ? `<li class="muted small">and ${count.format(r.scheduled - r.upcoming.length)} more waiting</li>` : "");

@@ -64,12 +64,12 @@
           <select id="tagFilter" aria-label="Only orders with this tag" hidden></select>
           <button type="button" id="openCustomers" title="Find a customer: their orders, returns, cases, subscriptions and messages">Customers…</button>
           <button type="button" id="openSales" title="Orders and revenue per day, country and customer tier">Sales…</button>
-          <button type="button" id="openDuplicates" title="Orders that look like the same order placed twice">Duplicates…</button>
+          <button type="button" id="openDuplicates" title="Possible duplicates: orders from the same e-mail with the same amount, placed within a few minutes of each other (subscriptions left out). You can cancel the later ones that are still running.">Duplicates…</button>
           <button type="button" id="importOrders" title="Place many orders at once from a CSV file">Import…</button>
           <button type="button" id="exportOrders" title="Download orders as a CSV file for a spreadsheet">Export…</button>
         </div>
         <div class="sched-box" id="schedBox" hidden>
-          <h3 class="ops-sub">Scheduled orders</h3>
+          <h3 class="ops-sub tip" title="Orders waiting for their time. Each is a scheduled-order instance stopped at an event-based gateway: the timer places the order, the message ScheduledOrderCancelled (the Cancel link) ends it instead.">Scheduled orders</h3>
           <p class="muted small">A timer in Camunda (scheduled-order) places each one at its time.</p>
           <ul class="cust-list" id="schedList"></ul>
         </div>
@@ -252,7 +252,7 @@
             <button class="danger-outline" type="button" id="btnCancel">Cancel order</button>
             <button type="button" id="btnRequestReturn" hidden>Request return</button>
             <button type="button" id="btnSupportCase" hidden>Open support case</button>
-            <button type="button" id="btnTrack" title="Copies the customer's tracking link (no login needed) and opens it">Tracking link</button>
+            <button type="button" id="btnTrack" title="Tracking page: copies a link the customer can open to follow this order, without logging in, and opens it. The link carries a signature (HMAC) of the order ID, so it works for this order only and cannot be guessed for another one.">Tracking link</button>
             <button type="button" id="btnAgain" title="Fills the order form from this order; nothing is ordered until you press Place order">Order again</button>
             <a class="button-link" id="dReceipt" href="#" target="_blank" rel="noopener" hidden>Receipt ↗</a>
             <a class="button-link" id="dOperate" href="#" target="_blank" rel="noopener">Open in Operate ↗</a>
@@ -320,11 +320,11 @@
         <div id="scoreBody"><p class="muted small">Loading…</p></div>
       </div>
       <div class="deals stock-counts">
-        <h3>Stock counts <span class="muted">(stock-count: one "Count the shelf" user task per product, all open at once)</span></h3>
+        <h3 class="tip" title="Stock count (stock-count process): one Count the shelf user task per product, all open at the same time (parallel multi-instance). Type what is on the shelf; the app compares it with the stock it had at that moment. Small differences are corrected by themselves, a difference of 5 or more waits for a manager, and counts not finished within 8 hours expire.">Stock counts <span class="muted">(stock-count: one "Count the shelf" user task per product, all open at once)</span></h3>
         <p class="muted small">Count each shelf and type what you found. The app compares it with the stock it had at that moment, corrects small differences by itself and asks a manager about big ones.</p>
         <form id="scForm" class="bl-form" novalidate>
-          <input id="scSkus" maxlength="400" placeholder="SKUs, comma-separated (empty: every product)" aria-label="Products to count" autocomplete="off" spellcheck="false">
-          <button type="submit">Start a count</button>
+          <input id="scSkus" title="The products to count, as SKUs separated by commas (at most 50). Leave empty to count every product that is not recalled." maxlength="400" placeholder="SKUs, comma-separated (empty: every product)" aria-label="Products to count" autocomplete="off" spellcheck="false">
+          <button type="submit" title="Starts a stock-count process instance: it opens one Count the shelf task per product, in this panel and in the Tasks tab.">Start a count</button>
         </form>
         <div id="scBody"><p class="muted small">Loading…</p></div>
       </div>
@@ -716,9 +716,9 @@
       <div id="apBody"><p class="muted small">Loading…</p></div>
 
       <div class="stock-report-head approvals-head">
-        <h3 class="ops-sub">Wait times <span class="muted small">(all user tasks, from Camunda's creation of the task to its completion)</span></h3>
+        <h3 class="ops-sub tip" title="User task wait times: how long tasks took from when Camunda created them to when someone completed them, per kind of task and per person: the typical time, the time 9 in 10 stayed within, and how many were late. Open tasks show how long they have waited so far.">Wait times <span class="muted small">(all user tasks, from Camunda's creation of the task to its completion)</span></h3>
         <label class="inline-label">Finished in the last
-          <select id="ttDays"><option value="1">24 hours</option><option value="7" selected>7 days</option><option value="30">30 days</option></select>
+          <select id="ttDays" title="Which completed tasks to count: those finished in this period."><option value="1">24 hours</option><option value="7" selected>7 days</option><option value="30">30 days</option></select>
         </label>
       </div>
       <div id="ttBody"><p class="muted small">Loading…</p></div>
@@ -753,30 +753,30 @@
         <div id="blBody"></div>
       </div>
       <div class="alerts-box activity">
-        <h2 class="panel-title">Change history</h2>
+        <h2 class="panel-title tip" title="Change history (activity log): every POST, PUT, PATCH and DELETE made through the API or this dashboard, with who, when, the endpoint, what it was about and the answer code. Kept for 90 days. Requests that only read are not recorded.">Change history</h2>
         <p class="muted small">Every change made through the API or this dashboard: who, which endpoint, about which order, product or code, and the answer. Requests that only read aren't kept, nor what was sent. The operator log below has the details of repairs and migrations.</p>
         <div class="bl-form">
-          <input type="search" id="actSearch" maxlength="100" placeholder="Order, product, code or endpoint" aria-label="Search the change history" autocomplete="off" spellcheck="false">
-          <label class="small"><input type="checkbox" id="actFailed"> Only refused</label>
+          <input type="search" id="actSearch" title="Shows only the changes whose order, product, code or endpoint contains this text." maxlength="100" placeholder="Order, product, code or endpoint" aria-label="Search the change history" autocomplete="off" spellcheck="false">
+          <label class="small" title="Shows only the changes the app refused (an answer of 400 or more)."><input type="checkbox" id="actFailed"> Only refused</label>
         </div>
         <div id="actBody"><p class="muted small">Loading…</p></div>
         <button type="button" id="actMore" hidden>Older changes</button>
       </div>
       <div class="alerts-box digests">
         <div class="stock-report-head">
-          <h2 class="panel-title">Daily digest</h2>
-          <button type="button" id="dgNow" title="Publishes the message OpsDigestRequested: the second start event of ops-digest">Send digest now</button>
+          <h2 class="panel-title tip" title="Daily ops digest (ops-digest process): every day at 07:00 UTC a timer start event with a cron expression starts it. It counts the orders since the last digest, plus open incidents, open and overdue tasks, low stock, failed webhook deliveries and stock counts waiting for a manager, and sends that to the ops address.">Daily digest</h2>
+          <button type="button" id="dgNow" title="Sends a digest now instead of waiting for 07:00: publishes the message OpsDigestRequested, which starts ops-digest through its second start event.">Send digest now</button>
         </div>
         <p class="muted small">The <strong>ops-digest</strong> process starts every day at 07:00 UTC by itself (a timer start event with a cron expression). It counts what happened since the last digest and what needs someone, and sends it to the ops address through the outbox.</p>
         <div id="dgBody"><p class="muted small">Loading…</p></div>
       </div>
       <div class="alerts-box webhooks">
-        <h2 class="panel-title">Outgoing webhooks</h2>
+        <h2 class="panel-title tip" title="Outgoing webhooks: every customer message is also POSTed as JSON to the URLs below, signed with the secret shown when you add one (header X-Webhook-Signature). Each delivery is a webhook-delivery process instance that retries after 2, 4, 8 seconds and gives up after 5 attempts.">Outgoing webhooks</h2>
         <p class="muted small">Every customer message (order completed, cancelled, shipped…) can go to your own URL as a signed JSON POST. Each one is a <strong>webhook-delivery</strong> instance: it tries, waits 2, 4, 8… seconds and tries again, and gives up after a few attempts. To try it, use the built-in receiver: <code id="whTestUrl"></code> (<code>failFirst=2</code> answers 503 twice).</p>
         <form id="whForm" class="bl-form" novalidate>
-          <input id="whUrl" maxlength="500" placeholder="https://example.com/hooks/orders" aria-label="URL" autocomplete="off" spellcheck="false">
-          <input id="whEvents" maxlength="300" placeholder="ORDER_COMPLETED, ORDER_CANCELLED (empty: all)" aria-label="Events" autocomplete="off" spellcheck="false">
-          <button type="submit">Add</button>
+          <input id="whUrl" title="Where to send the messages: an http or https address that accepts a POST." maxlength="500" placeholder="https://example.com/hooks/orders" aria-label="URL" autocomplete="off" spellcheck="false">
+          <input id="whEvents" title="Which messages to send, as template names separated by commas. Leave empty for all of them." maxlength="300" placeholder="ORDER_COMPLETED, ORDER_CANCELLED (empty: all)" aria-label="Events" autocomplete="off" spellcheck="false">
+          <button type="submit" title="Adds the address. Its signing secret is shown once, right after adding: copy it then.">Add</button>
         </form>
         <p class="small" id="whSecret" hidden></p>
         <div id="whBody"></div>
@@ -1100,7 +1100,7 @@
       <div class="price-preview" id="pricePreview" aria-live="polite" hidden></div>
       <div class="ship-preview" id="shipPreview" aria-live="polite" hidden></div>
 
-      <label class="field-inline">Place later <span class="muted small">(optional: Camunda places the order at this time)</span>
+      <label class="field-inline" title="Scheduled order: leave empty to place the order now. With a time (10 seconds to a year ahead), a scheduled-order process instance waits on a timer and places the order then. It can be cancelled until that time.">Place later <span class="muted small">(optional: Camunda places the order at this time)</span>
         <input type="datetime-local" name="placeAt" id="fPlaceAt" step="60">
       </label>
 
@@ -1201,7 +1201,7 @@
   <dialog id="dupDialog" class="wide" aria-labelledby="dupDialogTitle">
     <div class="sales dups">
       <div class="dialog-head">
-        <h2 id="dupDialogTitle">Possible duplicate orders</h2>
+        <h2 id="dupDialogTitle" class="tip" title="Each group is one customer and one amount. The first order counts as the real one; a later order that is still running can be cancelled here (this publishes the CancelOrder message to its process).">Possible duplicate orders</h2>
         <select id="dupWithin" aria-label="How far apart">
           <option value="2">within 2 minutes</option>
           <option value="10" selected>within 10 minutes</option>
